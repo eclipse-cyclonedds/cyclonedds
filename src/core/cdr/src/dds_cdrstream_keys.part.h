@@ -98,8 +98,7 @@ static bool dds_stream_write_keyBO_restrict (RESTRICT_OSTREAM_T *os, enum dds_cd
   {
     /* For key fields that need key-mode traversal, or with enum value tables,
        write the key CDR using the regular write functions. */
-    if (dds_stream_write_implBO (os, allocator, &desc->member_ids, sample, desc->ops.ops, false, CDR_KIND_KEY) == NULL)
-      return false;
+    return dds_stream_write_implBO (os, allocator, &desc->member_ids, sample, desc->ops.ops, false, CDR_KIND_KEY) != NULL;
   }
   else
   {
@@ -111,9 +110,13 @@ static bool dds_stream_write_keyBO_restrict (RESTRICT_OSTREAM_T *os, enum dds_cd
        members that are of a collection type (array/seq), and the element type is an aggregated type,
        the members are not ordered by their member ID, but included in definition order. As a result,
        the CDR used for calculating the key-hash may be incorrect. */
-    bool use_memberid_order = (ser_kind == DDS_CDR_KEY_SERIALIZATION_KEYHASH);
-    struct dds_cdrstream_desc_key *keylist = use_memberid_order ? desc->keys.keys : desc->keys.keys_definition_order;
-    for (uint32_t i = 0; i < desc->keys.nkeys; i++)
+    const bool is_keyhash = (ser_kind == DDS_CDR_KEY_SERIALIZATION_KEYHASH);
+    const struct dds_cdrstream_desc_key *keylist = is_keyhash ? desc->keys.keys : desc->keys.keys_definition_order;
+    const enum dds_cdr_enc_version version = os->x.m_xcdr_version;
+    if (is_keyhash)
+      os->x.m_xcdr_version = DDSI_RTPS_CDR_ENC_VERSION_2;
+    bool ok = true;
+    for (uint32_t i = 0; i < desc->keys.nkeys && ok; i++)
     {
       const uint32_t *insnp = desc->ops.ops + keylist[i].ops_offs;
       switch (DDS_OP (*insnp))
@@ -121,13 +124,11 @@ static bool dds_stream_write_keyBO_restrict (RESTRICT_OSTREAM_T *os, enum dds_cd
         case DDS_SOP_KOF: {
           uint16_t n_offs = DDS_OP_LENGTH (*insnp);
           assert (n_offs > 0);
-          if (!dds_stream_write_keyBO_impl (os, allocator, &desc->member_ids, desc->ops.ops + insnp[1], sample, --n_offs, insnp + 2))
-            return false;
+          ok = dds_stream_write_keyBO_impl (os, allocator, &desc->member_ids, desc->ops.ops + insnp[1], sample, --n_offs, insnp + 2);
           break;
         }
         case DDS_SOP_ADR: {
-          if (!dds_stream_write_keyBO_impl (os, allocator, &desc->member_ids, insnp, sample, 0, NULL))
-            return false;
+          ok = dds_stream_write_keyBO_impl (os, allocator, &desc->member_ids, insnp, sample, 0, NULL);
           break;
         }
         default:
@@ -135,8 +136,9 @@ static bool dds_stream_write_keyBO_restrict (RESTRICT_OSTREAM_T *os, enum dds_cd
           break;
       }
     }
+    os->x.m_xcdr_version = version;
+    return ok;
   }
-  return true;
 }
 
 ddsrt_attribute_warn_unused_result ddsrt_nonnull_all

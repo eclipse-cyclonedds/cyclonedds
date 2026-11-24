@@ -203,6 +203,7 @@ enum tryconstruct {
 };
 
 #define NORMALIZE_MAX_DEPTH 100   // max nesting for recursive types in normalize (also limits TypeObject nesting)
+#define KEYHASH_EMPTY_SEQUENCE_BYTES (64u * 1024u)
 /* Descriptor initialization bounds each mutable type, including inherited
    members, so its required-member and duplicate-detection masks always fit. */
 #define MUTABLE_MEMBER_LIMIT 512
@@ -218,6 +219,8 @@ struct normalize_state {
   enum dds_cdr_enc_version xcdr_version; // CDR version (XCDR1 or XCDR2)
   enum cdr_data_kind cdr_kind;    // key or data
   uint32_t normalize_flags;
+  uint32_t *empty_sequence_budget; // shared by nested scopes during direct KeyHash recovery
+  uint32_t *sequence_element_size; // native bytes including any external aggregate members
   const struct dds_cdrstream_desc_mid_table *mid_table;
 #ifndef NDEBUG
   const void *stack_witness;
@@ -3655,13 +3658,21 @@ static const uint32_t *dds_stream_read_uni (dds_istream_t *is, char * restrict d
 }
 
 ddsrt_nonnull_all
-static void dds_stream_alloc_external (const uint32_t *ops, uint32_t insn, void ** addr, const struct dds_cdrstream_allocator *allocator, enum sample_data_state * sample_state)
+static void dds_stream_alloc_external (const uint32_t *ops, uint32_t insn, void ** addr, const struct dds_cdrstream_allocator *allocator, enum cdr_data_kind cdr_kind, enum sample_data_state * sample_state)
 {
   uint32_t sz = get_adr_type_size (insn, ops);
   if (*sample_state != SAMPLE_DATA_INITIALIZED || *((char **) *addr) == NULL)
   {
     *((char **) *addr) = allocator->malloc (sz);
-    *sample_state = SAMPLE_DATA_UNINITIALIZED;
+    if (cdr_kind != CDR_KIND_KEY)
+      *sample_state = SAMPLE_DATA_UNINITIALIZED;
+    else
+    {
+      /* A key-only read can skip fields within an external aggregate. Leave
+         their pointers in a state that is safe to reuse and free. */
+      memset (*((char **) *addr), 0, sz);
+      *sample_state = SAMPLE_DATA_INITIALIZED;
+    }
   }
   *addr = *((char **) *addr);
 }
@@ -3711,7 +3722,7 @@ static inline const uint32_t *dds_stream_read_adr (uint32_t insn, dds_istream_t 
   }
 
   if (op_type_external (insn))
-    dds_stream_alloc_external (ops, insn, &addr, allocator, &sample_state);
+    dds_stream_alloc_external (ops, insn, &addr, allocator, cdr_kind, &sample_state);
 
   switch (DDS_OP_TYPE (insn))
   {
@@ -3822,7 +3833,7 @@ static const uint32_t *dds_stream_skip_adr_insns_default (uint32_t insn, char * 
     return stream_skip_member_insns (insn, data, addr, allocator, ops, sample_state);
 
   if (op_type_external (insn))
-    dds_stream_alloc_external (ops, insn, &addr, allocator, &sample_state);
+    dds_stream_alloc_external (ops, insn, &addr, allocator, CDR_KIND_DATA, &sample_state);
 
   switch (DDS_OP_TYPE (insn))
   {
@@ -5010,8 +5021,10 @@ static bool read_and_normalize_collection_dheader (struct normalize_state const 
 #define NORMALIZE_SEQ_ARR_BODY_X0 1u
 #define NORMALIZE_SEQ_ARR_BODY_X1 2u
 
-ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
-static enum dds_stream_normalize_result normalize_seq_arr_body (struct normalize_state * const st1, uint32_t * restrict const off, uint32_t const * * const ops, const uint32_t num, const uint32_t flags)
+/* Sequences supply their own element-size counter. Arrays leave the counter
+   of any enclosing sequence in place for nested external members. */
+ddsrt_attribute_warn_unused_result ddsrt_nonnull ((1, 2, 3))
+static enum dds_stream_normalize_result normalize_seq_arr_body (struct normalize_state * const st1, uint32_t * restrict const off, uint32_t const * * const ops, const uint32_t num, const uint32_t flags, uint32_t * const native_size)
 {
   enum dds_stream_normalize_result res;
   const enum dds_stream_typecode subtype = DDS_OP_SUBTYPE (**ops);
@@ -5101,11 +5114,12 @@ static enum dds_stream_normalize_result normalize_seq_arr_body (struct normalize
     }
     case DDS_SOP_VAL_SEQ: case DDS_SOP_VAL_BSQ: case DDS_SOP_VAL_ARR:
     case DDS_SOP_VAL_UNI: case DDS_SOP_VAL_STU: {
-      if (DDS_OP_TYPE (**ops) != DDS_SOP_VAL_ARR) {
-        const uint32_t elem_size = (*ops)[2 + x0 - x1];
-        if (num > UINT32_MAX / elem_size)
-          return normalize_error ();
-      }
+      const uint32_t elem_size = native_size ? (*ops)[2 + x0] : 0;
+      if (native_size && (elem_size == 0 || num > UINT32_MAX / elem_size))
+        return normalize_error ();
+      uint32_t * const budget = native_size ? st1->empty_sequence_budget : NULL;
+      if (budget)
+        st1->sequence_element_size = native_size;
       if (DDS_OP_ADR_JSR ((*ops)[3 + x0 - x1]) <= 0 && st1->depth++ >= NORMALIZE_MAX_DEPTH)
         return normalize_recursion_error (st1);
       uint32_t const * const jsr_ops = *ops + DDS_OP_ADR_JSR ((*ops)[3 + x0 - x1]);
@@ -5113,9 +5127,26 @@ static enum dds_stream_normalize_result normalize_seq_arr_body (struct normalize
       *ops += jmp ? jmp : 4 + x0;
       for (uint32_t i = 0; i < num; i++)
       {
+        if (budget)
+          *native_size = elem_size;
+        const uint32_t start = *off;
         uint32_t const * jsr_ops1 = jsr_ops;
         if ((res = stream_normalize_data_impl (st1, off, &jsr_ops1, false)) != DDS_STREAM_NORMALIZE_SUCCESS)
           return res;
+        if (*off == start)
+        {
+          /* Identical elements at an unchanged offset have no more bytes to
+             validate. A direct KeyHash can encode any number of these in its
+             length word, so also bound their native sequence storage. */
+          if (budget)
+          {
+            const uint32_t size = *native_size;
+            if (num > *budget / size)
+              return normalize_error ();
+            *budget -= num * size;
+          }
+          break;
+        }
       }
       break;
     }
@@ -5167,7 +5198,8 @@ static enum dds_stream_normalize_result normalize_seq (struct normalize_state co
       }
     }
   }
-  return normalize_seq_arr_body (&st1, off, ops, num, flags);
+  uint32_t native_size;
+  return normalize_seq_arr_body (&st1, off, ops, num, flags, &native_size);
 }
 
 ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
@@ -5178,7 +5210,7 @@ static enum dds_stream_normalize_result normalize_arr (struct normalize_state co
     return normalize_error ();
   const uint32_t num = (*ops)[2];
   const uint32_t flags = NORMALIZE_SEQ_ARR_BODY_X0 | NORMALIZE_SEQ_ARR_BODY_X1;
-  return normalize_seq_arr_body (&st1, off, ops, num, flags);
+  return normalize_seq_arr_body (&st1, off, ops, num, flags, NULL);
 }
 
 ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
@@ -5755,6 +5787,14 @@ static enum dds_stream_normalize_result stream_normalize_adr_impl (struct normal
     }
     case DDS_SOP_VAL_EXT: {
       const uint32_t jmp = DDS_OP_ADR_JMP ((*ops)[2]);
+      if (st->sequence_element_size && op_type_external (**ops))
+      {
+        /* A zero-width struct key can still allocate its external members.
+           Other external values consume wire bytes in XCDR2. */
+        const uint32_t sz = get_adr_type_size (**ops, *ops);
+        const uint32_t prev = *st->sequence_element_size;
+        *st->sequence_element_size = sz > UINT32_MAX - prev ? UINT32_MAX : prev + sz;
+      }
       if (DDS_OP_ADR_JSR ((*ops)[2]) > 0)
       {
         const uint32_t *jsr_ops = *ops + DDS_OP_ADR_JSR ((*ops)[2]);
@@ -6597,7 +6637,7 @@ static const uint32_t *dds_stream_free_sample_arr (char * restrict addr, const s
 
 static const uint32_t *dds_stream_free_sample_uni (char * restrict discaddr, char * restrict baseaddr, const struct dds_cdrstream_allocator *allocator, const uint32_t *ops, uint32_t insn)
 {
-  uint32_t disc = 0;
+  uint64_t disc;
   switch (DDS_OP_SUBTYPE (insn))
   {
     case DDS_SOP_VAL_BLN: case DDS_SOP_VAL_1BY:
@@ -6609,6 +6649,9 @@ static const uint32_t *dds_stream_free_sample_uni (char * restrict discaddr, cha
     case DDS_SOP_VAL_4BY:
       disc = *((uint32_t *) discaddr);
       break;
+    case DDS_SOP_VAL_8BY:
+      disc = *((uint64_t *) discaddr);
+      break;
     case DDS_SOP_VAL_ENU:
       disc = dds_stream_enum_value_image (&insn, *((uint32_t *) discaddr));
       break;
@@ -6618,7 +6661,7 @@ static const uint32_t *dds_stream_free_sample_uni (char * restrict discaddr, cha
         case 1u: disc = *((uint8_t *) discaddr); break;
         case 2u: disc = *((uint16_t *) discaddr); break;
         case 4u: disc = *((uint32_t *) discaddr); break;
-        default: /* case 8u: */ disc = (uint32_t) *((uint64_t *) discaddr); break; // FIXME: 64-bit bitmask
+        default: /* case 8u: */ disc = *((uint64_t *) discaddr); break;
       }
       break;
     default: abort(); break;
@@ -7263,7 +7306,7 @@ static void dds_stream_read_key_impl (dds_istream_t *is, char *sample, const str
   assert (key_optimized_allowed (insn));
 
   if (op_type_external (insn))
-    dds_stream_alloc_external (ops, insn, &dst, allocator, &sample_state);
+    dds_stream_alloc_external (ops, insn, &dst, allocator, CDR_KIND_KEY, &sample_state);
 
   switch (DDS_OP_TYPE (insn))
   {
@@ -7378,6 +7421,89 @@ void dds_stream_read_key (dds_istream_t *is, char *sample, const struct dds_cdrs
       }
     }
   }
+}
+
+/* Follow a key-offset path to the containing C aggregate. Several key fields
+   can share an external aggregate, whose other members must remain zeroed. */
+static const uint32_t *keyhash_member (const struct dds_cdrstream_desc *desc, uint32_t i, char **base, const struct dds_cdrstream_allocator *allocator)
+{
+  const uint32_t *op = desc->ops.ops + desc->keys.keys[i].ops_offs;
+  if (DDS_OP (*op) == DDS_SOP_KOF)
+  {
+    const uint16_t n = DDS_OP_LENGTH (*op);
+    const uint32_t *offsets = op + 1;
+    assert (n > 0);
+    op = desc->ops.ops + offsets[0];
+    for (uint16_t j = 1; j < n; j++)
+    {
+      assert (DDS_OP (*op) == DDS_SOP_ADR && DDS_OP_TYPE (*op) == DDS_SOP_VAL_EXT);
+      *base += op[1];
+      if (op_type_external (*op))
+      {
+        /* The slot starts null. Reuse the aggregate if an earlier key field allocated it. */
+        enum sample_data_state state = SAMPLE_DATA_INITIALIZED;
+        void *addr = *base;
+        dds_stream_alloc_external (op, *op, &addr, allocator, CDR_KIND_KEY, &state);
+        *base = addr;
+      }
+      op = op + DDS_OP_ADR_JSR (op[2]) + offsets[j];
+    }
+  }
+  assert (DDS_OP (*op) == DDS_SOP_ADR && DDS_OP_TYPE (*op) != DDS_SOP_VAL_EXT);
+  return op;
+}
+
+bool dds_stream_read_keyhash (const unsigned char keyhash[DDS_FIXED_KEY_MAX_SIZE], void *sample, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc *desc, uint32_t flags)
+{
+  if (!(desc->flagset & DDS_TOPIC_FIXED_KEY_XCDR2_KEYHASH))
+    return false;
+
+  union { unsigned char data[DDS_FIXED_KEY_MAX_SIZE]; uint32_t align; } buf;
+  memcpy (buf.data, keyhash, sizeof (buf.data));
+  uint32_t empty_sequence_budget = KEYHASH_EMPTY_SEQUENCE_BYTES;
+  const struct normalize_state st = {
+    .data = buf.data,
+    .size = sizeof (buf.data),
+    .bswap = DDSRT_ENDIAN != DDSRT_BIG_ENDIAN,
+    .max_align_lg2 = 2,
+    .xcdr_version = DDSI_RTPS_CDR_ENC_VERSION_2,
+    .cdr_kind = CDR_KIND_KEY,
+    .normalize_flags = flags,
+    .empty_sequence_budget = &empty_sequence_budget,
+    .mid_table = &desc->member_ids
+#ifndef NDEBUG
+    , .stack_witness = &st
+#endif
+  };
+  uint32_t off = 0;
+  for (uint32_t i = 0; i < desc->keys.nkeys; i++)
+  {
+    char *base = sample;
+    const uint32_t *op = keyhash_member (desc, i, &base, allocator);
+    const uint32_t start = off;
+    const uint32_t *next_op = op;
+    if (stream_normalize_adr_impl (&st, &off, &next_op) != DDS_STREAM_NORMALIZE_SUCCESS)
+      return false;
+
+    dds_istream_t is;
+    dds_istream_init_well_formed (&is, off, buf.data, DDSI_RTPS_CDR_ENC_VERSION_2);
+    is.m_index = start;
+    op = dds_stream_read_adr (*op, &is, base, allocator, &desc->member_ids, op, true, CDR_KIND_KEY, SAMPLE_DATA_INITIALIZED);
+    if (op != next_op || is.m_index != off)
+      return false;
+  }
+
+  /* Normalization can coerce a wire value (e.g. a boolean) or skip padding.
+     Accept the result only if it identifies precisely the supplied KeyHash. */
+  dds_ostreamBE_t os;
+  dds_ostreamBE_init (&os, allocator, sizeof (buf.data), DDSI_RTPS_CDR_ENC_VERSION_2);
+  if (os.x.m_buffer == NULL)
+    return false;
+  memset (os.x.m_buffer, 0, sizeof (buf.data));
+  const bool valid = dds_stream_write_keyBE (&os, DDS_CDR_KEY_SERIALIZATION_KEYHASH, allocator, sample, desc)
+                     && os.x.m_index == off && memcmp (keyhash, os.x.m_buffer, sizeof (buf.data)) == 0;
+  dds_ostreamBE_fini (&os, allocator);
+  return valid;
 }
 
 // Native endianness
@@ -8256,10 +8382,8 @@ static uint32_t add_to_key_size_impl (uint32_t keysize, uint32_t field_size, uin
     field_align = max_align;
   if (sz % field_align)
     sz += field_align - (sz % field_align);
-  sz += field_size * field_dims;
-  if (sz > DDS_FIXED_KEY_MAX_SIZE)
-    sz = DDS_FIXED_KEY_MAX_SIZE + 1;
-  return sz;
+  const uint64_t end = sz + (uint64_t) field_size * field_dims;
+  return end > DDS_FIXED_KEY_MAX_SIZE ? DDS_FIXED_KEY_MAX_SIZE + 1 : (uint32_t) end;
 }
 
 static void add_to_key_size_xcdrv1 (struct key_props *k, uint32_t field_size, uint32_t field_dims, uint32_t field_align)
