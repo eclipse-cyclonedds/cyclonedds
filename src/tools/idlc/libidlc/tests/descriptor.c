@@ -38,6 +38,15 @@ CU_Test(idlc_descriptor, keys_nested)
       1, 2, false, { { 2 } }, { "a" }, { 0 } },
     { "struct test { @key long a; @key short b; }; ",
       2, 4, false, { { 0 }, { 1 } }, { "a", "b" }, { 0, 1 } },
+    { "@nested struct empty {}; struct test { @key empty e; @key short b; };",
+      1, 2, false, { { 1 } }, { "b" }, { 0 } },
+    { "@nested struct empty {}; @nested struct inner { @key empty e; long payload; }; "
+      "@nested struct mid { @key inner i; }; "
+      "struct test { @key short a; @key mid m; @key short b; };",
+      2, 4, false, { { 0 }, { 2 } }, { "a", "b" }, { 0, 1 } },
+    { "@nested struct empty {}; @nested struct inner { @key empty e; long payload; }; "
+      "@nested struct mid { @key inner i; @key short b; }; struct test { @key mid m; };",
+      1, 3, false, { { 0, 1 } }, { "m.b" }, { 0 } },
     { "@nested struct inner { @id(3) long i1; @id(1) short i2; }; struct outer { @key inner o1; }; ",
       2, 6, false, { { 0, 1 }, { 0, 3 } }, { "o1.i2", "o1.i1" }, { 1, 0 } },
     { "@nested struct inner { long i1; @key short i2; }; struct outer { @key inner o1; }; ",
@@ -450,9 +459,11 @@ CU_Test(idlc_descriptor, key_valid_types)
     { true, "typedef sequence<long> seqlong; @nested @final struct sub { sequence<seqlong, 8> a[4]; sequence<float> b[5]; }; @topic @final struct test { @key sub a[2][3]; };" },
     { true, "typedef long arrlong[5][6]; @nested @final struct sub { sequence<arrlong, 8> a[4]; arrlong b[5]; }; @topic @final struct test { @key sub a[2][3]; };" },
     { true, "@topic union test switch(@key long) { case 1: long a; }; " },
-    { true, "@nested union u switch(long) { case 1: long a; }; @topic struct test { @key u a; }; " },
-    { true, "@nested union u switch(long) { case 1: long a; }; @topic struct test { @key sequence<u> a; }; " },
-    { true, "@nested union u switch(long) { case 1: long a; }; @topic struct test { @key u a[2]; }; " }
+    { true, "@nested union u switch(char) { case 'a': char value; }; @topic struct test { @key u a; }; " },
+    { true, "@nested union u switch(char) { case 'a': char value; }; @topic struct test { @key sequence<u> a; }; " },
+    { true, "@nested union u switch(@key long) { case 1: long a; }; @topic struct test { @key u a; }; " },
+    { true, "@nested union u switch(@key long) { case 1: long a; }; @topic struct test { @key sequence<u> a; }; " },
+    { true, "@nested union u switch(@key long) { case 1: long a; }; @topic struct test { @key u a[2]; }; " }
   };
 
   idl_retcode_t ret;

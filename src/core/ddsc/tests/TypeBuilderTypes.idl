@@ -789,10 +789,24 @@ module TypeBuilderTypes {
     case 2: short u2;
   };
 
+  @nested @appendable struct t64_base {
+    @id(4) long a;
+  };
+  @nested @appendable struct t64_arm : t64_base {
+    @id(2) long b;
+  };
+  @nested @final struct t64_element {
+    @id(7) @key long a;
+    @id(1) @key long b;
+  };
+  typedef t64_element t64_elements[2];
+
   @nested @final
   union t64_u switch (long) {
     case 1: long u1;
     case 2: short u2;
+    case 3: sequence<t64_elements, 3> u3;
+    case 4: t64_arm u4;
   };
 
   @final
@@ -1013,5 +1027,34 @@ module TypeBuilderTypes {
     octet before;
     t81 choice;
     unsigned short after;
+  };
+
+  @nested @final struct t83_fields {
+    @id(2) long late;
+    @id(1) long early;
+  };
+  @nested @mutable struct t83_base {
+    t83_fields fields;
+  };
+  @nested @mutable struct t83_derived : t83_base {
+    long extra;
+  };
+  @nested @final union t83_choice switch (long) {
+    case 1: t83_derived value;
+  };
+  @final struct t83 {
+    @key t83_choice choice;
+  };
+
+  @nested @final struct t84_empty {};
+  @nested @final struct t84_fields {
+    @id(7) t84_empty empty_value;
+    @id(1) long value;
+  };
+  @nested @final union t84_choice switch (long) {
+    case 1: t84_fields fields;
+  };
+  @final struct t84 {
+    @key t84_choice choice;
   };
 };

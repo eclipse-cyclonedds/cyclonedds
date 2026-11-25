@@ -4069,7 +4069,6 @@ bool idl_is_keyless(const void *node, bool keylist)
 
 idl_keytype_t idl_is_topic_key(const void *node, bool keylist, const idl_path_t *path, uint32_t *order)
 {
-  bool all_keys = false;
   idl_keytype_t key = IDL_KEYTYPE_NONE;
   uint32_t id = 0;
 
@@ -4095,72 +4094,40 @@ idl_keytype_t idl_is_topic_key(const void *node, bool keylist, const idl_path_t 
         return IDL_KEYTYPE_NONE;
 
       if (member->key.value)
-      {
         key = IDL_KEYTYPE_EXPLICIT;
-        all_keys = false;
-      }
-      /* possibly implicit @key, but only if no other members are explicitly
-        annotated, an intermediate aggregate type has no explicitly annotated
-        fields and node is not on the first level */
-      else if (all_keys)
-      {
-        if (no_specific_key(idl_parent(member)))
-          key = IDL_KEYTYPE_IMPLICIT;
-        else
-        {
-          key = IDL_KEYTYPE_NONE;
-          all_keys = false;
-        }
-      }
-      else if (no_specific_key(idl_parent(member)) && i > 1)
-      {
+      /* All fields of a keyless struct nested in a key are implicit keys. */
+      else if (i > 1 && no_specific_key(idl_parent(member)))
         key = IDL_KEYTYPE_IMPLICIT;
-        all_keys = true;
-      }
       else
-      {
         key = IDL_KEYTYPE_NONE;
-        all_keys = false;
-      }
 
       /* if key member found, get the id from the declarator node which
          should be next in the path (can be overwritten by the id of a key
          field further down in the path in a next iteration) */
       if (key != IDL_KEYTYPE_NONE) {
-        if (!idl_is_declarator(path->nodes[i + 1]))
+        if (i + 1 == path->length || !idl_is_declarator(path->nodes[i + 1]))
           return IDL_KEYTYPE_NONE;
         const idl_declarator_t *declarator = (const idl_declarator_t *)path->nodes[i + 1];
         id = declarator->id.value;
       }
 
-    /* union cases cannot be explicitly annotated */
     } else if (idl_is_case(path->nodes[i])) {
-      const idl_case_t *_case = (const idl_case_t *)path->nodes[i];
-      /* path cannot be valid if not preceeded by union */
-      if (i > 0 && !idl_is_union(path->nodes[i - 1]))
+      /* A nested union with no key of its own contributes its selected case. */
+      if (!idl_is_union(path->nodes[i - 1]))
         return IDL_KEYTYPE_NONE;
-
-      /* union cases cannot be annotated, but can be part of the key if an
-        intermediate aggregate type has no explicitly annotated fields or if
-        the switch type specifier is not annotated */
-      if (all_keys || no_specific_key(idl_parent(_case)))
-      {
-        all_keys = (i > 1);
-        key = (i > 1) ? IDL_KEYTYPE_IMPLICIT : IDL_KEYTYPE_NONE;
-      }
+      key = (i > 1 && no_specific_key(path->nodes[i - 1])) ? IDL_KEYTYPE_IMPLICIT : IDL_KEYTYPE_NONE;
 
     /* switch type specifiers can be explicitly annotated */
     } else if (idl_is_switch_type_spec(path->nodes[i])) {
       const idl_switch_type_spec_t *switch_type_spec = (const idl_switch_type_spec_t *)path->nodes[i];
       /* path cannot be valid if not preceeded by union */
-      if (i != 0 && !idl_is_union(path->nodes[i - 1]))
+      if (!idl_is_union(path->nodes[i - 1]) || i != path->length - 1)
         return IDL_KEYTYPE_NONE;
 
-      /* possibly (implicit) @key, but only if last in path and not first */
       if (switch_type_spec->key.value)
-        key = (i == path->length - 1) ? IDL_KEYTYPE_EXPLICIT : IDL_KEYTYPE_NONE;
+        key = IDL_KEYTYPE_EXPLICIT;
       else
-        key = ((i == path->length - 1) ? (i > 1) : 0) ? IDL_KEYTYPE_IMPLICIT : IDL_KEYTYPE_NONE;
+        key = (i > 1) ? IDL_KEYTYPE_IMPLICIT : IDL_KEYTYPE_NONE;
     } else if (!(idl_mask(node) & mask)) {
       key = IDL_KEYTYPE_NONE;
     }
