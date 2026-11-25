@@ -145,7 +145,7 @@ CU_TheoryDataPoints (ddsc_typebuilder, topic_desc) = {
                  &D(t48), &D(t49), &D(t50), &D(t51), &D(t52), &D(t53), &D(t54), &D(t55),
                  &D(t56), &D(t57), &D(t58), &D(t59), &D(t60), &D(t61), &D(t62),
                  &D(t63), &D(t64), &D(t65), &D(t66), &D(t67), &D(t68), &D(t69),
-                 &D(t70), &D(t71), &D(t72), &D(t73), &D(t74) ),
+                 &D(t70), &D(t71), &D(t72), &D(t73), &D(t74), &D(t83), &D(t84) ),
 };
 #undef D
 
@@ -181,8 +181,8 @@ static void assert_key_names (const dds_topic_descriptor_t *desc, uint32_t nkeys
 CU_Test(ddsc_typebuilder, union_key_rule_matrix)
 {
   static const char * const t63_keys[] = { "_d" };
-  static const char * const t64_keys[] = { "u._d" };
-  static const char * const t65_keys[] = { "t1.s1._d" };
+  static const char * const t64_keys[] = { "u" };
+  static const char * const t65_keys[] = { "t1.s1" };
   static const char * const t67_keys[] = { "t1.s1._d" };
   static const char * const t68_keys[] = { "t1.s1._d", "t1.s2" };
   static const char * const t69_keys[] = { "t1.s2" };
@@ -942,11 +942,16 @@ CU_Test(ddsc_typebuilder, nested_mutable_union_descriptor, .init = typebuilder_i
   dds_dynamic_type_unref (&dstruct);
 }
 
-CU_Test(ddsc_typebuilder, union_member_key_uses_discriminator, .init = typebuilder_init, .fini = typebuilder_fini)
+CU_TheoryDataPoints (ddsc_typebuilder, union_member_key) = {
+  CU_DataPoints (bool, false, true)
+};
+
+CU_Theory ((bool disc_is_key), ddsc_typebuilder, union_member_key,
+    .init = typebuilder_init, .fini = typebuilder_fini)
 {
   dds_dynamic_type_t dunion = dds_dynamic_type_create (g_participant, (dds_dynamic_type_descriptor_t) {
     .kind = DDS_DYNAMIC_UNION,
-    .name = "implicit_disc_key_union",
+    .name = "disc_key_union",
     .discriminator_type = DDS_DYNAMIC_TYPE_SPEC_PRIM (DDS_DYNAMIC_INT32)
   });
   CU_ASSERT_EQ_FATAL (dunion.ret, DDS_RETCODE_OK);
@@ -954,10 +959,12 @@ CU_Test(ddsc_typebuilder, union_member_key_uses_discriminator, .init = typebuild
   dds_return_t ret = dds_dynamic_type_add_member (&dunion,
       DDS_DYNAMIC_UNION_MEMBER_PRIM (DDS_DYNAMIC_INT32, "u1", 1, ((int32_t[]) { 1 })));
   CU_ASSERT_EQ_FATAL (ret, DDS_RETCODE_OK);
+  if (disc_is_key)
+    CU_ASSERT_EQ_FATAL (dds_dynamic_member_set_key (&dunion, DDS_DYNAMIC_MEMBER_ID_DISCRIMINATOR, true), DDS_RETCODE_OK);
 
   dds_dynamic_type_t dstruct = dds_dynamic_type_create (g_participant, (dds_dynamic_type_descriptor_t) {
     .kind = DDS_DYNAMIC_STRUCTURE,
-    .name = "implicit_disc_key_struct"
+    .name = "disc_key_struct"
   });
   CU_ASSERT_EQ_FATAL (dstruct.ret, DDS_RETCODE_OK);
 
@@ -975,7 +982,7 @@ CU_Test(ddsc_typebuilder, union_member_key_uses_discriminator, .init = typebuild
   CU_ASSERT_EQ_FATAL (ret, DDS_RETCODE_OK);
 
   CU_ASSERT_EQ_FATAL (desc->m_nkeys, 1u);
-  CU_ASSERT_STREQ_FATAL (desc->m_keys[0].m_name, "u._d");
+  CU_ASSERT_STREQ_FATAL (desc->m_keys[0].m_name, disc_is_key ? "u._d" : "u");
   const uint32_t kof_offs = desc->m_keys[0].m_offset;
   CU_ASSERT_EQ_FATAL (DDS_OP (desc->m_ops[kof_offs]), DDS_OP_KOF);
   CU_ASSERT_EQ_FATAL (DDS_OP_LENGTH (desc->m_ops[kof_offs]), 2u);
@@ -991,7 +998,9 @@ CU_Test(ddsc_typebuilder, union_member_key_uses_discriminator, .init = typebuild
   const uint32_t disc_offs = member_offs + member_jsr_offs + desc->m_ops[kof_offs + 2];
   CU_ASSERT_EQ_FATAL (DDS_OP (desc->m_ops[disc_offs]), DDS_OP_ADR);
   CU_ASSERT_EQ_FATAL (DDS_OP_TYPE (desc->m_ops[disc_offs]), DDS_OP_VAL_UNI);
-  CU_ASSERT_FATAL (desc->m_ops[disc_offs] & DDS_OP_FLAG_KEY);
+  CU_ASSERT_EQ (!!(desc->m_ops[disc_offs] & DDS_OP_FLAG_KEY), disc_is_key);
+  /* A scalar arm needs no member-ID table after the two-part key path. */
+  CU_ASSERT_EQ (desc->m_nops, kof_offs + 3);
 
   dds_delete_topic_descriptor (desc);
   dds_free_typeinfo (type_info);
