@@ -317,6 +317,7 @@ struct ddsi_domaingv {
   ddsrt_avl_tree_t typedeps;
   ddsrt_avl_tree_t typedeps_reverse;
   ddsrt_cond_etime_t typelib_resolved_cond; // etime: create_topic_descriptor timeout
+  struct ddsi_type_match_updates *typelib_match_updates; // registration's collector while it holds typelib_lock
 #endif
 #ifdef DDS_HAS_TOPIC_DISCOVERY
   ddsrt_mutex_t topic_defs_lock;

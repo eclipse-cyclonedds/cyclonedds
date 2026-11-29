@@ -1595,16 +1595,6 @@ CU_Test(ddsc_typelookup, scc_rejects_not_strongly_connected, .init = typelookup_
   unref_scc_reply_types (gv, types, 2);
 }
 
-static void test_proxy_rd_matches (dds_entity_t wr, bool exp_match)
-{
-  struct dds_entity *x;
-  dds_return_t rc = dds_entity_pin (wr, &x);
-  CU_ASSERT_EQ_FATAL (rc, DDS_RETCODE_OK);
-  struct dds_writer *dds_wr = (struct dds_writer *) x;
-  CU_ASSERT_EQ_FATAL (dds_wr->m_wr->num_readers, exp_match ? 1 : 0);
-  dds_entity_unpin (x);
-}
-
 static void mod_dep_test (dds_sequence_DDS_XTypes_TypeIdentifierTypeObjectPair *type_id_obj_seq, uint32_t kind)
 {
   // Remove member n2 from dep_test_nested
@@ -1639,7 +1629,26 @@ static void mod_dep_test (dds_sequence_DDS_XTypes_TypeIdentifierTypeObjectPair *
   }
 }
 
-CU_Test (ddsc_typelookup, resolve_dep_type, .init = typelookup_init, .fini = typelookup_fini)
+static void add_proxy_type_lookup_reply (struct ddsi_domaingv *gv, DDS_XTypes_TypeIdentifierTypeObjectPair *pair)
+{
+  DDS_Builtin_TypeLookup_Reply reply = {
+    .header.remoteEx = DDS_RPC_REMOTE_EX_OK,
+    .return_data = { ._d = DDS_Builtin_TypeLookup_getTypes_HashId, ._u.getType = {
+      ._d = DDS_RETCODE_OK, ._u.result.types = { ._length = 1, ._maximum = 1, ._buffer = pair } } }
+  };
+  struct ddsi_generic_proxy_endpoint **matches = NULL;
+  uint32_t n_matches = 0;
+  struct ddsi_thread_state *thrst = ddsi_lookup_thread_state ();
+  ddsi_thread_state_awake (thrst, gv);
+  ddsi_tl_add_types (gv, &reply, &matches, &n_matches);
+  for (uint32_t i = 0; i < n_matches; i++)
+    ddsi_update_proxy_endpoint_matching (gv, matches[i]);
+  ddsrt_free (matches);
+  ddsi_thread_state_asleep (thrst);
+  CU_ASSERT_EQ (n_matches, 1);
+}
+
+static void resolve_dep_type (bool dynamic, bool complete)
 {
   struct ddsi_domaingv *gv = get_domaingv (g_participant1);
   char topic_name[100];
@@ -1660,26 +1669,14 @@ CU_Test (ddsc_typelookup, resolve_dep_type, .init = typelookup_init, .fini = typ
   gen_test_guid (gv, &pp_guid, DDSI_ENTITYID_PARTICIPANT);
   gen_test_guid (gv, &rd_guid, DDSI_ENTITYID_KIND_READER_NO_KEY);
   test_proxy_rd_create (gv, topic_name, ti, DDS_RETCODE_OK, &pp_guid, &rd_guid);
-  test_proxy_rd_matches (wr, false);
+  CU_ASSERT_EQ (dds_get_matched_subscriptions (wr, NULL, 0), 0);
 
-  struct ddsi_generic_proxy_endpoint **gpe_match_upd = NULL;
-  uint32_t n_match_upd = 0;
-  DDS_Builtin_TypeLookup_Reply reply;
   DDS_XTypes_TypeMapping *tmap;
   typemap_deser (&tmap, &desc.type_mapping);
-
-  // add proxy reader's top-level type
-  reply = (DDS_Builtin_TypeLookup_Reply) {
-    .header = { .remoteEx = DDS_RPC_REMOTE_EX_OK, .relatedRequestId = { .sequence_number = { .low = 1, .high = 0 }, .writer_guid = { .guidPrefix = { 0 }, .entityId = { .entityKind = DDSI_EK_WRITER, .entityKey = { 0 } } } } },
-    .return_data = { ._d = DDS_Builtin_TypeLookup_getTypes_HashId, ._u = { .getType = { ._d = DDS_RETCODE_OK, ._u = { .result =
-      { .types = { ._length = 1, ._maximum = 1, ._release = false, ._buffer = &tmap->identifier_object_pair_minimal._buffer[0] } } } } } }
-    };
-  ddsi_tl_add_types (gv, &reply, &gpe_match_upd, &n_match_upd);
-  // FIXME expect matching triggered (but matching would fail because deps are unresolved), this needs to be fixed in ddsi_tl_handle_reply
-  CU_ASSERT_EQ_FATAL (n_match_upd, 1);
-  ddsrt_free (gpe_match_upd);
+  DDS_XTypes_TypeIdentifierTypeObjectPair *pairs = complete ? tmap->identifier_object_pair_complete._buffer : tmap->identifier_object_pair_minimal._buffer;
+  add_proxy_type_lookup_reply (gv, &pairs[0]);
   ddsrt_mutex_lock (&gv->typelib_lock);
-  struct ddsi_type *proxy_type = ddsi_type_lookup_locked_impl (gv, &ti->minimal.typeid_with_size.type_id);
+  struct ddsi_type *proxy_type = ddsi_type_lookup_locked_impl (gv, &pairs[0].type_identifier);
   enum ddsi_type_state proxy_state = proxy_type ? proxy_type->state : DDSI_TYPE_INVALID;
   bool proxy_type_resolved = proxy_type && ddsi_type_resolved_locked (gv, proxy_type, DDSI_TYPE_IGNORE_DEPS);
   bool proxy_deps_resolved = proxy_type && ddsi_type_resolved_locked (gv, proxy_type, DDSI_TYPE_INCLUDE_DEPS);
@@ -1688,30 +1685,29 @@ CU_Test (ddsc_typelookup, resolve_dep_type, .init = typelookup_init, .fini = typ
   CU_ASSERT_EQ_FATAL (proxy_state, DDSI_TYPE_PARTIAL_RESOLVED);
   CU_ASSERT_FATAL (proxy_type_resolved);
   CU_ASSERT_FATAL (!proxy_deps_resolved);
+  CU_ASSERT_EQ (dds_get_matched_subscriptions (wr, NULL, 0), 0);
 
-  // add nested type and expect match
-  gpe_match_upd = NULL;
-  n_match_upd = 0;
-  reply = (DDS_Builtin_TypeLookup_Reply) {
-    .header = { .remoteEx = DDS_RPC_REMOTE_EX_OK, .relatedRequestId = { .sequence_number = { .low = 1, .high = 0 }, .writer_guid = { .guidPrefix = { 0 }, .entityId = { .entityKind = DDSI_EK_WRITER, .entityKey = { 0 } } } } },
-    .return_data = { ._d = DDS_Builtin_TypeLookup_getTypes_HashId, ._u = { .getType = { ._d = DDS_RETCODE_OK, ._u = { .result =
-      { .types = { ._length = 1, ._maximum = 1, ._release = false, ._buffer = &tmap->identifier_object_pair_minimal._buffer[1] } } } } } }
-  };
-  ddsi_tl_add_types (gv, &reply, &gpe_match_upd, &n_match_upd);
-  CU_ASSERT_EQ_FATAL (n_match_upd, 1);
-  ddsrt_mutex_lock (&gv->typelib_lock);
-  proxy_state = proxy_type->state;
-  proxy_deps_resolved = ddsi_type_resolved_locked (gv, proxy_type, DDSI_TYPE_INCLUDE_DEPS);
-  ddsrt_mutex_unlock (&gv->typelib_lock);
-  CU_ASSERT_EQ_FATAL (proxy_state, DDSI_TYPE_RESOLVED);
-  CU_ASSERT_FATAL (proxy_deps_resolved);
+  if (dynamic)
+  {
+    /* Register just the missing child. The proxy uses its previously
+       discovered parent, in the one representation installed above. */
+    dds_dynamic_type_t child = dds_dynamic_type_create (g_participant1, (dds_dynamic_type_descriptor_t) {
+      .kind = DDS_DYNAMIC_STRUCTURE, .name = "XSpace::dep_test_nested" });
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_set_nested (&child, true), DDS_RETCODE_OK);
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_set_extensibility (&child, DDS_DYNAMIC_TYPE_EXT_APPENDABLE), DDS_RETCODE_OK);
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&child, DDS_DYNAMIC_MEMBER_PRIM (DDS_DYNAMIC_INT32, "n1")), DDS_RETCODE_OK);
+    dds_typeinfo_t *child_info;
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_register (&child, &child_info), DDS_RETCODE_OK);
+    const ddsi_typeid_t *id = complete ? ddsi_typeinfo_complete_typeid (child_info) : ddsi_typeinfo_minimal_typeid (child_info);
+    CU_ASSERT_EQ (ddsi_typeid_compare_impl (&id->x, &pairs[1].type_identifier), 0);
+    dds_free_typeinfo (child_info);
+    dds_dynamic_type_unref (&child);
+  }
+  else
+    add_proxy_type_lookup_reply (gv, &pairs[1]);
 
-  assert (gpe_match_upd);
-  for (uint32_t e = 0; e < n_match_upd; e++)
-    ddsi_update_proxy_endpoint_matching (gv, gpe_match_upd[e]);
-  ddsrt_free (gpe_match_upd);
-
-  test_proxy_rd_matches (wr, true);
+  CU_ASSERT (ddsi_type_resolved (gv, proxy_type, DDSI_TYPE_INCLUDE_DEPS));
+  CU_ASSERT_EQ (dds_get_matched_subscriptions (wr, NULL, 0), 1);
 
   // clean up
   test_proxy_rd_fini (gv, &pp_guid, &rd_guid);
@@ -1721,4 +1717,19 @@ CU_Test (ddsc_typelookup, resolve_dep_type, .init = typelookup_init, .fini = typ
   ddsrt_free (tmap);
   ddsrt_free ((void *) desc.type_information.data);
   ddsrt_free ((void *) desc.type_mapping.data);
+}
+
+CU_Test (ddsc_typelookup, resolve_dep_type, .init = typelookup_init, .fini = typelookup_fini)
+{
+  resolve_dep_type (false, false);
+}
+
+CU_Test (ddsc_typelookup, resolve_dep_type_dynamic_minimal, .init = typelookup_init, .fini = typelookup_fini)
+{
+  resolve_dep_type (true, false);
+}
+
+CU_Test (ddsc_typelookup, resolve_dep_type_dynamic_complete, .init = typelookup_init, .fini = typelookup_fini)
+{
+  resolve_dep_type (true, true);
 }
