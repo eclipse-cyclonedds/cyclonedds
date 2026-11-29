@@ -23,6 +23,7 @@
 #include "ddsi__typewrap.h"
 #include "ddsi__xt_impl.h"
 #include "test_util.h"
+#include "TypeBuilderTypes.h"
 
 /* Run in isolation so we can check the type library state in the test. */
 #define DDS_CONFIG "<Discovery><Tag>ddsc_typewrap_${CYCLONEDDS_PID}</Tag></Discovery>"
@@ -1339,6 +1340,8 @@ CU_Theory ((bool duplicate, uint32_t first, uint32_t second, uint32_t third),
 }
 
 static ddsrt_thread_local const struct ddsi_type *fail_after_type_resolved;
+static ddsrt_thread_local bool keep_failing_validation;
+static ddsrt_thread_local unsigned validation_failures;
 
 static void *fail_inherited_member_ids_malloc (size_t size)
 {
@@ -1347,7 +1350,9 @@ static void *fail_inherited_member_ids_malloc (size_t size)
   if (fail_after_type_resolved != NULL && fail_after_type_resolved->state == DDSI_TYPE_RESOLVED &&
       size == 3 * sizeof (DDS_XTypes_MemberId))
   {
-    fail_after_type_resolved = NULL;
+    validation_failures++;
+    if (!keep_failing_validation)
+      fail_after_type_resolved = NULL;
     return NULL;
   }
   return malloc (size);
@@ -1357,6 +1362,54 @@ static void typewrap_validation_retry_init (void)
 {
   ddsrt_set_allocator ((ddsrt_allocation_ops_t) { .malloc = fail_inherited_member_ids_malloc });
   typewrap_init ();
+}
+
+static void local_topic_validation_retry (bool fail_retry)
+{
+  const dds_topic_descriptor_t *base_desc = &TypeBuilderTypes_BaseBaseSample_desc;
+  const dds_topic_descriptor_t *derived_desc = &TypeBuilderTypes_BaseSample_desc;
+  dds_typeinfo_t *base_info = ddsi_typeinfo_deser (base_desc->type_information.data, base_desc->type_information.sz);
+  dds_typeinfo_t *derived_info = ddsi_typeinfo_deser (derived_desc->type_information.data, derived_desc->type_information.sz);
+  struct ddsi_domaingv *gv = get_domaingv (participant);
+  struct ddsi_type *base;
+  ddsrt_mutex_lock (&gv->typelib_lock);
+  const dds_return_t rc = ddsi_type_ref_id_locked (gv, &base, ddsi_typeinfo_complete_typeid (base_info));
+  ddsrt_mutex_unlock (&gv->typelib_lock);
+  CU_ASSERT_EQ_FATAL (rc, DDS_RETCODE_OK);
+
+  /* Installing the base can succeed while validation of its derived type
+     runs out of scratch space. Topic creation must finish that validation. */
+  fail_after_type_resolved = base;
+  keep_failing_validation = fail_retry;
+  validation_failures = 0;
+  dds_entity_t topic = dds_create_topic (participant, derived_desc, "LocalValidationRetry", NULL, NULL);
+  fail_after_type_resolved = NULL;
+  keep_failing_validation = false;
+  CU_ASSERT_GEQ (validation_failures, fail_retry ? 2u : 1u);
+  if (fail_retry)
+  {
+    CU_ASSERT_EQ (topic, DDS_RETCODE_OUT_OF_RESOURCES);
+    topic = dds_create_topic (participant, derived_desc, "LocalValidationRetry", NULL, NULL);
+  }
+  CU_ASSERT_GT_FATAL (topic, 0);
+  ddsrt_mutex_lock (&gv->typelib_lock);
+  const struct ddsi_type *derived = ddsi_type_lookup_locked (gv, ddsi_typeinfo_complete_typeid (derived_info));
+  CU_ASSERT (derived != NULL && derived->state == DDSI_TYPE_RESOLVED);
+  ddsi_type_unref_locked (gv, base);
+  ddsrt_mutex_unlock (&gv->typelib_lock);
+  CU_ASSERT_EQ (dds_delete (topic), DDS_RETCODE_OK);
+  dds_free_typeinfo (derived_info);
+  dds_free_typeinfo (base_info);
+}
+
+CU_Test (ddsc_typewrap, local_topic_validation_retry, .init = typewrap_validation_retry_init, .fini = typewrap_allocator_fini)
+{
+  local_topic_validation_retry (false);
+}
+
+CU_Test (ddsc_typewrap, local_topic_validation_out_of_resources, .init = typewrap_validation_retry_init, .fini = typewrap_allocator_fini)
+{
+  local_topic_validation_retry (true);
 }
 
 struct validation_waiter {

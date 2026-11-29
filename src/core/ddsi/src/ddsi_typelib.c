@@ -2323,6 +2323,9 @@ static dds_return_t type_add_ref_impl (struct ddsi_domaingv *gv, struct ddsi_typ
   const struct DDS_XTypes_TypeObject *type_obj = ddsi_typemap_typeobj (type_map, type_id);
 
   assert (kind == DDSI_TYPEID_KIND_MINIMAL || kind == DDSI_TYPEID_KIND_COMPLETE);
+  /* Keep collected proxy endpoints alive through their matching updates. */
+  struct ddsi_thread_state *thrst = ddsi_lookup_thread_state ();
+  ddsi_thread_state_awake (thrst, gv);
   ddsrt_mutex_lock (&gv->typelib_lock);
   struct ddsi_type *t = ddsi_type_lookup_locked_impl (gv, type_id);
   const bool resolved_ignore_deps = t != NULL && ddsi_type_resolved_locked (gv, t, DDSI_TYPE_IGNORE_DEPS);
@@ -2420,11 +2423,12 @@ static dds_return_t type_add_ref_impl (struct ddsi_domaingv *gv, struct ddsi_typ
   n_scc_import_refs = 0;
 
   if ((ret = type_add_deps (gv, t, type_info, type_map, kind, &n_match_upd, &gpe_match_upd))
+      || (t->state == DDSI_TYPE_PARTIAL_RESOLVED &&
+          (ret = ddsi_type_retry_validation_locked (gv, t, &gpe_match_upd, &n_match_upd)) != DDS_RETCODE_OK)
       || (ret = valid_top_level_type (t) ? DDS_RETCODE_OK : DDS_RETCODE_BAD_PARAMETER))
   {
     struct typelib_trace_typeid_str invalidstr;
     GVWARNING ("invalid top-level type %s\n", typelib_trace_make_typeid_str (&invalidstr, &t->xt.id.x));
-    ddsrt_free (gpe_match_upd);
     ddsi_type_unref_locked (gv, t);
     ddsrt_mutex_unlock (&gv->typelib_lock);
     goto err;
@@ -2445,6 +2449,11 @@ static dds_return_t type_add_ref_impl (struct ddsi_domaingv *gv, struct ddsi_typ
 #endif
   ddsrt_mutex_unlock (&gv->typelib_lock);
 
+  if (type)
+    *type = t;
+err:
+  /* An installed dependency can match endpoints even when a later check
+     of the topic type failed. */
   if (gpe_match_upd != NULL)
   {
     for (uint32_t e = 0; e < n_match_upd; e++)
@@ -2454,10 +2463,7 @@ static dds_return_t type_add_ref_impl (struct ddsi_domaingv *gv, struct ddsi_typ
     }
     ddsrt_free (gpe_match_upd);
   }
-  if (type)
-    *type = t;
-
-err:
+  ddsi_thread_state_asleep (thrst);
   return ret;
 }
 
@@ -3793,8 +3799,7 @@ dds_return_t ddsi_type_retry_validation_locked (struct ddsi_domaingv *gv, struct
       continue;
     if (type->retry_validation)
     {
-      if (ddsi_type_update_state_locked (gv, type) == DDS_RETCODE_OUT_OF_RESOURCES)
-        ret = DDS_RETCODE_OUT_OF_RESOURCES;
+      (void) ddsi_type_update_state_locked (gv, type);
       if (type->state == DDSI_TYPE_RESOLVED)
         ddsi_type_get_gpe_matches (gv, type, matches, n_matches);
     }
@@ -3808,6 +3813,20 @@ dds_return_t ddsi_type_retry_validation_locked (struct ddsi_domaingv *gv, struct
         struct ddsi_type *child = ddsi_type_lookup_locked (gv, &dep->dep_type_id);
         if (child->state == DDSI_TYPE_PARTIAL_RESOLVED)
           type_worklist_append (&work, child);
+      }
+    }
+  }
+  if (root->state == DDSI_TYPE_PARTIAL_RESOLVED)
+  {
+    /* Retrying a child can trigger final validation of a parent already
+       visited above. Account for a new scratch failure on that parent. */
+    struct ddsrt_hh_iter it;
+    for (const struct ddsi_type_visit_node *node = ddsrt_hh_iter_first (visited, &it); node; node = ddsrt_hh_iter_next (&it))
+    {
+      if (node->type->retry_validation)
+      {
+        ret = DDS_RETCODE_OUT_OF_RESOURCES;
+        break;
       }
     }
   }
