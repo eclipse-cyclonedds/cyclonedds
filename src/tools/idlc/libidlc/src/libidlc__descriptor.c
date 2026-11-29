@@ -2283,9 +2283,10 @@ static int print_opcode(FILE *fp, const struct instruction *inst)
     if (inst->data.opcode.code & DDS_OP_FLAG_OPT)
       vec[len++] = " | DDS_OP_FLAG_OPT";
   } else if (opcode == DDS_OP_PLM) {
-    /* FLAG_BASE to indicate inheritance in PLM list */
     if (DDS_PLM_FLAGS(inst->data.opcode.code) & DDS_OP_FLAG_BASE)
       vec[len++] = " | (DDS_OP_FLAG_BASE << 16)";
+    if (DDS_PLM_FLAGS(inst->data.opcode.code) & DDS_PLM_FLAG_IMPLICIT_KEY)
+      vec[len++] = " | (DDS_PLM_FLAG_IMPLICIT_KEY << 16)";
   }
 
   if (opcode == DDS_OP_ADR || opcode == DDS_OP_JEQ4) {
@@ -2822,8 +2823,9 @@ static idl_retcode_t get_ctype_keys(const idl_pstate_t *pstate, struct descripto
   struct constructed_type_key *ctype_keys = NULL;
   const bool is_union = idl_is_union(ctype->node);
   const bool union_cases = is_union && parent_is_key && !((const idl_union_t *)ctype->node)->switch_type_spec->key.value;
-  const bool implicit_struct = parent_is_key && !is_union &&
-    ((pstate->config.flags & IDL_FLAG_KEYLIST) ? !ctype->has_key_member : idl_is_keyless(ctype->node, false));
+  /* Keylist paths are already marked on the member declarations. The keys
+     found while emitting this type can also be implicit in the first path. */
+  const bool implicit_struct = parent_is_key && !is_union && idl_is_keyless(ctype->node, false);
   if (!collect_offsets && parent_is_key) {
     if (ctype->projected_key)
       return IDL_RETCODE_OK;
@@ -2833,6 +2835,11 @@ static idl_retcode_t get_ctype_keys(const idl_pstate_t *pstate, struct descripto
   for (uint32_t offs = 0; offs < ctype->instructions.count; offs++) {
     struct instruction *inst = &ctype->instructions.table[offs];
     switch (inst->type) {
+      case MEMBER_OFFSET:
+        if (implicit_struct)
+          inst->data.inst_offset.inst.opcode |= DDS_PLM_FLAG_IMPLICIT_KEY << 16;
+        break;
+
       case BASE_MEMBERS_OFFSET: {
         struct constructed_type *cbasetype = find_ctype(descriptor, inst->data.inst_offset.node);
         assert (cbasetype);

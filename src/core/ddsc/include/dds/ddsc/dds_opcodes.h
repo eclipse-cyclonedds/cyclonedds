@@ -224,6 +224,12 @@ extern "C" {
  */
 #define DDS_PLM_FLAGS(o)      ((enum dds_stream_typecode) (((o) & DDS_PLM_FLAGS_MASK) >> 16))
 
+/**
+ * @ingroup serialization
+ * @brief The mutable member's ADR key flag comes from an enclosing key.
+ * Descriptors without this flag retain the declared-key presence check.
+ */
+#define DDS_PLM_FLAG_IMPLICIT_KEY (1u << 0)
 
 #define DDS_OP_RTS  (0x00 << 24)
 #define DDS_OP_ADR  (0x01 << 24)
@@ -408,6 +414,7 @@ enum dds_stream_opcode {
        where
          f           = flags:
                        - jump to base type (DDS_OP_FLAG_BASE)
+                       - member is a key only within an enclosing key (DDS_PLM_FLAG_IMPLICIT_KEY)
          [elem-insn] = (signed 16 bits) offset to instruction for element, from start of insn
                         when FLAG_BASE is set, this is the offset of the PLM list of the base type
          [member id] = id for this member (0 in case FLAG_BASE is set)
