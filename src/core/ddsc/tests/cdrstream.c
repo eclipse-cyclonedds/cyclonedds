@@ -2868,6 +2868,28 @@ CU_Test (ddsc_cdrstream, union_discriminator_key_cdr)
   assert_union_key_cdr (&CdrStreamKeySize_t48_desc, &t48, t48_key, sizeof (t48_key), t48_keyhash, sizeof (t48_keyhash), check_t48_key_sample);
 }
 
+CU_Test (ddsc_cdrstream, bitmask_union_key_byte_order)
+{
+  const CdrStreamKeyFlags_narrow_discriminators sample = {
+    .u8 = { ._d = CdrStreamKeyFlags_bit7, ._u.value = 0xa5 },
+    .u16 = { ._d = CdrStreamKeyFlags_bit9, ._u.value = 0xb6 },
+    .u32 = { ._d = CdrStreamKeyFlags_bit24, ._u.value = 0xc7 }
+  };
+  const uint8_t expected[] = { 0x80, 0xa5, 0x02, 0x00, 0xb6, 0, 0, 0, 0x01, 0x00, 0x00, 0x00, 0xc7 };
+  const struct dds_cdrstream_allocator *alloc = &dds_cdrstream_default_allocator;
+  struct dds_cdrstream_desc desc;
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&desc, &CdrStreamKeyFlags_narrow_discriminators_desc), DDS_RETCODE_OK);
+  dds_ostreamBE_t os;
+  dds_ostreamBE_init (&os, alloc, 0, XCDR2);
+  CU_ASSERT_FATAL (dds_stream_write_keyBE (&os, DDS_CDR_KEY_SERIALIZATION_SAMPLE, alloc, (const char *) &sample, &desc));
+  CU_ASSERT_MEMEQ (os.x.m_buffer, os.x.m_index, expected, sizeof (expected));
+  os.x.m_index = 0;
+  CU_ASSERT_FATAL (dds_stream_write_keyBE (&os, DDS_CDR_KEY_SERIALIZATION_KEYHASH, alloc, (const char *) &sample, &desc));
+  CU_ASSERT_MEMEQ (os.x.m_buffer, os.x.m_index, expected, sizeof (expected));
+  dds_ostreamBE_fini (&os, alloc);
+  dds_cdrstream_desc_fini (&desc, alloc);
+}
+
 CU_Test (ddsc_cdrstream, extract_enum_key_default_metadata)
 {
   const ALIGNED_CDR_BUFFER_INIT (appendable_default_key_cdr, SER_DHEADER (0u));
