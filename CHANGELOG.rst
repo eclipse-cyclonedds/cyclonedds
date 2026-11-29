@@ -29,6 +29,20 @@ Limitations on backwards compatibility:
   Regenerate C topic descriptors for affected types. Previously generated
   descriptors use only the discriminator and can identify instances
   differently from regenerated descriptors.
+* Regenerate C topic descriptors produced by ``idlc`` 11.0.1 or earlier
+  if the topic contains a union whose ``default`` arm precedes another
+  arm. Those descriptors can select the wrong arm even for scalar
+  members. With ``idlc`` 11.1.0, check unions whose ``default`` label
+  precedes another label. For mutable unions the generated descriptor
+  could give the default arm the wrong member ID, even for scalar arms.
+  For any extensibility, regenerate if the default arm is a struct,
+  union, or enum requiring value metadata, or if an earlier arm is an
+  array, sequence, bounded string, or bitmask. The generated case
+  table can contain incorrect branch targets or enum metadata offsets.
+  These cases apply to both keyed and unkeyed unions.
+  Also regenerate descriptors for unions whose discriminator uses a
+  typedef of an enum or bitmask. Earlier generators could place the
+  discriminator's value limit or valid-bit mask after the case table.
 * The C binding now computes the RTPS key hash using big-endian XCDR2
   for both XCDR1 and XCDR2 samples. For XCDR1 samples this can change
   the serialized key bytes used to compute the hash and the decision to

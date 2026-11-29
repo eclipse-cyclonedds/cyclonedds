@@ -146,7 +146,7 @@ CU_TheoryDataPoints (ddsc_typebuilder, topic_desc) = {
                  &D(t48), &D(t49), &D(t50), &D(t51), &D(t52), &D(t53), &D(t54), &D(t55),
                  &D(t56), &D(t57), &D(t58), &D(t59), &D(t60), &D(t61), &D(t62),
                  &D(t63), &D(t64), &D(t65), &D(t66), &D(t67), &D(t68), &D(t69),
-                 &D(t70), &D(t71), &D(t72), &D(t73), &D(t74), &D(t83), &D(t84), &D(t85_reader),
+                 &D(t70), &D(t71), &D(t72), &D(t73), &D(t74), &D(t83), &D(t84), &D(t85_reader), &D(t86),
                  &CdrStreamKeySize_shared_union_key_desc, &CdrStreamKeySize_shared_union_key_offsets_desc ),
 };
 #undef D
@@ -801,6 +801,47 @@ CU_Test(ddsc_typebuilder, union_default_case_last, .init = typebuilder_init, .fi
   dds_dynamic_type_unref (&dtype);
 }
 
+CU_Test(ddsc_typebuilder, union_default_label_key, .init = typebuilder_init, .fini = typebuilder_fini)
+{
+  const dds_entity_t topic = dds_create_topic (g_participant, &TypeBuilderTypes_t86_desc, "UnionDefaultLabelKey", NULL, NULL);
+  CU_ASSERT_GT_FATAL (topic, 0);
+  dds_typeinfo_t *type_info;
+  CU_ASSERT_EQ_FATAL (dds_get_typeinfo (topic, &type_info), DDS_RETCODE_OK);
+  dds_topic_descriptor_t *runtime;
+  CU_ASSERT_EQ_FATAL (dds_create_topic_descriptor (DDS_FIND_SCOPE_LOCAL_DOMAIN, g_participant, type_info, 0, &runtime), DDS_RETCODE_OK);
+
+  static const struct {
+    TypeBuilderTypes_t86 sample;
+    uint8_t key[5];
+    size_t size;
+  } cases[] = {
+    { { .choice = { ._d = 'a', ._u.four = {1,2,3,4} } }, { 'a',1,2,3,4 }, 5 },
+    { { .choice = { ._d = 'a', ._u.four = {1,2,3,5} } }, { 'a',1,2,3,5 }, 5 },
+    { { .choice = { ._d = 'c', ._u.four = {5,6,7,8} } }, { 'c',5,6,7,8 }, 5 },
+    { { .choice = { ._d = 'z', ._u.four = {8,7,6,5} } }, { 'z',8,7,6,5 }, 5 },
+    { { .choice = { ._d = 'b', ._u.two = {9,8} } }, { 'b',9,8 }, 3 }
+  };
+  const dds_topic_descriptor_t *descs[] = { &TypeBuilderTypes_t86_desc, runtime };
+  const struct dds_cdrstream_allocator *a = &dds_cdrstream_default_allocator;
+  for (size_t d = 0; d < sizeof (descs) / sizeof (descs[0]); d++)
+  {
+    struct dds_cdrstream_desc desc;
+    CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&desc, descs[d]), DDS_RETCODE_OK);
+    for (size_t i = 0; i < sizeof (cases) / sizeof (cases[0]); i++)
+    {
+      dds_ostreamBE_t os;
+      dds_ostreamBE_init (&os, a, 0, DDSI_RTPS_CDR_ENC_VERSION_2);
+      CU_ASSERT (dds_stream_write_keyBE (&os, DDS_CDR_KEY_SERIALIZATION_KEYHASH, a, (const char *) &cases[i].sample, &desc));
+      CU_ASSERT_MEMEQ (os.x.m_buffer, os.x.m_index, cases[i].key, cases[i].size);
+      dds_ostreamBE_fini (&os, a);
+    }
+    dds_cdrstream_desc_fini (&desc, a);
+  }
+  dds_delete_topic_descriptor (runtime);
+  dds_free_typeinfo (type_info);
+  CU_ASSERT_EQ (dds_delete (topic), DDS_RETCODE_OK);
+}
+
 static void assert_mutable_union_case_member_ids (const dds_topic_descriptor_t *desc, uint32_t n_cases, const uint32_t *member_ids)
 {
   uint32_t union_offs = UINT32_MAX;
@@ -894,7 +935,7 @@ CU_Test(ddsc_typebuilder, mutable_union_multi_label_member_ids, .init = typebuil
   dds_return_t ret = dds_dynamic_type_set_extensibility (&dtype, DDS_DYNAMIC_TYPE_EXT_MUTABLE);
   CU_ASSERT_EQ_FATAL (ret, DDS_RETCODE_OK);
   ret = dds_dynamic_type_add_member (&dtype,
-      DDS_DYNAMIC_UNION_MEMBER_ID_PRIM (DDS_DYNAMIC_INT32, "u1", 77u, 2, ((int32_t[]) { 1, 2 })));
+      DDS_DYNAMIC_UNION_MEMBER_DEFAULT_LABELS_ID_PRIM (DDS_DYNAMIC_INT32, "u1", 77u, 2, ((int32_t[]) { 1, 2 })));
   CU_ASSERT_EQ_FATAL (ret, DDS_RETCODE_OK);
   ret = dds_dynamic_type_add_member (&dtype,
       DDS_DYNAMIC_UNION_MEMBER_ID_PRIM (DDS_DYNAMIC_INT16, "u2", 88u, 1, ((int32_t[]) { 3 })));
@@ -908,8 +949,8 @@ CU_Test(ddsc_typebuilder, mutable_union_multi_label_member_ids, .init = typebuil
   ret = dds_create_topic_descriptor (DDS_FIND_SCOPE_LOCAL_DOMAIN, g_participant, type_info, 0, &desc);
   CU_ASSERT_EQ_FATAL (ret, DDS_RETCODE_OK);
 
-  const uint32_t member_ids[] = { 77u, 77u, 88u };
-  assert_mutable_union_case_member_ids (desc, 3u, member_ids);
+  const uint32_t member_ids[] = { 77u, 77u, 88u, 77u };
+  assert_mutable_union_case_member_ids (desc, 4u, member_ids);
 
   dds_delete_topic_descriptor (desc);
   dds_free_typeinfo (type_info);

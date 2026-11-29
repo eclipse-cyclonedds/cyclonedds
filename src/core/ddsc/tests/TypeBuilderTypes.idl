@@ -1096,6 +1096,14 @@ module TypeBuilderTypes {
     @key t85_short_choice choice;
   };
 
+  @nested @final union t86_choice switch (char) {
+    case 'a': case 'c': default: octet four[4];
+    case 'b': octet two[2];
+  };
+  @final struct t86 {
+    @key t86_choice choice;
+  };
+
   /* Both derived types embed the complete, padded BaseSample (#2510). */
   @mutable @data_representation(XCDR2)
   struct BaseBaseSample {

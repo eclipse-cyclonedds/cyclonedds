@@ -41,7 +41,8 @@ struct instruction {
     BASE_MEMBERS_OFFSET,    /* PLM with FLAG_BASE set, to jump to PLM list of base type */
     KEY_OFFSET,             /* KOF instruction, lower 16 bits have the number of offsets that follow this instruction */
     KEY_OFFSET_VAL,         /* follows KOF, and has the offset to instruction of a key part */
-    MEMBER_ID               /* Member ID entry, followed by the member ID value */
+    MEMBER_ID,              /* Member ID entry, followed by the member ID value */
+    RESERVED                /* union case table slot awaiting its label */
   } type;
   union {
     struct {
@@ -156,8 +157,7 @@ struct stack_type {
   const void *node;
   struct constructed_type *ctype;
   uint32_t offset;
-  uint32_t label, labels;
-  uint32_t default_label, default_labels;
+  uint32_t next_label, labels;
 };
 
 struct key_meta_data {
