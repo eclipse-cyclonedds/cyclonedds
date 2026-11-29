@@ -2114,34 +2114,40 @@ static dds_return_t get_keys_aggrtype (struct typebuilder_data *tbd, struct type
   return ret;
 }
 
+static int64_t next_key_order_id (const struct typebuilder_key_path *path, uint32_t *pos)
+{
+  while (*pos < path->n_parts)
+  {
+    const struct typebuilder_key_path_part *part = &path->parts[(*pos)++];
+    switch (part->kind)
+    {
+      case KEY_PATH_PART_INHERIT:
+      case KEY_PATH_PART_INHERIT_MUTABLE:
+        /* Inherited members share the derived type's member-ID scope. */
+        break;
+      case KEY_PATH_PART_REGULAR:
+        return part->member->member_id;
+      case KEY_PATH_PART_UNION_DISC:
+        return 0;
+    }
+  }
+  return -1;
+}
+
 static int key_id_cmp (const void *va, const void *vb)
 {
   const struct typebuilder_key * const *a = va;
   const struct typebuilder_key * const *b = vb;
-
-  assert ((*a)->path->n_parts && (*a)->path->parts);
-  for (uint32_t n = 0; n < (*a)->path->n_parts; n++)
+  uint32_t apos = 0, bpos = 0;
+  for (;;)
   {
-    assert (n < (*b)->path->n_parts);
-    switch ((*a)->path->parts[n].kind)
-    {
-      case KEY_PATH_PART_INHERIT:
-      case KEY_PATH_PART_INHERIT_MUTABLE:
-        /* a derived type cannot add keys, so all keys must have an INHERIT_MUTABLE
-           kind part at this index */
-        assert ((*b)->path->parts[n].kind == (*a)->path->parts[n].kind);
-        break;
-      case KEY_PATH_PART_UNION_DISC:
-        assert ((*b)->path->parts[n].kind == KEY_PATH_PART_UNION_DISC);
-        break;
-      case KEY_PATH_PART_REGULAR:
-        if ((*a)->path->parts[n].member->member_id != (*b)->path->parts[n].member->member_id)
-          return (*a)->path->parts[n].member->member_id < (*b)->path->parts[n].member->member_id ? -1 : 1;
-        break;
-    }
+    const int64_t aid = next_key_order_id ((*a)->path, &apos);
+    const int64_t bid = next_key_order_id ((*b)->path, &bpos);
+    if (aid != bid)
+      return aid < bid ? -1 : 1;
+    if (aid < 0)
+      return 0;
   }
-  assert ((*a)->path->n_parts == (*b)->path->n_parts);
-  return 0;
 }
 
 static dds_return_t typebuilder_get_keys_push_ops (struct typebuilder_data *tbd, struct typebuilder_ops *ops, struct typebuilder_key ***p_keys_by_id)

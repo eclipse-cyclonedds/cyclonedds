@@ -56,6 +56,12 @@ Limitations on backwards compatibility:
   hash. Older descriptors that omit the necessary member IDs retain
   their historical write order and decline ambiguous key-hash-only
   disposals and unregistrations.
+* Regenerate C topic descriptors if a final or appendable derived
+  struct lies on a direct key-member path and a derived key member has
+  a smaller member ID than an inherited key member. This can happen
+  when a struct with no explicit keys is itself a key field. Older
+  descriptors place all inherited key members first in the RTPS key
+  hash.
 
 `V0.7.0 (2020-08-06) <https://github.com/eclipse-cyclonedds/cyclonedds/compare/V0.6.0...0.7.0>`_
 -----------------------------------------------------------------------------------------------

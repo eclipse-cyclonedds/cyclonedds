@@ -549,6 +549,13 @@ static void check_inherited_key (const dds_topic_descriptor_t *idlc, const void 
   dds_topic_descriptor_t *runtime;
   CU_ASSERT_EQ_FATAL (dds_create_topic_descriptor (DDS_FIND_SCOPE_LOCAL_DOMAIN, g_participant, type_info, 0, &runtime), DDS_RETCODE_OK);
   CU_ASSERT_MEMEQ_FATAL (runtime->m_ops, runtime->m_nops * sizeof (*runtime->m_ops), idlc->m_ops, idlc->m_nops * sizeof (*idlc->m_ops));
+  CU_ASSERT_EQ_FATAL (runtime->m_nkeys, idlc->m_nkeys);
+  for (uint32_t k = 0; k < idlc->m_nkeys; k++)
+  {
+    CU_ASSERT_STREQ (runtime->m_keys[k].m_name, idlc->m_keys[k].m_name);
+    CU_ASSERT_EQ (runtime->m_keys[k].m_idx, idlc->m_keys[k].m_idx);
+    CU_ASSERT_EQ (runtime->m_keys[k].m_offset, idlc->m_keys[k].m_offset);
+  }
 
   const struct dds_cdrstream_allocator *alloc = &dds_cdrstream_default_allocator;
   const dds_topic_descriptor_t *descs[] = { idlc, runtime };
@@ -582,6 +589,30 @@ CU_Test (ddsc_typebuilder, nested_inherited_key_offsets, .init = typebuilder_ini
   const uint8_t expected[] = { 0x33, 0x44, 0x11, 0x22, 0x77, 0x88, 0x55, 0x66 };
   check_inherited_key (&TypeBuilderTypes_t87_desc, &forward, expected, sizeof (expected));
   check_inherited_key (&TypeBuilderTypes_t88_desc, &backward, expected, sizeof (expected));
+}
+
+CU_Test (ddsc_typebuilder, implicit_inherited_key_order, .init = typebuilder_init, .fini = typebuilder_fini)
+{
+  const TypeBuilderTypes_t89 sample = {
+    .value = { .parent = { .late = 30, .early = 5 }, .middle = 15 }, .lead = 1
+  };
+  const char * const names[] = { "lead", "value.early", "value.middle", "value.late" };
+  assert_key_names (&TypeBuilderTypes_t89_desc, 4, names);
+  const uint32_t definition_order[] = { 3, 1, 2, 0 };
+  for (uint32_t k = 0; k < TypeBuilderTypes_t89_desc.m_nkeys; k++)
+    CU_ASSERT_EQ (TypeBuilderTypes_t89_desc.m_keys[k].m_idx, definition_order[k]);
+  const uint8_t expected[] = { 1, 5, 15, 30 };
+  check_inherited_key (&TypeBuilderTypes_t89_desc, &sample, expected, sizeof (expected));
+}
+
+CU_Test (ddsc_typebuilder, final_appendable_inherited_key_order, .init = typebuilder_init, .fini = typebuilder_fini)
+{
+  const TypeBuilderTypes_t90 sample = {
+    .f = { .parent = { .late = 30, .early = 5 }, .middle = 15, .first = 0 },
+    .a = { .parent = { .late = 130, .early = 105 }, .middle = 115, .first = 100 }
+  };
+  const uint8_t expected[] = { 100, 105, 115, 130, 0, 5, 15, 30 };
+  check_inherited_key (&TypeBuilderTypes_t90_desc, &sample, expected, sizeof (expected));
 }
 
 CU_Test (ddsc_typebuilder, recursive_layout, .init = typebuilder_init, .fini = typebuilder_fini)
