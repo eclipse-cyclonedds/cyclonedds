@@ -208,6 +208,7 @@ struct typebuilder_aggregated_type
   uint32_t size;              // size of this aggregated type, including padding at the end
   uint32_t align;             // max alignment for this aggregated type
   uint32_t insn_offs;         // index in ops array of first instruction for this type
+  uint32_t ops_dependencies;  // original visit and mutable derived types still pending
   bool implicit_keys_visited[2][IMPLICIT_KEY_PROJECTED + 1]; // indexed by is_toplevel and scope
   bool has_explicit_key;      // has the @key annotation set on one or more members
   union {
@@ -1243,15 +1244,12 @@ static dds_return_t typebuilder_add_enum_use (struct typebuilder_ops *ops, const
   use->tb_type = tb_type;
   use->insn_offs = insn_offs;
 
-  if (ops->tbd->enum_uses == NULL)
-    ops->tbd->enum_uses = use;
-  else
-  {
-    struct typebuilder_enum_use *last = ops->tbd->enum_uses;
-    while (last->next)
-      last = last->next;
-    last->next = use;
-  }
+  /* Union cases and their inline instructions can be emitted out of order. */
+  struct typebuilder_enum_use **pos = &ops->tbd->enum_uses;
+  while (*pos && (*pos)->insn_offs < insn_offs)
+    pos = &(*pos)->next;
+  use->next = *pos;
+  *pos = use;
   return DDS_RETCODE_OK;
 }
 
@@ -1716,10 +1714,29 @@ static dds_return_t typebuilder_get_ops (struct typebuilder_data *tbd, struct ty
     return ret;
 
   struct typebuilder_dep_types_iter it;
-  for (struct typebuilder_aggregated_type *tb_aggrtype = typebuilder_dep_types_iter_first (&tbd->dep_types, &it); !ret && tb_aggrtype; tb_aggrtype = typebuilder_dep_types_iter_next (&it))
-    ret = get_ops_aggrtype (tb_aggrtype, ops);
+  const bool order_bases = tbd->toplevel_type.kind == DDS_XTypes_TK_STRUCTURE && aggrtype_has_key (&tbd->toplevel_type);
+  for (struct typebuilder_aggregated_type *type = typebuilder_dep_types_iter_first (&tbd->dep_types, &it); type; type = typebuilder_dep_types_iter_next (&it))
+  {
+    type->ops_dependencies++;
+    if (order_bases && type->extensibility == DDS_XTypes_IS_MUTABLE && type->base_type)
+      type->base_type->args.external_type_args.external_type.type->ops_dependencies++;
+  }
 
-  return ret;
+  /* KOF operands are unsigned. Delay each mutable base until its last derived
+     type, retaining the original order whenever the base already follows it. */
+  for (struct typebuilder_aggregated_type *type = typebuilder_dep_types_iter_first (&tbd->dep_types, &it); type; type = typebuilder_dep_types_iter_next (&it))
+  {
+    struct typebuilder_aggregated_type *next = type;
+    while (next != &tbd->toplevel_type && --next->ops_dependencies == 0)
+    {
+      if ((ret = get_ops_aggrtype (next, ops)) != DDS_RETCODE_OK)
+        return ret;
+      if (!order_bases || next->extensibility != DDS_XTypes_IS_MUTABLE || !next->base_type)
+        break;
+      next = next->base_type->args.external_type_args.external_type.type;
+    }
+  }
+  return DDS_RETCODE_OK;
 }
 
 static void resolve_ops_offsets_type (const struct typebuilder_type *tb_type, struct typebuilder_ops *ops)
@@ -2152,31 +2169,34 @@ static dds_return_t typebuilder_get_keys_push_ops (struct typebuilder_data *tbd,
       goto err;
 
     uint32_t n_key_offs = 0;
-    bool inherit_mutable = false;
+    const struct typebuilder_aggregated_type *origin = &tbd->toplevel_type;
     for (uint32_t n = 0; n < key->path->n_parts; n++)
     {
       switch (key->path->parts[n].kind)
       {
-        case KEY_PATH_PART_REGULAR:
-          if ((ret = push_op_arg (ops, (inherit_mutable ? key->path->parts[n].member->parent->insn_offs : 0u) + key->path->parts[n].member->insn_offs)) != DDS_RETCODE_OK)
+        case KEY_PATH_PART_REGULAR: {
+          const struct typebuilder_struct_member *member = key->path->parts[n].member;
+          const uint32_t offset = member->parent->insn_offs + member->insn_offs - origin->insn_offs;
+          if ((ret = push_op_arg (ops, offset)) != DDS_RETCODE_OK)
             goto err;
-          inherit_mutable = false;
+          if (member->type.type_code == DDS_OP_VAL_EXT)
+            origin = member->type.args.external_type_args.external_type.type;
           n_key_offs++;
           break;
+        }
         case KEY_PATH_PART_INHERIT:
-          // we get for @final and @appendable types, for appendable we need to skip the DLC instruction
-          if ((ret = push_op_arg (ops, (tbd->toplevel_type.extensibility == DDS_XTypes_IS_FINAL) ? 0u : 1u)) != DDS_RETCODE_OK)
+          // An appendable derived type has a DLC before its base-type ADR.
+          if ((ret = push_op_arg (ops, origin->extensibility == DDS_XTypes_IS_FINAL ? 0u : 1u)) != DDS_RETCODE_OK)
             goto err;
-          inherit_mutable = false;
+          origin = origin->base_type->args.external_type_args.external_type.type;
           n_key_offs++;
           break;
         case KEY_PATH_PART_INHERIT_MUTABLE:
-          inherit_mutable = true;
+          // A mutable base shares its derived type's KOF operand.
           break;
         case KEY_PATH_PART_UNION_DISC:
-          assert (!inherit_mutable);
-          assert (key->path->parts[n].aggrtype->kind == DDS_XTypes_TK_UNION);
-          if ((ret = push_op_arg (ops, key->path->parts[n].aggrtype->detail._union.disc_insn_offs)) != DDS_RETCODE_OK)
+          assert (origin == key->path->parts[n].aggrtype && origin->kind == DDS_XTypes_TK_UNION);
+          if ((ret = push_op_arg (ops, origin->detail._union.disc_insn_offs)) != DDS_RETCODE_OK)
             goto err;
           n_key_offs++;
           break;

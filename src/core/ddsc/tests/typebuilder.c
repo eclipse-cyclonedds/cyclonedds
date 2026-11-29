@@ -148,7 +148,7 @@ CU_TheoryDataPoints (ddsc_typebuilder, topic_desc) = {
                  &D(t48), &D(t49), &D(t50), &D(t51), &D(t52), &D(t53), &D(t54), &D(t55),
                  &D(t56), &D(t57), &D(t58), &D(t59), &D(t60), &D(t61), &D(t62),
                  &D(t63), &D(t64), &D(t65), &D(t66), &D(t67), &D(t68), &D(t69),
-                 &D(t70), &D(t71), &D(t72), &D(t73), &D(t74), &D(t83), &D(t84), &D(t85_reader), &D(t86),
+                 &D(t70), &D(t71), &D(t72), &D(t73), &D(t74), &D(t83), &D(t84), &D(t85_reader), &D(t86), &D(t88_enums),
                  &CdrStreamKeySize_shared_union_key_desc, &CdrStreamKeySize_shared_union_key_offsets_desc,
                  &CdrStreamMutable_newer_desc, &CdrStreamMutable_declared_desc,
                  &TypeBuilderKeylist_selected_first_desc, &TypeBuilderKeylist_ordinary_first_desc ),
@@ -538,6 +538,50 @@ CU_Test (ddsc_typebuilder, mutable_inheritance_layout, .init = typebuilder_init,
     .valueE = 9
   };
   check_layout_sample (&TypeBuilderTypes_InheritanceSample_desc, &sample, sizeof (sample), dds_alignof (TypeBuilderTypes_InheritanceSample));
+}
+
+static void check_inherited_key (const dds_topic_descriptor_t *idlc, const void *sample, const uint8_t *expected, size_t size)
+{
+  const dds_entity_t topic = dds_create_topic (g_participant, idlc, "InheritedKey", NULL, NULL);
+  CU_ASSERT_GT_FATAL (topic, 0);
+  dds_typeinfo_t *type_info;
+  CU_ASSERT_EQ_FATAL (dds_get_typeinfo (topic, &type_info), DDS_RETCODE_OK);
+  dds_topic_descriptor_t *runtime;
+  CU_ASSERT_EQ_FATAL (dds_create_topic_descriptor (DDS_FIND_SCOPE_LOCAL_DOMAIN, g_participant, type_info, 0, &runtime), DDS_RETCODE_OK);
+  CU_ASSERT_MEMEQ_FATAL (runtime->m_ops, runtime->m_nops * sizeof (*runtime->m_ops), idlc->m_ops, idlc->m_nops * sizeof (*idlc->m_ops));
+
+  const struct dds_cdrstream_allocator *alloc = &dds_cdrstream_default_allocator;
+  const dds_topic_descriptor_t *descs[] = { idlc, runtime };
+  for (size_t i = 0; i < sizeof (descs) / sizeof (descs[0]); i++)
+  {
+    struct dds_cdrstream_desc desc;
+    CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&desc, descs[i]), DDS_RETCODE_OK);
+    dds_ostreamBE_t os;
+    dds_ostreamBE_init (&os, alloc, 0, DDSI_RTPS_CDR_ENC_VERSION_2);
+    CU_ASSERT_FATAL (dds_stream_write_keyBE (&os, DDS_CDR_KEY_SERIALIZATION_KEYHASH, alloc, sample, &desc));
+    CU_ASSERT_MEMEQ (os.x.m_buffer, os.x.m_index, expected, size);
+    dds_ostreamBE_fini (&os, alloc);
+    dds_cdrstream_desc_fini (&desc, alloc);
+  }
+  dds_delete_topic_descriptor (runtime);
+  dds_free_typeinfo (type_info);
+  CU_ASSERT_EQ (dds_delete (topic), DDS_RETCODE_OK);
+}
+
+CU_Test (ddsc_typebuilder, nested_inherited_key_offsets, .init = typebuilder_init, .fini = typebuilder_fini)
+{
+  const TypeBuilderTypes_t87 forward = {
+    .mutable_key.parent.parent = { .n2_1 = 0x1122, .n2_2 = 0x3344 },
+    .appendable_key.parent.parent = { .n2_1 = 0x5566, .n2_2 = 0x7788 }
+  };
+  const TypeBuilderTypes_t88 backward = {
+    .ordinary_base = { .n2_1 = 1, .n2_2 = 2 },
+    .mutable_key.parent.parent = { .n2_1 = 0x1122, .n2_2 = 0x3344 },
+    .final_key.parent.parent = { .n2_1 = 0x5566, .n2_2 = 0x7788 }
+  };
+  const uint8_t expected[] = { 0x33, 0x44, 0x11, 0x22, 0x77, 0x88, 0x55, 0x66 };
+  check_inherited_key (&TypeBuilderTypes_t87_desc, &forward, expected, sizeof (expected));
+  check_inherited_key (&TypeBuilderTypes_t88_desc, &backward, expected, sizeof (expected));
 }
 
 CU_Test (ddsc_typebuilder, recursive_layout, .init = typebuilder_init, .fini = typebuilder_fini)

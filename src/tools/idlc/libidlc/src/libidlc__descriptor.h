@@ -80,7 +80,7 @@ struct instruction {
       uint16_t len;
     } key_offset;
     struct {
-      uint16_t offs;
+      uint32_t offs;
       uint32_t order; /**< in xcdr2 the member id is used for ordening keys */
     } key_offset_val;
     struct {
@@ -125,7 +125,7 @@ struct constructed_type_key {
 };
 
 struct key_offs {
-  uint16_t val[MAX_KEY_OFFS];
+  uint32_t val[MAX_KEY_OFFS];
   uint32_t order[MAX_KEY_OFFS];
   uint16_t n;
 };

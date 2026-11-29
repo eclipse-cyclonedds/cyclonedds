@@ -1104,6 +1104,23 @@ module TypeBuilderTypes {
     @key t86_choice choice;
   };
 
+  @final struct t87 {
+    @key t47 mutable_key;
+    @key t46 appendable_key;
+  };
+  @appendable struct t88 {
+    t47_n2 ordinary_base;
+    @key t47 mutable_key;
+    @key t45 final_key;
+  };
+  @nested @mutable struct t88_enum_base { @key en61 id; };
+  @nested @mutable struct t88_enum_derived : t88_enum_base { en62 value; en61 last; };
+  @final struct t88_enums {
+    t88_enum_base ordinary;
+    @key t88_enum_derived selected;
+    @optional octet extra;
+  };
+
   /* Both derived types embed the complete, padded BaseSample (#2510). */
   @mutable @data_representation(XCDR2)
   struct BaseBaseSample {
