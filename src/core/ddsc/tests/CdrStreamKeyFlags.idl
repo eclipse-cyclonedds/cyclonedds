@@ -11,4 +11,16 @@
 module CdrStreamKeyFlags {
   @final struct nested1 { @key octet a[3]; };
   @final struct t1 { @key nested1 b[3][3]; };
+
+  @bit_bound(8) @final bitmask mask8 { @position(7) bit7 };
+  @bit_bound(16) @final bitmask mask16 { @position(9) bit9 };
+  @bit_bound(32) @final bitmask mask32 { @position(24) bit24 };
+  @nested @final union choice8 switch (mask8) { case bit7: octet value; };
+  @nested @final union choice16 switch (mask16) { case bit9: octet value; };
+  @nested @final union choice32 switch (mask32) { case bit24: octet value; };
+  @final struct narrow_discriminators {
+    @key choice8 u8;
+    @key choice16 u16;
+    @key choice32 u32;
+  };
 };

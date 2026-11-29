@@ -548,7 +548,7 @@ static bool dds_stream_write_union_discriminantBO (RESTRICT_OSTREAM_T *os, const
         case 4: *disc = *((const uint32_t *) addr); break;
         default: /* case 8: */ *disc = *((const uint64_t *) addr); break;
       }
-      if (!dds_stream_write_bitmask_valueBO (os, allocator, insn, disc, bitmask_bits_hl (ops[4], ops[5])))
+      if (!dds_stream_write_bitmask_valueBO (os, allocator, insn, addr, bitmask_bits_hl (ops[4], ops[5])))
         return false;
       break;
     }
