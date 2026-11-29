@@ -8,13 +8,16 @@
 //
 // SPDX-License-Identifier: EPL-2.0 OR BSD-3-Clause
 
+#include <stdlib.h>
 #include "CUnit/Theory.h"
 #include "dds/dds.h"
 #include "dds/ddsrt/heap.h"
 #include "dds/ddsrt/md5.h"
+#include "dds/ddsrt/threads.h"
 #include "dds/ddsi/ddsi_typelib.h"
 #include "ddsi__dynamic_type.h"
 #include "ddsi__typelib.h"
+#include "ddsi__typewrap.h"
 #include "ddsi__xt_impl.h"
 #include "test_util.h"
 #include "Space.h"
@@ -917,6 +920,158 @@ CU_Test (ddsc_dynamic_type, no_members, .init = dynamic_type_init, .fini = dynam
   CU_ASSERT_EQ (type_info, struct_type_info);
   dds_dynamic_type_unref (&dunion);
   dds_free_typeinfo (struct_type_info);
+}
+
+static ddsrt_thread_local const struct ddsi_type *fail_validation_type;
+static ddsrt_thread_local const struct ddsi_type *wait_for_dependency;
+
+static void *fail_dynamic_validation_malloc (size_t size)
+{
+  /* Target the member-ID scratch allocation in the completed definition,
+     after its initial construction-time validation has already succeeded. */
+  if (fail_validation_type != NULL && fail_validation_type->state == DDSI_TYPE_PARTIAL_RESOLVED &&
+      (!wait_for_dependency || wait_for_dependency->state == DDSI_TYPE_RESOLVED) &&
+      size == fail_validation_type->xt._u.structure.members.length * sizeof (DDS_XTypes_MemberId))
+  {
+    fail_validation_type = NULL;
+    return NULL;
+  }
+  return malloc (size);
+}
+
+static void dynamic_validation_retry_init (void)
+{
+  ddsrt_set_allocator ((ddsrt_allocation_ops_t) { .malloc = fail_dynamic_validation_malloc });
+  dynamic_type_init ();
+}
+
+static void dynamic_validation_retry_fini (void)
+{
+  fail_validation_type = NULL;
+  wait_for_dependency = NULL;
+  dynamic_type_fini ();
+  ddsrt_set_allocator ((ddsrt_allocation_ops_t) { 0 });
+}
+
+static void create_validation_retry_types (dds_dynamic_type_t *root, dds_dynamic_type_t *child)
+{
+  *child = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = "RetryChild" });
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (child, DDS_DYNAMIC_MEMBER_PRIM(DDS_DYNAMIC_INT32, "a")), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (child, DDS_DYNAMIC_MEMBER_PRIM(DDS_DYNAMIC_INT32, "b")), DDS_RETCODE_OK);
+  *root = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = "RetryParent" });
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (root, DDS_DYNAMIC_MEMBER(dds_dynamic_type_ref (child), "nested")), DDS_RETCODE_OK);
+}
+
+CU_TheoryDataPoints (ddsc_dynamic_type, register_validation_retry) = {
+  CU_DataPoints (bool, false, true),
+  CU_DataPoints (bool, false, true)
+};
+
+CU_Theory ((bool fail_child, bool fresh), ddsc_dynamic_type, register_validation_retry,
+    .init = dynamic_validation_retry_init, .fini = dynamic_validation_retry_fini)
+{
+  dds_dynamic_type_t root, child;
+  create_validation_retry_types (&root, &child);
+  dds_dynamic_type_t first = dds_dynamic_type_ref (&root);
+  fail_validation_type = fail_child ? child.x[0] : root.x[0];
+  dds_typeinfo_t *ti = NULL;
+  const dds_return_t ret = dds_dynamic_type_register (&first, &ti);
+  const bool failed = fail_validation_type == NULL;
+  fail_validation_type = NULL;
+  CU_ASSERT (failed);
+  CU_ASSERT_EQ_FATAL (ret, DDS_RETCODE_OUT_OF_RESOURCES);
+  CU_ASSERT_EQ (ti, NULL);
+
+  /* Keep the failed graph alive. Both an independent description and a kept
+     handle must retry validation of its canonical root and dependencies. */
+  dds_dynamic_type_t next, next_child;
+  if (fresh)
+    create_validation_retry_types (&next, &next_child);
+  else
+    next = dds_dynamic_type_ref (&root);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_register (&next, &ti), DDS_RETCODE_OK);
+  CU_ASSERT_NEQ (ti, NULL);
+  struct ddsi_domaingv *gv = get_domaingv (participant);
+  CU_ASSERT (ddsi_type_resolved (gv, root.x[0], DDSI_TYPE_INCLUDE_DEPS));
+  CU_ASSERT (ddsi_type_resolved (gv, child.x[0], DDSI_TYPE_INCLUDE_DEPS));
+  dds_free_typeinfo (ti);
+  dds_dynamic_type_unref (&next);
+  if (fresh)
+    dds_dynamic_type_unref (&next_child);
+  dds_dynamic_type_unref (&first);
+  dds_dynamic_type_unref (&child);
+  dds_dynamic_type_unref (&root);
+}
+
+CU_Test (ddsc_dynamic_type, register_partial_definition, .init = dynamic_type_init, .fini = dynamic_type_fini)
+{
+  dds_dynamic_type_t root, child;
+  create_validation_retry_types (&root, &child);
+  struct ddsi_domaingv *gv = get_domaingv (participant);
+  const struct ddsi_type *constructed = root.x[0];
+  struct DDS_XTypes_TypeObject obj;
+  ddsi_xt_get_typeobject_kind_impl (&constructed->xt, &obj, DDSI_TYPEID_KIND_COMPLETE);
+  ddsi_typeid_t id;
+  CU_ASSERT_EQ_FATAL (ddsi_typeobj_get_hash_id (&obj, &id), DDS_RETCODE_OK);
+
+  /* Install only the parent's TypeObject, as can happen during type lookup. */
+  struct ddsi_type *known;
+  ddsrt_mutex_lock (&gv->typelib_lock);
+  dds_return_t ret = ddsi_type_ref_id_locked (gv, &known, &id);
+  if (ret == DDS_RETCODE_OK)
+    ret = ddsi_type_add_typeobj (gv, known, &obj);
+  ddsrt_mutex_unlock (&gv->typelib_lock);
+  CU_ASSERT_EQ_FATAL (ret, DDS_RETCODE_OK);
+  CU_ASSERT (!ddsi_type_resolved (gv, known, DDSI_TYPE_INCLUDE_DEPS));
+  dds_typeinfo_t *ti;
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_register (&root, &ti), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (root.x[0], known);
+  CU_ASSERT (ddsi_type_resolved (gv, known, DDSI_TYPE_INCLUDE_DEPS));
+
+  ddsi_typeid_fini (&id);
+  ddsi_typeobj_fini_impl (&obj);
+  dds_free_typeinfo (ti);
+  dds_dynamic_type_unref (&root);
+  dds_dynamic_type_unref (&child);
+  ddsi_type_unref (gv, known);
+}
+
+CU_Test (ddsc_dynamic_type, register_minimal_validation_retry, .init = dynamic_validation_retry_init, .fini = dynamic_validation_retry_fini)
+{
+  dds_dynamic_type_t root, child;
+  create_validation_retry_types (&root, &child);
+  struct ddsi_domaingv *gv = get_domaingv (participant);
+  ddsi_typeid_t parent_id, child_id;
+  ddsi_xt_get_typeid_impl (&((struct ddsi_type *) root.x[0])->xt, &parent_id.x, DDSI_TYPEID_KIND_MINIMAL);
+  ddsi_xt_get_typeid_impl (&((struct ddsi_type *) child.x[0])->xt, &child_id.x, DDSI_TYPEID_KIND_MINIMAL);
+  struct ddsi_type *minimal, *minimal_child = NULL;
+  ddsrt_mutex_lock (&gv->typelib_lock);
+  dds_return_t ret = ddsi_type_ref_id_locked (gv, &minimal, &parent_id);
+  if (ret == DDS_RETCODE_OK)
+    ret = ddsi_type_ref_id_locked (gv, &minimal_child, &child_id);
+  ddsrt_mutex_unlock (&gv->typelib_lock);
+  CU_ASSERT_EQ_FATAL (ret, DDS_RETCODE_OK);
+
+  /* Generating TypeInformation installs the minimal dependencies after the
+     root. Fail its final validation when the child's definition arrives. */
+  wait_for_dependency = minimal_child;
+  fail_validation_type = minimal;
+  dds_typeinfo_t *ti = NULL;
+  ret = dds_dynamic_type_register (&root, &ti);
+  const bool failed = fail_validation_type == NULL;
+  fail_validation_type = NULL;
+  wait_for_dependency = NULL;
+  CU_ASSERT (failed);
+  CU_ASSERT_EQ_FATAL (ret, DDS_RETCODE_OK);
+  CU_ASSERT_EQ (root.x[1], minimal);
+  CU_ASSERT (ddsi_type_resolved (gv, minimal, DDSI_TYPE_INCLUDE_DEPS));
+  dds_free_typeinfo (ti);
+  ddsi_typeid_fini (&parent_id);
+  ddsi_typeid_fini (&child_id);
+  ddsi_type_unref (gv, minimal);
+  ddsi_type_unref (gv, minimal_child);
+  dds_dynamic_type_unref (&root);
+  dds_dynamic_type_unref (&child);
 }
 
 CU_Test (ddsc_dynamic_type, register_null_output, .init = dynamic_type_init, .fini = dynamic_type_fini)

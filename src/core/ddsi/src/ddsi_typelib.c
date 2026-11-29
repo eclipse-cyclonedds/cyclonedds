@@ -1377,6 +1377,8 @@ static dds_return_t validate_component (struct ddsi_domaingv *gv, struct ddsi_ty
   return DDS_RETCODE_OK;
 }
 
+static void ddsi_type_get_gpe_matches_impl (struct ddsi_domaingv *gv, const struct ddsi_type *type, struct ddsi_generic_proxy_endpoint ***gpe_match_upd, uint32_t *n_match_upd);
+
 static dds_return_t update_type_state_locked (struct ddsi_domaingv *gv, struct ddsi_type *type, bool root_validated)
 {
   assert (type->state == DDSI_TYPE_UNRESOLVED || type->state == DDSI_TYPE_REQUESTED || type->state == DDSI_TYPE_PARTIAL_RESOLVED);
@@ -1423,7 +1425,11 @@ static dds_return_t update_type_state_locked (struct ddsi_domaingv *gv, struct d
         assert (members[i]->state == DDSI_TYPE_PARTIAL_RESOLVED);
         members[i]->retry_validation = ret != DDS_RETCODE_OK;
         if (ready && ret == DDS_RETCODE_OK)
+        {
           members[i]->state = DDSI_TYPE_RESOLVED;
+          if (gv->typelib_match_updates)
+            ddsi_type_get_gpe_matches_impl (gv, members[i], &gv->typelib_match_updates->endpoints, &gv->typelib_match_updates->count);
+        }
       }
       if (provisional)
         continue;

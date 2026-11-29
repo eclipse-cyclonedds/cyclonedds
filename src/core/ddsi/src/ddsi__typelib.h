@@ -43,6 +43,11 @@ struct ddsi_type_pair;
 struct ddsi_generic_proxy_endpoint;
 enum ddsi_type_include_deps;
 
+struct ddsi_type_match_updates {
+  struct ddsi_generic_proxy_endpoint **endpoints;
+  uint32_t count;
+};
+
 enum ddsi_type_state {
   DDSI_TYPE_UNRESOLVED,
   DDSI_TYPE_REQUESTED,

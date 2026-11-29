@@ -1488,6 +1488,7 @@ int ddsi_init (struct ddsi_domaingv *gv, struct ddsi_psmx_instance_locators *psm
   ddsrt_avl_init (&ddsi_typelib_treedef, &gv->typelib);
   ddsrt_avl_init (&ddsi_typedeps_treedef, &gv->typedeps);
   ddsrt_avl_init (&ddsi_typedeps_reverse_treedef, &gv->typedeps_reverse);
+  gv->typelib_match_updates = NULL;
 #endif
   ddsrt_mutex_init (&gv->new_topic_lock);
   ddsrt_cond_etime_init (&gv->new_topic_cond);
