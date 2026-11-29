@@ -41,6 +41,8 @@ struct visited_ctype {
 };
 
 static const uint16_t nop = UINT16_MAX;
+/* A base-type offset addresses native storage without entering a member-ID scope. */
+static const uint32_t key_order_base = UINT32_MAX;
 
 static idl_retcode_t push_field(
   struct descriptor *descriptor, const void *node, struct field **fieldp)
@@ -1610,7 +1612,7 @@ emit_inherit_spec(
         opcode |= DDS_OP_FLAG_KEY;
         ctype->has_key_member = true;
       }
-      if ((ret = stash_opcode(pstate, &ctype->instructions, nop, opcode, 0u)))
+      if ((ret = stash_opcode(pstate, &ctype->instructions, nop, opcode, key_order_base)))
         return ret;
 
       /* generate 'parent' field offset (which should always be 0) */
@@ -2608,7 +2610,9 @@ static int print_opcodes(FILE *fp, const struct descriptor *descriptor, uint32_t
       }
       case KEY_OFFSET_VAL: {
         const struct instruction inst_single = { SINGLE, { .single = inst->data.key_offset_val.offs } };
-        if (fputs(sep, fp) < 0 || print_single(fp, &inst_single) < 0 || idl_fprintf(fp, " /* order: %"PRIu32" */", inst->data.key_offset_val.order) < 0)
+        const uint32_t order = inst->data.key_offset_val.order;
+        if (fputs(sep, fp) < 0 || print_single(fp, &inst_single) < 0 ||
+            (order == key_order_base ? fputs(" /* base */", fp) : idl_fprintf(fp, " /* order: %"PRIu32" */", order)) < 0)
           return -1;
         break;
       }
@@ -3026,15 +3030,16 @@ static idl_retcode_t descriptor_init_keys(const idl_pstate_t *pstate, struct con
       assert(!strcmp(descriptor->keys[key_index].name, inst->data.key_offset.key_name));
       descriptor->keys[key_index].inst_offs = i;
       descriptor->keys[key_index].order = idl_calloc(offs_len, sizeof (*descriptor->keys[key_index].order));
-      descriptor->keys[key_index].n_order = offs_len;
       descriptor->keys[key_index].key_idx = key_index;
       key_index++;
     } else {
       assert(inst->type == KEY_OFFSET_VAL);
       assert(offs_len > 0);
       assert(key_index > 0);
-      uint32_t order = inst->data.key_offset_val.order;
-      descriptor->keys[key_index - 1].order[descriptor->keys[key_index - 1].n_order - offs_len] = order;
+      const uint32_t order = inst->data.key_offset_val.order;
+      struct key_meta_data *key = &descriptor->keys[key_index - 1];
+      if (order != key_order_base)
+        key->order[key->n_order++] = order;
       offs_len--;
     }
   }

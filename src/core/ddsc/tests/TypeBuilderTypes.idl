@@ -1121,6 +1121,39 @@ module TypeBuilderTypes {
     @optional octet extra;
   };
 
+  @nested @mutable struct t89_base {
+    @id(30) octet late;
+    @id(5) octet early;
+  };
+  @nested @mutable struct t89_derived : t89_base {
+    @id(15) octet middle;
+  };
+  @final struct t89 {
+    @key @id(10) t89_derived value;
+    @key @id(1) octet lead;
+  };
+
+  @nested @final struct t90_final_base {
+    @id(30) octet late;
+    @id(5) octet early;
+  };
+  @nested @final struct t90_final_derived : t90_final_base {
+    @id(15) octet middle;
+    @id(0) octet first;
+  };
+  @nested @appendable struct t90_appendable_base {
+    @id(30) octet late;
+    @id(5) octet early;
+  };
+  @nested @appendable struct t90_appendable_derived : t90_appendable_base {
+    @id(15) octet middle;
+    @id(0) octet first;
+  };
+  @final struct t90 {
+    @key @id(2) t90_final_derived f;
+    @key @id(1) t90_appendable_derived a;
+  };
+
   /* Both derived types embed the complete, padded BaseSample (#2510). */
   @mutable @data_representation(XCDR2)
   struct BaseBaseSample {
