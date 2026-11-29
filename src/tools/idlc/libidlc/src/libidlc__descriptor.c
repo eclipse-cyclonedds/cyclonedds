@@ -113,6 +113,11 @@ static idl_retcode_t
 stash_instruction(
   const idl_pstate_t *pstate, struct instructions *instructions, uint32_t index, const struct instruction *inst)
 {
+  if (index < instructions->count && instructions->table[index].type == RESERVED) {
+    instructions->table[index] = *inst;
+    return IDL_RETCODE_OK;
+  }
+
   if (instructions->count >= INT16_MAX) {
     idl_error(pstate, NULL, "Maximum number of serializer instructions reached");
     return IDL_RETCODE_OUT_OF_RANGE;
@@ -982,17 +987,6 @@ shift_enum_metadata_offsets(struct descriptor *descriptor, const struct construc
   }
 }
 
-static void
-shift_enum_metadata_for_insert(
-  struct descriptor *descriptor,
-  const struct constructed_type *ctype,
-  const struct instructions *instructions,
-  uint32_t offset)
-{
-  if (offset < instructions->count)
-    shift_enum_metadata_offsets(descriptor, ctype, offset, 1);
-}
-
 static idl_retcode_t
 add_mutable_member_offset(
   const idl_pstate_t *pstate,
@@ -1308,7 +1302,6 @@ emit_case(
                       e.g.:
                         DDS_OP_JEQ4 | DDS_OP_TYPE_EXT | DDS_OP_TYPE_STU | offs, ... */
     } case_type;
-    uint32_t off, cnt;
     uint32_t opcode = DDS_OP_JEQ4;
     const idl_case_t *_case = node;
     const idl_case_label_t *label;
@@ -1344,26 +1337,17 @@ emit_case(
 
     const idl_union_t *union_spec = idl_parent(node);
     assert(idl_is_union(union_spec));
-    uint32_t union_discr_extra = 0;
-    if (idl_is_enum(idl_type_spec(union_spec->switch_type_spec)))
-      union_discr_extra = 1;
-    else if (idl_is_bitmask(idl_type_spec(union_spec->switch_type_spec)))
-      union_discr_extra = 2;
+    const idl_type_spec_t *disc_type = idl_strip(idl_type_spec(union_spec->switch_type_spec), IDL_STRIP_ALIASES);
+    const uint32_t table_off = stype->offset + ctype->instructions.table[stype->offset + 3].data.couple.low;
 
-    /* Note: this function currently only outputs JEQ4 ops and does not use JEQ where
-       that would be possible (in case it is not type ENU, or an @external member). This
-       could be optimized to save some instructions in the descriptor. */
-    cnt = ctype->instructions.count + (stype->labels - stype->label) * 4;
+    /* The VM treats the final JEQ entry as the default when DEF is set.
+       All entries are reserved before emitting the first arm program. */
+    const uint32_t arm_off = ctype->instructions.count;
     for (label = _case->labels; label; label = idl_next(label)) {
       const bool is_default_label = idl_is_default_case_label(label) || idl_is_implicit_default_case_label(label);
-      uint32_t label_idx;
-      /* The VM treats the final JEQ entry as the default when DEF is set. */
-      if (is_default_label)
-        label_idx = stype->labels - stype->default_labels + stype->default_label++;
-      else
-        label_idx = stype->label - stype->default_label;
-      off = stype->offset + 2 + union_discr_extra + (label_idx * 4);
-
+      const uint32_t label_idx = is_default_label ? stype->labels - 1 : stype->next_label++;
+      uint32_t off = table_off + label_idx * 4;
+      assert(ctype->instructions.table[off].type == RESERVED);
       bool has_size = false;
       const uint32_t case_op_off = off;
       if (case_type == INLINE || case_type == IN_UNION) {
@@ -1372,32 +1356,28 @@ emit_case(
         if (!idl_is_enum(type_spec))
           label_opcode &= (DDS_OP_MASK | DDS_OP_TYPE_FLAGS_MASK | DDS_OP_TYPE_MASK);
         if (case_type == IN_UNION)
-          label_opcode |= (cnt - off);
+          label_opcode |= (arm_off - off);
         if (idl_is_external(node) && !idl_is_unbounded_xstring(type_spec)) {
           label_opcode |= DDS_OP_FLAG_EXT;
           has_size = idl_is_array(type_spec) || idl_is_sequence(type_spec);
         }
         /* generate union case opcode */
-        shift_enum_metadata_for_insert(descriptor, ctype, &ctype->instructions, off);
         if ((ret = stash_opcode(pstate, &ctype->instructions, off++, label_opcode, 0u)))
           return ret;
       } else { /* EXTERNAL */
         assert(off <= INT16_MAX);
         if (idl_is_external(node))
           has_size = true;
-        shift_enum_metadata_for_insert(descriptor, ctype, &ctype->instructions, off);
         if ((ret = stash_jeq_offset(pstate, &ctype->instructions, off, type_spec, opcode, (int16_t)off)))
           return ret;
         off++;
       }
-      shift_enum_metadata_for_insert(descriptor, ctype, &ctype->instructions, off);
       /* generate union case discriminator, use 0 for default case */
-      if ((ret = stash_case_label32(pstate, &ctype->instructions, off++, idl_type_spec(union_spec->switch_type_spec), is_default_label ? 0 : label->const_expr)))
+      if ((ret = stash_case_label32(pstate, &ctype->instructions, off++, disc_type, is_default_label ? 0 : label->const_expr)))
         return ret;
       /* generate union case member (address) offset; use offset 0 for empty types,
          as these members are not generated and no offset can be calculated */
       const uint32_t case_member_off = off;
-      shift_enum_metadata_for_insert(descriptor, ctype, &ctype->instructions, off);
       if ((ret = stash_offset(pstate, &ctype->instructions, off++, stype->fields, idl_is_empty(type_spec))))
         return ret;
       ctype->instructions.table[case_member_off].data.offset.member_id = _case->declarator->id.value;
@@ -1407,20 +1387,16 @@ emit_case(
          instruction with parameters remains 4. */
       if (has_size) {
         assert (case_type != INLINE);
-        shift_enum_metadata_for_insert(descriptor, ctype, &ctype->instructions, off);
         if ((ret = stash_member_size(pstate, &ctype->instructions, off++, node, true)))
           return ret;
       } else if (idl_is_enum(type_spec) && case_type == INLINE) {
         // only add max for inline ENU, not for IN_UNION array of enum
-        shift_enum_metadata_for_insert(descriptor, ctype, &ctype->instructions, off);
         if ((ret = stash_enum_max(pstate, descriptor, ctype, &ctype->instructions, off++, case_op_off, type_spec)))
           return ret;
       } else {
-        shift_enum_metadata_for_insert(descriptor, ctype, &ctype->instructions, off);
         if ((ret = stash_single(pstate, &ctype->instructions, off++, 0)))
           return ret;
       }
-      stype->label++;
     }
 
     pop_field(descriptor); /* field readded by declarator for complex types */
@@ -1481,12 +1457,24 @@ emit_switch_type_spec(
     return ret;
   if ((ret = stash_offset(pstate, &ctype->instructions, nop, field, false)))
     return ret;
+  if ((ret = stash_single(pstate, &ctype->instructions, nop, descriptor->type_stack->labels)))
+    return ret;
+  if ((ret = stash_couple(pstate, &ctype->instructions, nop, 0, 0)))
+    return ret;
   if (idl_is_enum(type_spec)) {
     if ((ret = stash_enum_max(pstate, descriptor, ctype, &ctype->instructions, nop, disc_op_off, type_spec)))
       return ret;
   } else if (idl_is_bitmask(type_spec)) {
     if ((ret = stash_bitmask_bits(pstate, &ctype->instructions, nop, (const idl_bitmask_t *)(type_spec))))
       return ret;
+  }
+  ctype->instructions.table[disc_op_off + 3].data.couple.low = (uint16_t)(ctype->instructions.count - disc_op_off);
+  const struct instruction reserved = { .type = RESERVED };
+  for (uint32_t i = 0; i < descriptor->type_stack->labels; i++) {
+    for (uint32_t j = 0; j < 4; j++) {
+      if ((ret = stash_instruction(pstate, &ctype->instructions, nop, &reserved)))
+        return ret;
+    }
   }
   pop_field(descriptor);
   return IDL_RETCODE_OK;
@@ -1508,21 +1496,8 @@ emit_union(
   (void)pstate;
   (void)path;
   if (revisit) {
-    uint32_t cnt;
     ctype = stype->ctype;
-    assert(stype->label <= stype->labels);
-    cnt = (ctype->instructions.count - stype->offset) + 2;
-    shift_enum_metadata_for_insert(descriptor, ctype, &ctype->instructions, stype->offset + 2);
-    if ((ret = stash_single(pstate, &ctype->instructions, stype->offset + 2, stype->label)))  // not stype->labels, as labels with empty declarator type will be left out
-      return ret;
-    uint32_t enum_bitmask_extra = 0;
-    if (idl_is_enum(idl_type_spec(union_spec->switch_type_spec)))
-      enum_bitmask_extra = 1;
-    else if (idl_is_bitmask(idl_type_spec(union_spec->switch_type_spec)))
-      enum_bitmask_extra = 2;
-    shift_enum_metadata_for_insert(descriptor, ctype, &ctype->instructions, stype->offset + 3);
-    if ((ret = stash_couple(pstate, &ctype->instructions, stype->offset + 3, (uint16_t)cnt, (uint16_t)(4u + enum_bitmask_extra))))
-      return ret;
+    ctype->instructions.table[stype->offset + 3].data.couple.high = (uint16_t)(ctype->instructions.count - stype->offset);
     if ((ret = stash_opcode(pstate, &ctype->instructions, nop, DDS_OP_RTS, 0u)))
       return ret;
     pop_type(descriptor);
@@ -1547,8 +1522,7 @@ emit_union(
       return ret;
 
     stype->offset = ctype->instructions.count;
-    stype->labels = stype->label = 0;
-    stype->default_labels = stype->default_label = 0;
+    stype->labels = stype->next_label = 0;
 
     /* determine total number of case labels as opcodes for complex elements
        are stored after case label opcodes */
@@ -1556,8 +1530,6 @@ emit_union(
     for (; _case; _case = idl_next(_case)) {
       for (label = _case->labels; label; label = idl_next(label)) {
         stype->labels++;
-        if (idl_is_default_case_label(label) || idl_is_implicit_default_case_label(label))
-          stype->default_labels++;
       }
     }
 
@@ -2594,6 +2566,7 @@ static int print_opcodes(FILE *fp, const struct descriptor *descriptor, uint32_t
           brk = op + 2;
           break;
         }
+        case RESERVED:
         case KEY_OFFSET:
         case KEY_OFFSET_VAL:
         case MEMBER_ID:

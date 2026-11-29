@@ -258,9 +258,9 @@ CU_Test(idlc_descriptor, enum_value_metadata_union_case_sequence)
     "enum e { A, @default_literal B, @value(4) C }; "
     "@nested union u switch(long) { "
     "case 1: sequence<long> a; "
+    "case 4: default: e d; "
     "case 2: sequence<e> b; "
     "case 3: string c; "
-    "default: string d; "
     "}; "
     "@topic struct s { sequence<u, 4> us; };";
 
@@ -270,6 +270,7 @@ CU_Test(idlc_descriptor, enum_value_metadata_union_case_sequence)
   ret = generate_test_descriptor (pstate, idl, &descriptor);
   CU_ASSERT_EQ_FATAL (ret, IDL_RETCODE_OK);
 
+  uint32_t evm_offsets[3];
   uint32_t evm_count = 0;
   for (uint32_t n = 0; n + 1 < descriptor.member_ids.count; n++)
   {
@@ -279,9 +280,12 @@ CU_Test(idlc_descriptor, enum_value_metadata_union_case_sequence)
 
     const uint32_t offs = evm->data.opcode.code & DDS_MID_OFFSET_MASK;
     CU_ASSERT_FATAL (instruction_uses_enum_value_metadata (instruction_at_absolute_offset (&descriptor, offs)));
-    evm_count++;
+    CU_ASSERT_LT_FATAL (evm_count, 3);
+    for (uint32_t i = 0; i < evm_count; i++)
+      CU_ASSERT_NEQ_FATAL (evm_offsets[i], offs);
+    evm_offsets[evm_count++] = offs;
   }
-  CU_ASSERT_EQ_FATAL (evm_count, 1);
+  CU_ASSERT_EQ_FATAL (evm_count, 3);
 
   descriptor_fini (&descriptor);
   idl_delete_pstate (pstate);
@@ -297,6 +301,7 @@ CU_Test(idlc_descriptor, mutable_union_member_ids)
                    IDL_FLAG_ANNOTATIONS;
   const char *idl =
     "@topic @mutable union test switch(long) { "
+    "default: @id(41) long fallback; "
     "case 1: case 2: @id(7) long a; "
     "case 3: @id(8) short b; "
     "};";
@@ -335,14 +340,20 @@ CU_Test(idlc_descriptor, mutable_union_member_ids)
     CU_ASSERT_EQ_FATAL (ctype->instructions.table[mid->data.member_id.addr_offs].type, OPCODE);
     CU_ASSERT_EQ_FATAL (DDS_OP (ctype->instructions.table[mid->data.member_id.addr_offs].data.opcode.code), DDS_OP_JEQ4);
     mid_count++;
+    const struct instruction *label = &ctype->instructions.table[mid->data.member_id.addr_offs + 1];
+    CU_ASSERT_EQ_FATAL (label->type, CONSTANT);
+    if (label->data.constant.value == NULL) {
+      CU_ASSERT_EQ_FATAL (descriptor.member_ids.table[n + 1].data.single, 41);
+      continue;
+    }
     switch (descriptor.member_ids.table[n + 1].data.single) {
       case 7: mid_7_count++; break;
       case 8: mid_8_count++; break;
       default: CU_FAIL_FATAL ("unexpected mutable union member id");
     }
   }
-  CU_ASSERT_EQ_FATAL (jeq_count, 3);
-  CU_ASSERT_EQ_FATAL (mid_count, 3);
+  CU_ASSERT_EQ_FATAL (jeq_count, 4);
+  CU_ASSERT_EQ_FATAL (mid_count, 4);
   CU_ASSERT_EQ_FATAL (mid_7_count, 2);
   CU_ASSERT_EQ_FATAL (mid_8_count, 1);
 
@@ -392,6 +403,13 @@ static void assert_union_case_labels (const char *idl, uint32_t nlabels, const c
     CU_ASSERT_LT_FATAL (jeq_offs + 3, ctype->instructions.count);
     const struct instruction *jeq = &ctype->instructions.table[jeq_offs];
     CU_ASSERT_FATAL ((jeq->type == OPCODE && DDS_OP (jeq->data.opcode.code) == DDS_OP_JEQ4) || jeq->type == JEQ_OFFSET);
+    if (jeq->type == JEQ_OFFSET) {
+      const struct constructed_type *target = descriptor.constructed_types;
+      while (target && target->node != jeq->data.inst_offset.node)
+        target = target->next;
+      CU_ASSERT_FATAL (target != NULL);
+      CU_ASSERT_EQ_FATAL ((int32_t) (ctype->offset + jeq_offs) + jeq->data.inst_offset.elem_offs, (int32_t) target->offset);
+    }
     CU_ASSERT_EQ_FATAL (ctype->instructions.table[jeq_offs + 1].type, CONSTANT);
     const char *value = ctype->instructions.table[jeq_offs + 1].data.constant.value;
     if (labels[n])
@@ -431,6 +449,52 @@ CU_Test(idlc_descriptor, union_default_case_last)
       "case 1: long a; "
       "};",
       3, default_with_explicit_label);
+
+  assert_union_case_labels (
+      "@nested struct arm { long value; }; "
+      "@topic union test switch(long) { "
+      "case 10: default: arm d; "
+      "case 1: long a; "
+      "};",
+      3, default_with_explicit_label);
+}
+
+CU_Test(idlc_descriptor, union_early_default_array_targets)
+{
+  idl_pstate_t *pstate = NULL;
+  struct descriptor descriptor = { 0 };
+  const char *idl =
+    "enum e { A, B, C, D }; typedef e disc; "
+    "@topic @final union test switch(disc) { "
+    "case A: octet first[3]; "
+    "case B: default: octet fallback[4]; "
+    "case C: octet last[5]; "
+    "};";
+  CU_ASSERT_EQ_FATAL (idl_create_pstate (IDL_FLAG_ANNOTATIONS, NULL, &pstate), IDL_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (generate_test_descriptor (pstate, idl, &descriptor), IDL_RETCODE_OK);
+  const struct instructions *ops = &descriptor.constructed_types->instructions;
+  CU_ASSERT_EQ_FATAL (ops->table[2].type, SINGLE);
+  CU_ASSERT_EQ_FATAL (ops->table[2].data.single, 4);
+  CU_ASSERT_EQ_FATAL (ops->table[3].type, COUPLE);
+  uint32_t jeq = ops->table[3].data.couple.low;
+  static const uint32_t expected_bounds[] = { 3, 4, 5, 4 };
+  for (size_t i = 0; i < 4; i++, jeq += 4) {
+    CU_ASSERT_LT_FATAL (jeq + 3, ops->count);
+    CU_ASSERT_EQ_FATAL (ops->table[jeq].type, OPCODE);
+    const uint32_t code = ops->table[jeq].data.opcode.code;
+    CU_ASSERT_EQ_FATAL (DDS_OP (code), DDS_OP_JEQ4);
+    CU_ASSERT_EQ_FATAL (DDS_OP_TYPE (code), DDS_OP_VAL_ARR);
+    const uint32_t target = jeq + (uint16_t) DDS_OP_JUMP (code);
+    CU_ASSERT_LT_FATAL (target + 2, ops->count);
+    CU_ASSERT_EQ_FATAL (ops->table[target].type, OPCODE);
+    CU_ASSERT_EQ_FATAL (DDS_OP (ops->table[target].data.opcode.code), DDS_OP_ADR);
+    CU_ASSERT_EQ_FATAL (DDS_OP_TYPE (ops->table[target].data.opcode.code), DDS_OP_VAL_ARR);
+    CU_ASSERT_EQ_FATAL (ops->table[target + 2].type, SINGLE);
+    CU_ASSERT_EQ_FATAL (ops->table[target + 2].data.single, expected_bounds[i]);
+  }
+
+  descriptor_fini (&descriptor);
+  idl_delete_pstate (pstate);
 }
 
 CU_Test(idlc_descriptor, key_valid_types)

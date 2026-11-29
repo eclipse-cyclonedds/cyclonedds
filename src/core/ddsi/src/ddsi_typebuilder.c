@@ -1130,41 +1130,21 @@ static dds_return_t typebuilder_add_union (struct typebuilder_data *tbd, struct 
   uint32_t c = 0;
   for (uint32_t n = 0; n < type->xt._u.union_type.members.length; n++)
   {
-    bool is_ext = type->xt._u.union_type.members.seq[n].flags & DDS_XTypes_IS_EXTERNAL;
-    bool is_default = type->xt._u.union_type.members.seq[n].flags & DDS_XTypes_IS_DEFAULT;
-    for (uint32_t l = 0; l < type->xt._u.union_type.members.seq[n].label_seq._length; l++)
+    const struct xt_union_member *member = &type->xt._u.union_type.members.seq[n];
+    const uint32_t n_labels = member->label_seq._length + ((member->flags & DDS_XTypes_IS_DEFAULT) != 0);
+    for (uint32_t l = 0; l < n_labels; l++)
     {
-      bool is_last = !is_default && (l == type->xt._u.union_type.members.seq[n].label_seq._length - 1);
-      tb_aggrtype->detail._union.cases[c].member_id = type->xt._u.union_type.members.seq[n].id;
-      tb_aggrtype->detail._union.cases[c].is_external = is_ext;
-      tb_aggrtype->detail._union.cases[c].is_last_label = is_last;
-      tb_aggrtype->detail._union.cases[c].disc_value = union_case_label_to_disc_value (&tb_aggrtype->detail._union.disc_type, type->xt._u.union_type.members.seq[n].label_seq._buffer[l]);
-      if ((ret = typebuilder_add_type (tbd, &tb_aggrtype->detail._union.cases[c].type, type->xt._u.union_type.members.seq[n].type, is_ext, false,
-          get_tc (type->xt._u.union_type.members.seq[n].flags))) != DDS_RETCODE_OK)
+      struct typebuilder_union_member *label = &tb_aggrtype->detail._union.cases[c++];
+      label->member_id = member->id;
+      label->is_external = (member->flags & DDS_XTypes_IS_EXTERNAL) != 0;
+      label->is_default = l == member->label_seq._length;
+      label->is_last_label = l == n_labels - 1;
+      label->disc_value = label->is_default ? 0 : union_case_label_to_disc_value (&tb_aggrtype->detail._union.disc_type, member->label_seq._buffer[l]);
+      if ((ret = typebuilder_add_type (tbd, &label->type, member->type, label->is_external, false, get_tc (member->flags))) != DDS_RETCODE_OK)
         goto err;
-      const struct typebuilder_type *member_type = &tb_aggrtype->detail._union.cases[c].type;
-      const struct typebuilder_layout member_layout = { member_type->size, member_type->align };
+      const struct typebuilder_layout member_layout = { label->type.size, label->type.align };
       typebuilder_layout_union_add (&members, &member_layout);
-      c++;
     }
-  }
-  for (uint32_t n = 0; n < type->xt._u.union_type.members.length; n++)
-  {
-    if (!(type->xt._u.union_type.members.seq[n].flags & DDS_XTypes_IS_DEFAULT))
-      continue;
-    bool is_ext = type->xt._u.union_type.members.seq[n].flags & DDS_XTypes_IS_EXTERNAL;
-    tb_aggrtype->detail._union.cases[c].member_id = type->xt._u.union_type.members.seq[n].id;
-    tb_aggrtype->detail._union.cases[c].is_external = is_ext;
-    tb_aggrtype->detail._union.cases[c].is_default = true;
-    tb_aggrtype->detail._union.cases[c].is_last_label = true;
-    tb_aggrtype->detail._union.cases[c].disc_value = 0;
-    if ((ret = typebuilder_add_type (tbd, &tb_aggrtype->detail._union.cases[c].type, type->xt._u.union_type.members.seq[n].type, is_ext, false,
-        get_tc (type->xt._u.union_type.members.seq[n].flags))) != DDS_RETCODE_OK)
-      goto err;
-    const struct typebuilder_type *member_type = &tb_aggrtype->detail._union.cases[c].type;
-    const struct typebuilder_layout member_layout = { member_type->size, member_type->align };
-    typebuilder_layout_union_add (&members, &member_layout);
-    c++;
   }
   assert (c == n_cases);
 
@@ -1681,9 +1661,15 @@ static dds_return_t get_ops_union (struct typebuilder_union *tb_union, uint16_t 
     PUSH_ARG (4u);
   }
 
-  uint32_t inline_types_offs = ops->index + (uint32_t) (4u * tb_union->n_cases);
+  const uint32_t first_case_offs = ops->index;
+  uint32_t inline_types_offs = first_case_offs + 4u * tb_union->n_cases;
+  uint32_t explicit_label = 0;
   for (uint32_t c = 0; c < tb_union->n_cases; c++)
   {
+    /* Process each arm's labels together so they all point to its inline
+       instructions. Only the JEQ4 for the default label goes at the end. */
+    const uint32_t slot = tb_union->cases[c].is_default ? tb_union->n_cases - 1 : explicit_label++;
+    ops->index = first_case_offs + 4u * slot;
     uint32_t case_flags = 0u;
     case_flags |= tb_union->cases[c].is_external ? DDS_OP_FLAG_EXT : 0u;
     tb_union->cases[c].insn_offs = ops->index - parent_insn_offs;
