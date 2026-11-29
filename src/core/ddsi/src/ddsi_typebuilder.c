@@ -1485,7 +1485,8 @@ static dds_return_t get_ops_struct (const struct typebuilder_struct *tb_struct, 
     {
       assert (parent_insn_offs < ops->index);
       tb_struct->members[m].plm_insn_offs = ops->index - parent_insn_offs;
-      PUSH_ARG (DDS_OP_PLM);  // offset to ADR instruction is added after adding members
+      const bool implicit_key = tb_struct->members[m].is_key && !tb_struct->members[m].parent->has_explicit_key;
+      PUSH_ARG (DDS_OP_PLM | (implicit_key ? DDS_PLM_FLAG_IMPLICIT_KEY << 16 : 0u)); // ADR offset is added after adding members
       PUSH_ARG (tb_struct->members[m].member_id);
     }
     PUSH_OP (DDS_OP_RTS);

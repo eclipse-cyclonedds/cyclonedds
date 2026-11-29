@@ -6161,15 +6161,15 @@ static bool mutable_member_mask_nonzero (const uint32_t mask[MUTABLE_MEMBER_MASK
   return false;
 }
 
-static bool mutable_member_is_required (uint32_t insn, uint32_t normalize_flags)
+static bool mutable_member_is_required (const struct normalize_state *st, uint32_t plm, uint32_t adr)
 {
-  if (normalize_flags & DDS_STREAM_NORMALIZE_FLAG_PREVENT_TYPE_WIDENING)
-    return (insn & DDS_OP_FLAG_KEY) || !op_type_optional (insn);
-  else
-    return (insn & DDS_OP_FLAG_KEY) || ((insn & DDS_OP_FLAG_MU) && !op_type_optional (insn));
+  if ((adr & DDS_OP_FLAG_KEY) && (!st->outside_key || !(DDS_PLM_FLAGS (plm) & DDS_PLM_FLAG_IMPLICIT_KEY)))
+    return true;
+  return st->cdr_kind == CDR_KIND_DATA && !op_type_optional (adr) &&
+    ((adr & DDS_OP_FLAG_MU) || (st->normalize_flags & DDS_STREAM_NORMALIZE_FLAG_PREVENT_TYPE_WIDENING));
 }
 
-static bool dds_stream_pl_required_mask (const uint32_t *ops, uint32_t *slot, uint32_t missing[MUTABLE_MEMBER_MASK_WORDS], uint32_t normalize_flags)
+static bool dds_stream_pl_required_mask (const struct normalize_state *st, const uint32_t *ops, uint32_t *slot, uint32_t missing[MUTABLE_MEMBER_MASK_WORDS])
 {
   uint32_t insn, ops_csr = 0;
   while ((insn = ops[ops_csr]) != DDS_OP_RTS)
@@ -6179,14 +6179,14 @@ static bool dds_stream_pl_required_mask (const uint32_t *ops, uint32_t *slot, ui
     if (DDS_PLM_FLAGS (insn) & DDS_OP_FLAG_BASE)
     {
       assert (DDS_OP (plm_ops[0]) == DDS_OP_PLC);
-      if (!dds_stream_pl_required_mask (plm_ops + 1, slot, missing, normalize_flags))
+      if (!dds_stream_pl_required_mask (st, plm_ops + 1, slot, missing))
         return false;
     }
     else
     {
       if (*slot >= MUTABLE_MEMBER_LIMIT)
         return false;
-      if (mutable_member_is_required (*plm_ops, normalize_flags))
+      if (mutable_member_is_required (st, insn, *plm_ops))
         mutable_member_mask_set (missing, *slot);
       (*slot)++;
     }
@@ -6250,7 +6250,7 @@ static enum dds_stream_normalize_result stream_normalize_xcdr1_pl (struct normal
   uint32_t missing[MUTABLE_MEMBER_MASK_WORDS] = { 0 };
   uint32_t seen[MUTABLE_MEMBER_MASK_WORDS] = { 0 };
   uint32_t required_slot = 0;
-  if (!dds_stream_pl_required_mask (*ops, &required_slot, missing, st->normalize_flags))
+  if (!dds_stream_pl_required_mask (st, *ops, &required_slot, missing))
     return normalize_error ();
 
   bool paramlist_end = false;
@@ -6339,7 +6339,7 @@ static enum dds_stream_normalize_result stream_normalize_xcdr2_pl (struct normal
   uint32_t missing[MUTABLE_MEMBER_MASK_WORDS] = { 0 };
   uint32_t seen[MUTABLE_MEMBER_MASK_WORDS] = { 0 };
   uint32_t required_slot = 0;
-  if (!dds_stream_pl_required_mask (*ops, &required_slot, missing, st->normalize_flags))
+  if (!dds_stream_pl_required_mask (st, *ops, &required_slot, missing))
     return normalize_error ();
 
   /* normalize DHEADER */

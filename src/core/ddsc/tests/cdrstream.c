@@ -4445,6 +4445,133 @@ CU_Test (ddsc_cdrstream, check_mutable_required_members_normalize)
   }
 }
 
+static void check_mutable_selected_arm (const struct dds_cdrstream_desc *reader, enum dds_cdr_enc_version version)
+{
+  /* A complete two_fields, then the same value without its base or derived member. */
+  const struct field_list {
+    uint32_t size;
+    const uint8_t *cdr;
+  } xcdr1[] = {
+    { CDR(PHDR(1, 4), 32, 34, PHDR(2, 4), 32, 56, PHDR(DDS_XCDR1_PL_SHORT_PID_LIST_END, 0)) },
+    { CDR(PHDR(2, 4), 32, 56, PHDR(DDS_XCDR1_PL_SHORT_PID_LIST_END, 0)) },
+    { CDR(PHDR(1, 4), 32, 34, PHDR(DDS_XCDR1_PL_SHORT_PID_LIST_END, 0)) }
+  }, xcdr2[] = {
+    { CDR(DHDR(32, 0x20000001, 32, 34, 32, 0x20000002, 32, 56)) },
+    { CDR(DHDR(32, 0x20000002, 32, 56)) },
+    { CDR(DHDR(32, 0x20000001, 32, 34)) }
+  };
+  const struct field_list *fields = version == XCDR1 ? xcdr1 : xcdr2;
+  for (size_t i = 0; i < sizeof (xcdr1) / sizeof (xcdr1[0]); i++)
+  {
+    /* The full sample begins with a complete ordinary member. Both encodings
+       align the mutable arm to four bytes after the union's char discriminator. */
+    const uint32_t key_size = 4 + fields[i].size;
+    const uint32_t size = fields[0].size + key_size;
+    uint8_t *data = ddsrt_calloc (1, size);
+    uint8_t *key = data + fields[0].size;
+    memcpy (data, fields[0].cdr, fields[0].size);
+    key[0] = 'a';
+    memcpy (key + 4, fields[i].cdr, fields[i].size);
+
+    const enum dds_stream_normalize_result expected = i == 0 ? DDS_STREAM_NORMALIZE_SUCCESS : DDS_STREAM_NORMALIZE_ERROR;
+    uint32_t actual_size;
+    CU_ASSERT_EQ (dds_stream_normalize (data, size, false, version, reader, false, &actual_size), expected);
+    if (expected == DDS_STREAM_NORMALIZE_SUCCESS)
+      CU_ASSERT_EQ (actual_size, size);
+    CU_ASSERT_EQ (dds_stream_normalize (key, key_size, false, version, reader, true, &actual_size), expected);
+    if (expected == DDS_STREAM_NORMALIZE_SUCCESS)
+      CU_ASSERT_EQ (actual_size, key_size);
+    ddsrt_free (data);
+  }
+}
+
+static void check_mutable_shared_union_key (const dds_topic_descriptor_t *topic_desc, bool declared_key)
+{
+  const CdrStreamMutable_older sample = {
+    .ordinary.first = 12,
+    .choice = { ._d = 'a', ._u.implicit_fields = { .parent.first = 34, .added = 56 } }
+  };
+  const struct dds_cdrstream_allocator *alloc = &dds_cdrstream_default_allocator;
+  struct dds_cdrstream_desc writer, reader;
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&writer, &CdrStreamMutable_older_desc), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&reader, topic_desc), DDS_RETCODE_OK);
+  for (enum dds_cdr_enc_version version = XCDR1; version <= XCDR2; version++)
+  {
+    dds_ostream_t os;
+    dds_ostream_init (&os, alloc, 0, version);
+    CU_ASSERT_FATAL (dds_stream_write_sample (&os, alloc, &sample, &writer));
+    uint32_t actual_size;
+    const enum dds_stream_normalize_result expected = declared_key ? DDS_STREAM_NORMALIZE_ERROR : DDS_STREAM_NORMALIZE_SUCCESS;
+    CU_ASSERT_EQ_FATAL (dds_stream_normalize (os.m_buffer, os.m_index, false, version, &reader, false, &actual_size), expected);
+    if (!declared_key)
+    {
+      CdrStreamMutable_newer result = { 0 };
+      dds_istream_t is;
+      dds_istream_init_well_formed (&is, actual_size, os.m_buffer, version);
+      dds_stream_read_sample (&is, &result, alloc, &reader);
+      CU_ASSERT_EQ (result.ordinary.parent.first, sample.ordinary.first);
+      CU_ASSERT_EQ (result.ordinary.added, 0);
+      CU_ASSERT_EQ (result.choice._d, sample.choice._d);
+      CU_ASSERT_EQ (result.choice._u.implicit_fields.parent.first, sample.choice._u.implicit_fields.parent.first);
+      CU_ASSERT_EQ (result.choice._u.implicit_fields.added, sample.choice._u.implicit_fields.added);
+      check_mutable_selected_arm (&reader, version);
+    }
+    CU_ASSERT_EQ (dds_stream_normalize_with_flags (os.m_buffer, os.m_index, false, version, &reader, false,
+      DDS_STREAM_NORMALIZE_FLAG_PREVENT_TYPE_WIDENING, &actual_size), DDS_STREAM_NORMALIZE_ERROR);
+    dds_ostream_fini (&os, alloc);
+  }
+  dds_cdrstream_desc_fini (&reader, alloc);
+  dds_cdrstream_desc_fini (&writer, alloc);
+}
+
+CU_Test (ddsc_cdrstream, mutable_shared_union_key)
+{
+  check_mutable_shared_union_key (&CdrStreamMutable_newer_desc, false);
+  check_mutable_shared_union_key (&CdrStreamMutable_declared_desc, true);
+#ifdef DDS_HAS_TYPELIB
+  const dds_entity_t participant = dds_create_participant (DDS_DOMAIN_DEFAULT, NULL, NULL);
+  CU_ASSERT_GT_FATAL (participant, 0);
+  const dds_entity_t topic = dds_create_topic (participant, &CdrStreamMutable_newer_desc, "MutableSharedUnionKey", NULL, NULL);
+  CU_ASSERT_GT_FATAL (topic, 0);
+  dds_typeinfo_t *type_info;
+  CU_ASSERT_EQ_FATAL (dds_get_typeinfo (topic, &type_info), DDS_RETCODE_OK);
+  dds_topic_descriptor_t *runtime;
+  CU_ASSERT_EQ_FATAL (dds_create_topic_descriptor (DDS_FIND_SCOPE_LOCAL_DOMAIN, participant, type_info, 0, &runtime), DDS_RETCODE_OK);
+  check_mutable_shared_union_key (runtime, false);
+  dds_delete_topic_descriptor (runtime);
+  dds_free_typeinfo (type_info);
+  dds_delete (participant);
+#endif
+}
+
+CU_Test (ddsc_cdrstream, mutable_key_only_omits_must_understand)
+{
+  const CdrStreamMutable_newer sample = { .choice = { ._d = 'b', ._u.declared_fields = { .first = 3, .second = 9 } } };
+  const struct dds_cdrstream_allocator *alloc = &dds_cdrstream_default_allocator;
+  struct dds_cdrstream_desc desc;
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&desc, &CdrStreamMutable_newer_desc), DDS_RETCODE_OK);
+  for (enum dds_cdr_enc_version version = XCDR1; version <= XCDR2; version++)
+  {
+    dds_ostream_t os;
+    dds_ostream_init (&os, alloc, 0, version);
+    CU_ASSERT_FATAL (dds_stream_write_key (&os, DDS_CDR_KEY_SERIALIZATION_SAMPLE, alloc, (const char *) &sample, &desc));
+    uint32_t actual_size;
+    CU_ASSERT_EQ_FATAL (dds_stream_normalize (os.m_buffer, os.m_index, false, version, &desc, true, &actual_size), DDS_STREAM_NORMALIZE_SUCCESS);
+    CU_ASSERT_EQ_FATAL (dds_stream_normalize_with_flags (os.m_buffer, os.m_index, false, version, &desc, true,
+      DDS_STREAM_NORMALIZE_FLAG_PREVENT_TYPE_WIDENING, &actual_size), DDS_STREAM_NORMALIZE_SUCCESS);
+    CU_ASSERT_EQ (actual_size, os.m_index);
+    CdrStreamMutable_newer result = { 0 };
+    dds_istream_t is;
+    dds_istream_init_well_formed (&is, actual_size, os.m_buffer, version);
+    dds_stream_read_key (&is, (char *) &result, alloc, &desc);
+    CU_ASSERT_EQ (result.choice._d, sample.choice._d);
+    CU_ASSERT_EQ (result.choice._u.declared_fields.first, sample.choice._u.declared_fields.first);
+    CU_ASSERT_EQ (result.choice._u.declared_fields.second, 0);
+    dds_ostream_fini (&os, alloc);
+  }
+  dds_cdrstream_desc_fini (&desc, alloc);
+}
+
 CU_Test (ddsc_cdrstream, check_mutable_prevent_type_widening_normalize)
 {
   const struct {

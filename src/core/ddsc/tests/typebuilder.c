@@ -24,6 +24,8 @@
 #include "dds__types.h"
 #include "dds__topic.h"
 #include "CdrStreamKeySize.h"
+#include "CdrStreamParamHeader.h"
+#include "TypeBuilderKeylist.h"
 #include "TypeBuilderTypes.h"
 #include "CUnit/Test.h"
 #include "test_common.h"
@@ -147,7 +149,9 @@ CU_TheoryDataPoints (ddsc_typebuilder, topic_desc) = {
                  &D(t56), &D(t57), &D(t58), &D(t59), &D(t60), &D(t61), &D(t62),
                  &D(t63), &D(t64), &D(t65), &D(t66), &D(t67), &D(t68), &D(t69),
                  &D(t70), &D(t71), &D(t72), &D(t73), &D(t74), &D(t83), &D(t84), &D(t85_reader), &D(t86),
-                 &CdrStreamKeySize_shared_union_key_desc, &CdrStreamKeySize_shared_union_key_offsets_desc ),
+                 &CdrStreamKeySize_shared_union_key_desc, &CdrStreamKeySize_shared_union_key_offsets_desc,
+                 &CdrStreamMutable_newer_desc, &CdrStreamMutable_declared_desc,
+                 &TypeBuilderKeylist_selected_first_desc, &TypeBuilderKeylist_ordinary_first_desc ),
 };
 #undef D
 
@@ -727,6 +731,61 @@ static uint32_t find_union_desc_offs (const dds_topic_descriptor_t *desc)
       return n;
   }
   return UINT32_MAX;
+}
+
+static void assert_member_key_flags (const uint32_t *plm, uint32_t id, uint32_t plm_flags, uint32_t adr_flags)
+{
+  CU_ASSERT_EQ_FATAL (DDS_OP (plm[0]), DDS_OP_PLM);
+  CU_ASSERT_EQ (plm[1], id);
+  CU_ASSERT_EQ (DDS_PLM_FLAGS (plm[0]), plm_flags);
+  const uint32_t adr = plm[DDS_OP_ADR_PLM (plm[0])];
+  CU_ASSERT_EQ_FATAL (DDS_OP (adr), DDS_OP_ADR);
+  CU_ASSERT_EQ (DDS_OP_FLAGS (adr) & (DDS_OP_FLAG_KEY | DDS_OP_FLAG_MU), adr_flags);
+}
+
+CU_Test (ddsc_typebuilder, mutable_implicit_key_flags, .init = typebuilder_init, .fini = typebuilder_fini)
+{
+  const dds_topic_descriptor_t *idlc = &CdrStreamMutable_newer_desc;
+  const dds_entity_t topic = dds_create_topic (g_participant, idlc, "MutableImplicitKeyFlags", NULL, NULL);
+  CU_ASSERT_GT_FATAL (topic, 0);
+  dds_typeinfo_t *type_info;
+  CU_ASSERT_EQ_FATAL (dds_get_typeinfo (topic, &type_info), DDS_RETCODE_OK);
+  dds_topic_descriptor_t *runtime;
+  CU_ASSERT_EQ_FATAL (dds_create_topic_descriptor (DDS_FIND_SCOPE_LOCAL_DOMAIN, g_participant, type_info, 0, &runtime), DDS_RETCODE_OK);
+  const dds_topic_descriptor_t *descs[] = { idlc, runtime };
+  for (size_t i = 0; i < sizeof (descs) / sizeof (descs[0]); i++)
+  {
+    const uint32_t offs = find_union_desc_offs (descs[i]);
+    CU_ASSERT_NEQ_FATAL (offs, UINT32_MAX);
+    const uint32_t *choice = descs[i]->m_ops + offs;
+    const uint32_t *arm_a = choice + DDS_OP_ADR_JSR (choice[3]);
+    const uint32_t *arm_b = arm_a + 4;
+    CU_ASSERT_EQ_FATAL (DDS_OP (arm_a[0]), DDS_OP_JEQ4);
+    CU_ASSERT_EQ_FATAL (arm_a[1], 'a');
+    CU_ASSERT_EQ_FATAL (DDS_OP (arm_b[0]), DDS_OP_JEQ4);
+    CU_ASSERT_EQ_FATAL (arm_b[1], 'b');
+
+    /* The ordinary member and arm 'a' share two_fields. Its base and derived
+       fields become keys only through the union. */
+    const uint32_t *derived = arm_a + DDS_OP_ADR_JSR (arm_a[0]);
+    CU_ASSERT_EQ_FATAL (DDS_OP (derived[0]), DDS_OP_PLC);
+    const uint32_t *base_plm = derived + 1;
+    CU_ASSERT_EQ_FATAL (DDS_OP (base_plm[0]), DDS_OP_PLM);
+    CU_ASSERT_EQ_FATAL (DDS_PLM_FLAGS (base_plm[0]), DDS_OP_FLAG_BASE);
+    const uint32_t *base = base_plm + DDS_OP_ADR_PLM (base_plm[0]);
+    CU_ASSERT_EQ_FATAL (DDS_OP (base[0]), DDS_OP_PLC);
+    assert_member_key_flags (base + 1, 1, DDS_PLM_FLAG_IMPLICIT_KEY, DDS_OP_FLAG_KEY);
+    assert_member_key_flags (base_plm + 2, 2, DDS_PLM_FLAG_IMPLICIT_KEY, DDS_OP_FLAG_KEY);
+
+    /* Arm 'b' has a declared key and a separate must-understand field. */
+    const uint32_t *declared = arm_b + DDS_OP_ADR_JSR (arm_b[0]);
+    CU_ASSERT_EQ_FATAL (DDS_OP (declared[0]), DDS_OP_PLC);
+    assert_member_key_flags (declared + 1, 1, 0, DDS_OP_FLAG_KEY);
+    assert_member_key_flags (declared + 3, 2, 0, DDS_OP_FLAG_MU);
+  }
+  dds_delete_topic_descriptor (runtime);
+  dds_free_typeinfo (type_info);
+  CU_ASSERT_EQ (dds_delete (topic), DDS_RETCODE_OK);
 }
 
 static void assert_union_case_labels (const dds_topic_descriptor_t *desc, uint32_t nlabels, const uint32_t *labels)

@@ -117,11 +117,13 @@ static void print_common_flags (uint32_t insn, bool is_union_adr)
 static void print_plm_flags (uint32_t insn)
 {
   bool need_sep = false;
-  uint32_t flags = (insn & DDS_PLM_FLAGS_MASK) >> 16;
+  uint32_t flags = DDS_PLM_FLAGS (insn);
   printf (" flags={");
   if (flags & DDS_OP_FLAG_BASE)
     print_one_flag (&need_sep, "BASE");
-  flags &= ~DDS_OP_FLAG_BASE;
+  if (flags & DDS_PLM_FLAG_IMPLICIT_KEY)
+    print_one_flag (&need_sep, "IMPLICIT_KEY");
+  flags &= ~(DDS_OP_FLAG_BASE | DDS_PLM_FLAG_IMPLICIT_KEY);
   if (flags)
   {
     print_sep (&need_sep);

@@ -133,6 +133,44 @@ CU_Test(idlc_descriptor, keys_nested)
 #undef TEST_MAX_KEYS
 #undef TEST_MAX_KEY_OFFS
 
+CU_Test(idlc_descriptor, keylist_implicit_mutable_keys)
+{
+  const char * const members[] = {
+    "Inner ordinary; @key Inner selected;",
+    "@key Inner selected; Inner ordinary;"
+  };
+  const char * const keylists[] = { "extra", "extra selected.a" };
+  for (size_t i = 0; i < sizeof (members) / sizeof (members[0]); i++) {
+    for (size_t k = 0; k < sizeof (keylists) / sizeof (keylists[0]); k++) {
+      char idl[256];
+      snprintf (idl, sizeof (idl),
+        "@mutable struct Inner { long a; long b; }; "
+        "@final struct Topic { %s long extra; };\n#pragma keylist Topic %s\n",
+        members[i], keylists[k]);
+      idl_pstate_t *pstate;
+      struct descriptor descriptor;
+      CU_ASSERT_EQ_FATAL (idl_create_pstate (IDL_FLAG_ANNOTATIONS | IDL_FLAG_KEYLIST, NULL, &pstate), IDL_RETCODE_OK);
+      CU_ASSERT_EQ_FATAL (generate_test_descriptor (pstate, idl, &descriptor), IDL_RETCODE_OK);
+      const struct constructed_type *inner = descriptor.constructed_types->next;
+      CU_ASSERT_NEQ_FATAL (inner, NULL);
+      CU_ASSERT_STREQ_FATAL (idl_identifier (inner->node), "Inner");
+      CU_ASSERT_EQ (descriptor.n_keys, k == 0 ? 3u : 2u);
+      uint32_t n_members = 0;
+      for (uint32_t n = 0; n < inner->instructions.count; n++) {
+        const struct instruction *inst = &inner->instructions.table[n];
+        if (inst->type == MEMBER_OFFSET) {
+          const uint32_t flags = DDS_PLM_FLAGS (inst->data.inst_offset.inst.opcode);
+          CU_ASSERT_EQ (flags & DDS_PLM_FLAG_IMPLICIT_KEY, k == 0 ? DDS_PLM_FLAG_IMPLICIT_KEY : 0u);
+          n_members++;
+        }
+      }
+      CU_ASSERT_EQ (n_members, 2u);
+      descriptor_fini (&descriptor);
+      idl_delete_pstate (pstate);
+    }
+  }
+}
+
 #define S(ann) ann " struct s { char f; };"
 #define U(ann) ann " union u switch(short) { case 1: char f; };"
 CU_Test(idlc_descriptor, default_extensibility)
