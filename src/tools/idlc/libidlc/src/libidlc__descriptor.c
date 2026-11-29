@@ -245,7 +245,7 @@ stash_key_offset(
 
 static idl_retcode_t
 stash_key_offset_val(
-  const idl_pstate_t *pstate, struct instructions *instructions, uint32_t index, uint16_t offset, uint32_t order)
+  const idl_pstate_t *pstate, struct instructions *instructions, uint32_t index, uint32_t offset, uint32_t order)
 {
   struct instruction inst = { KEY_OFFSET_VAL, { .key_offset_val = { .offs = offset, .order = order } } };
   return stash_instruction(pstate, instructions, index, &inst);
@@ -1114,15 +1114,8 @@ static idl_retcode_t add_enum_metadata_use (const idl_pstate_t *pstate, struct d
   em->ctype = ctype;
   em->rel_offs = (int16_t) rel_offs;
   em->type = _enum;
-  if (descriptor->enum_metadata == NULL)
-    descriptor->enum_metadata = em;
-  else
-  {
-    struct constructed_type_enummeta *last = descriptor->enum_metadata;
-    while (last->next)
-      last = last->next;
-    last->next = em;
-  }
+  em->next = descriptor->enum_metadata;
+  descriptor->enum_metadata = em;
   (void) pstate;
   return IDL_RETCODE_OK;
 }
@@ -1205,12 +1198,38 @@ static idl_retcode_t emit_enum_value_set (const idl_pstate_t *pstate, struct des
   return IDL_RETCODE_OK;
 }
 
+static uint32_t enum_metadata_offset (const struct constructed_type_enummeta *em)
+{
+  const uint32_t rel_offs = (uint32_t) em->rel_offs;
+  assert (em->rel_offs >= 0 && em->ctype->offset <= UINT16_MAX - rel_offs);
+  return em->ctype->offset + rel_offs;
+}
+
+static void order_enum_metadata (struct descriptor *descriptor)
+{
+  /* EVS IDs follow first use in the final instruction stream. */
+  struct constructed_type_enummeta *pending = descriptor->enum_metadata;
+  descriptor->enum_metadata = NULL;
+  while (pending)
+  {
+    struct constructed_type_enummeta *em = pending;
+    pending = em->next;
+    const uint32_t offset = enum_metadata_offset (em);
+    struct constructed_type_enummeta **pos = &descriptor->enum_metadata;
+    while (*pos && enum_metadata_offset (*pos) < offset)
+      pos = &(*pos)->next;
+    em->next = *pos;
+    *pos = em;
+  }
+}
+
 static idl_retcode_t add_enum_metadata_entries (const idl_pstate_t *pstate, struct descriptor *descriptor)
 {
   idl_retcode_t ret;
   struct enum_value_set_id *sets = NULL;
   uint32_t nsets = 0;
 
+  order_enum_metadata (descriptor);
   for (const struct constructed_type_enummeta *em = descriptor->enum_metadata; em; em = em->next)
   {
     if (find_enum_value_set_id (sets, em->type) == NULL)
@@ -1242,12 +1261,7 @@ static idl_retcode_t add_enum_metadata_entries (const idl_pstate_t *pstate, stru
   {
     struct enum_value_set_id *set = find_enum_value_set_id (sets, em->type);
     assert (set != NULL);
-    assert (em->ctype->offset <= INT32_MAX);
-    assert (em->ctype->offset < (uint32_t) (INT32_MAX - em->rel_offs));
-    const int32_t offs = (int32_t) em->ctype->offset + em->rel_offs;
-    assert (offs >= 0);
-    assert (offs <= UINT16_MAX);
-    if ((ret = stash_opcode (pstate, &descriptor->member_ids, nop, DDS_OP_EVM | (uint32_t) offs, 0u)) < 0 ||
+    if ((ret = stash_opcode (pstate, &descriptor->member_ids, nop, DDS_OP_EVM | enum_metadata_offset (em), 0u)) < 0 ||
         (ret = stash_single (pstate, &descriptor->member_ids, nop, set->setid)) < 0)
     {
       free_enum_value_set_ids (sets);
@@ -2931,7 +2945,7 @@ static idl_retcode_t descriptor_add_key_recursive(const idl_pstate_t *pstate, st
       ret = IDL_RETCODE_NO_MEMORY;
       goto err;
     }
-    offs->val[offs->n] = (uint16_t)key->offset;
+    offs->val[offs->n] = key->offset;
     offs->order[offs->n] = key->order;
     offs->n++;
     if (key->sub) {
@@ -3449,9 +3463,37 @@ static int print_cdrstream_descriptor(FILE *fp, struct descriptor *descriptor, u
   return 0;
 }
 
+static void order_mutable_bases(struct descriptor *descriptor)
+{
+  if (!idl_is_struct(descriptor->topic) || idl_is_keyless(descriptor->topic, false))
+    return;
+
+  /* KOF skips mutable base links. Its unsigned offset must reach the
+     inherited member from the derived program even when an earlier field
+     already introduced the base. Keep the topic at instruction zero. */
+  struct constructed_type **deps = &descriptor->constructed_types->next;
+  for (struct constructed_type *type = *deps; type; type = type->next) {
+    if (!idl_is_struct(type->node) || !idl_is_extensible(type->node, IDL_MUTABLE))
+      continue;
+    const idl_inherit_spec_t *inherit = ((const idl_struct_t *)type->node)->inherit_spec;
+    if (!inherit)
+      continue;
+    struct constructed_type **prev = deps;
+    while (*prev != type && (*prev)->node != inherit->base)
+      prev = &(*prev)->next;
+    if (*prev != type) {
+      struct constructed_type *base = *prev;
+      *prev = base->next;
+      base->next = type->next;
+      type->next = base;
+    }
+  }
+}
+
 static idl_retcode_t
 resolve_offsets(struct descriptor *descriptor)
 {
+  order_mutable_bases(descriptor);
   /* set instruction offset for each type in descriptor */
   {
     uint32_t offs = 0;

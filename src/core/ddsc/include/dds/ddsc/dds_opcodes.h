@@ -425,9 +425,10 @@ enum dds_stream_opcode {
      [KOF, 0, n] [offset-1] ... [offset-n]
        where
         n      = number of key offsets in following ops
-        offset = Offset of the key field relative to the previous offset, repeated n times when key is
-                 in a nested struct. In case of inheritance of mutable structs, a single offset of
-                 the key member relative to the first op of the top-level type (index 0).
+        offset = Unsigned word offset to the member instruction from the start of its struct's
+                 program. The first offset starts at the topic program. Following an EXT member
+                 starts the next offset at the nested program. For mutable inheritance a single
+                 offset reaches the inherited member directly from the derived program.
   */
   DDS_SOP_KOF = DDS_OP_KOF,
 
