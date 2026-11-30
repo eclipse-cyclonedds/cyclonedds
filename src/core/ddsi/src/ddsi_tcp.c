@@ -11,6 +11,11 @@
 #include <stddef.h>
 #include <assert.h>
 #include <string.h>
+#if defined(__QNXNTO__)
+#include <errno.h>
+#include <limits.h>
+#include <poll.h>
+#endif
 
 #include "dds/features.h"
 #include "dds/ddsrt/heap.h"
@@ -439,7 +444,46 @@ static dds_return_t ddsi_tcp_conn_read_ssl (ddsi_tcp_conn_t tcp, void * buf, siz
 }
 #endif
 
-static bool ddsi_tcp_select (struct ddsi_domaingv const * const gv, ddsrt_socket_t sock, bool read, size_t pos, int64_t timeout)
+#if defined(__QNXNTO__)
+/* QNX allows a process to have more file descriptors than the default
+   FD_SETSIZE, and select() silently ignores descriptors with a value >=
+   FD_SETSIZE.  poll() has no such restriction, so it is used instead. */
+static int poll_timeout_ms (int64_t timeout)
+{
+  int64_t ms;
+  if (timeout == DDS_INFINITY)
+    return -1;
+  if (timeout <= 0)
+    return 0;
+  ms = (timeout + 999999) / 1000000;
+  return (ms > INT_MAX) ? INT_MAX : (int) ms;
+}
+
+static bool ddsi_tcp_wait (struct ddsi_domaingv const * const gv, ddsrt_socket_t sock, bool read, size_t pos, int64_t timeout)
+{
+  struct pollfd pfd;
+  int rc;
+
+  pfd.fd = (int) sock;
+  pfd.events = read ? POLLIN : POLLOUT;
+  pfd.revents = 0;
+
+  GVLOG (DDS_LC_TCP, "tcp blocked %s: sock %d\n", read ? "read" : "write", (int) sock);
+  do {
+    rc = poll (&pfd, 1, poll_timeout_ms (timeout));
+  } while (rc < 0 && errno == EINTR);
+
+  if (rc < 0)
+  {
+    GVWARNING ("tcp abandoning %s on blocking socket %d after %"PRIuSIZE" bytes\n", read ? "read" : "write", (int) sock, pos);
+  }
+
+  return (rc > 0);
+}
+
+#else
+
+static bool ddsi_tcp_wait (struct ddsi_domaingv const * const gv, ddsrt_socket_t sock, bool read, size_t pos, int64_t timeout)
 {
   dds_return_t rc;
   fd_set fds;
@@ -468,6 +512,8 @@ static bool ddsi_tcp_select (struct ddsi_domaingv const * const gv, ddsrt_socket
 
   return (rc > 0);
 }
+
+#endif /* __QNXNTO__ */
 
 static int32_t addrfam_to_locator_kind (int af)
 {
@@ -540,7 +586,7 @@ static dds_return_t ddsi_tcp_conn_read (struct ddsi_tran_conn * conn, unsigned c
             return rc;
           }
           const int64_t timeout = gv->config.tcp_read_timeout;
-          if (ddsi_tcp_select (gv, tcp->m_sock, true, pos, timeout) == false)
+          if (ddsi_tcp_wait (gv, tcp->m_sock, true, pos, timeout) == false)
             break;
         }
         else
@@ -624,7 +670,7 @@ static dds_return_t ddsi_tcp_block_write (dds_return_t (*wr) (ddsi_tcp_conn_t, c
     else if (rc == DDS_RETCODE_TRY_AGAIN)
     {
       const int64_t timeout = gv->config.tcp_write_timeout;
-      if (ddsi_tcp_select (gv, conn->m_sock, false, pos, timeout) == false)
+      if (ddsi_tcp_wait (gv, conn->m_sock, false, pos, timeout) == false)
       {
         rc = DDS_RETCODE_TIMEOUT;
         break;

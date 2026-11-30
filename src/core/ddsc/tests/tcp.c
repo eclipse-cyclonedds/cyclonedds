@@ -11,6 +11,12 @@
 #include <stdio.h>
 #include <ctype.h>
 
+#if !defined(_WIN32)
+#include <fcntl.h>
+#include <unistd.h>
+#include <sys/select.h>
+#endif
+
 #include "dds/ddsi/ddsi_protocol.h"
 #include "dds/ddsi/ddsi_thread.h"
 #include "dds/ddsrt/time.h"
@@ -152,6 +158,8 @@ CU_Test (ddsc_tcp, basic)
 
 struct inject_arg {
   ddsrt_iovec_t data;
+  size_t split;      /* if non-zero, number of bytes to send in the first write */
+  dds_duration_t delay; /* delay between the two writes */
 };
 
 static void do_inject (dds_entity_t rd, dds_entity_t wr, void *varg)
@@ -179,7 +187,21 @@ static void do_inject (dds_entity_t rd, dds_entity_t wr, void *varg)
   DDSI_DECL_TRAN_WRITE_MSGFRAGS_PTR(mf, 1);
   mf->niov = 1;
   mf->iov[0] = arg->data;
-  ddsi_conn_write (xloc.conn, &xloc.c, mf, 0, NULL);
+  if (arg->split > 0 && arg->split < arg->data.iov_len)
+  {
+    // Send the message in two parts: the reader will run out of data after the
+    // first part and have to wait for the remainder to arrive
+    mf->iov[0].iov_len = arg->split;
+    ddsi_conn_write (xloc.conn, &xloc.c, mf, 0, NULL);
+    dds_sleepfor (arg->delay);
+    mf->iov[0].iov_base = (char *) arg->data.iov_base + arg->split;
+    mf->iov[0].iov_len = arg->data.iov_len - arg->split;
+    ddsi_conn_write (xloc.conn, &xloc.c, mf, 0, NULL);
+  }
+  else
+  {
+    ddsi_conn_write (xloc.conn, &xloc.c, mf, 0, NULL);
+  }
 
   // logger should
   dds_domainid_t rd_domain_id;
@@ -205,6 +227,29 @@ CU_Test (ddsc_tcp, inject_wrong_smid)
       .iov_len = 28,
       .iov_base = msg
     }
+  };
+  do_tcp (do_inject, &arg);
+}
+
+CU_Test (ddsc_tcp, inject_split_message)
+{
+  // Same invalid message as inject_wrong_smid, but sent in two parts so that the
+  // reader runs out of data halfway and has to wait for the remainder.  This is
+  // the blocking-read path, which on QNX uses poll() instead of select().
+  unsigned char msg[] = {
+    'R', 'T', 'P', 'S', /* version (don't care): */ 2,5,
+    /* vendor id (don't care, 1.16 = Cyclone */ 1,16,
+    /* GUID prefix (don't care) */ 1,16,3,4, 5,6,7,8, 9,10,11,12,
+    /* SMID_ADLINK_MSG_LEN, big-endian, 4 octets-to-next-header */ 130,0,0,4,
+    /* fake length */ 0x0,0x0,0x0,0x20
+  };
+  struct inject_arg arg = {
+    .data = {
+      .iov_len = 28,
+      .iov_base = msg
+    },
+    .split = 8,
+    .delay = DDS_MSECS (100)
   };
   do_tcp (do_inject, &arg);
 }
@@ -244,3 +289,43 @@ CU_Test (ddsc_tcp, inject_oversize_length)
   };
   do_tcp (do_inject, &arg);
 }
+
+#if !defined(_WIN32)
+
+/* QNX permits a process to have up to 1000 file descriptors by default, which
+   exceeds the default FD_SETSIZE.  This test makes sure the TCP sockets end up
+   with a descriptor value >= FD_SETSIZE and still work, which is the case that
+   a select()-based implementation silently gets wrong (see #2421). */
+static int raise_fds (int *fds, int maxfds)
+{
+  int n = 0, fd = -1;
+  while (n < maxfds && fd < FD_SETSIZE + 16)
+  {
+    if ((fd = open ("/dev/null", O_RDONLY)) < 0)
+      break;
+    fds[n++] = fd;
+  }
+  return n;
+}
+
+CU_Test (ddsc_tcp, high_fd)
+{
+  int fds[FD_SETSIZE + 32];
+  const int nfds = raise_fds (fds, (int) (sizeof (fds) / sizeof (fds[0])));
+  if (nfds == 0 || fds[nfds - 1] < FD_SETSIZE)
+  {
+    /* Cannot create descriptors beyond FD_SETSIZE in this environment (e.g.
+       a low RLIMIT_NOFILE), so there is nothing to test */
+    for (int i = 0; i < nfds; i++)
+      (void) close (fds[i]);
+    CU_PASS ("unable to raise file descriptor above FD_SETSIZE");
+    return;
+  }
+
+  do_tcp (do_basic_write, NULL);
+
+  for (int i = 0; i < nfds; i++)
+    (void) close (fds[i]);
+}
+
+#endif /* !_WIN32 */
