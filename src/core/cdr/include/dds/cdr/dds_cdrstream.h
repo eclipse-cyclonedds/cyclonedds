@@ -178,11 +178,11 @@ struct dds_cdrstream_desc_mid_table {
   struct ddsrt_hh *table;
   struct ddsrt_hh *enum_value_sets;
   const uint32_t * op0;
-  bool has_special_defaults;
-  bool keyhash_needs_projection; /* strip nested union headers or use canonical struct layouts */
-  bool has_keyholder_layouts;    /* at least one struct needs a separate member traversal */
-  bool keyhash_order_unknown;    /* legacy collection element lacks IDs needed to recover a peer key */
-  bool has_empty_key_external;   /* a required external struct on a key path has no key leaves */
+  uint32_t has_special_defaults : 1;
+  uint32_t keyhash_needs_projection : 1; /* strip nested union headers or use canonical struct layouts */
+  uint32_t has_keyholder_layouts : 1;    /* at least one struct needs a separate member traversal */
+  uint32_t keyhash_order_unknown : 1;    /* legacy collection element lacks IDs needed to recover a peer key */
+  uint32_t has_empty_key_external : 1;   /* a required external struct on a key path has no key leaves */
 };
 
 struct dds_cdrstream_desc_enum_value_set {

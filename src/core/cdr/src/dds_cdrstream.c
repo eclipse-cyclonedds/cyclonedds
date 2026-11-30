@@ -9595,14 +9595,7 @@ dds_return_t dds_cdrstream_desc_init_with_nops (struct dds_cdrstream_desc *desc,
      support) and there will be no member-id table in the instructions. Otherwise, the
      provided nops value has the actual number of instructions, and we'll read the additional
      ops up to this actual number of opcodes. */
-  desc->member_ids.table = NULL;
-  desc->member_ids.enum_value_sets = NULL;
-  desc->member_ids.op0 = desc->ops.ops;
-  desc->member_ids.has_special_defaults = false;
-  desc->member_ids.keyhash_needs_projection = false;
-  desc->member_ids.has_keyholder_layouts = false;
-  desc->member_ids.keyhash_order_unknown = false;
-  desc->member_ids.has_empty_key_external = false;
+  desc->member_ids = (struct dds_cdrstream_desc_mid_table) { .op0 = desc->ops.ops };
   if (counted_ops < nops)
   {
     const uint32_t *aop = desc->ops.ops + counted_ops;

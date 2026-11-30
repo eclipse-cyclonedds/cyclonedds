@@ -1168,6 +1168,17 @@ CU_Test (ddsc_cdrstream, appendable_mutable, .init = cdrstream_init, .fini = cdr
 #undef C
 #undef F
 
+CU_Test (ddsc_cdrstream, descriptor_flag_initializer)
+{
+  /* The first three initializers are pointers. The fourth selects enum defaults. */
+  const struct dds_cdrstream_desc_mid_table table = { NULL, NULL, NULL, true, .has_empty_key_external = false };
+  CU_ASSERT (table.has_special_defaults != 0);
+  CU_ASSERT (table.keyhash_needs_projection == 0);
+  CU_ASSERT (table.has_keyholder_layouts == 0);
+  CU_ASSERT (table.keyhash_order_unknown == 0);
+  CU_ASSERT (table.has_empty_key_external == 0);
+}
+
 #define D(n) (&MinXcdrVersion_ ## n ## _desc)
 CU_Test (ddsc_cdrstream, supported_data_representations)
 {
@@ -1815,7 +1826,7 @@ CU_Test(ddsc_cdrstream, shared_union_key_size)
 {
   struct dds_cdrstream_desc desc;
   CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&desc, &CdrStreamKeySize_shared_union_key_desc), DDS_RETCODE_OK);
-  CU_ASSERT_FATAL (desc.member_ids.has_keyholder_layouts);
+  CU_ASSERT_FATAL (desc.member_ids.has_keyholder_layouts != 0);
   /* Each of four unions has three labels for the same arm. Count canonical
      layout lookups on this descriptor only, independently of machine speed. */
   layout_hash = desc.member_ids.table->hash;
@@ -2929,7 +2940,7 @@ CU_Test (ddsc_cdrstream, extract_enum_key_default_metadata)
     struct dds_cdrstream_desc desc;
     const uint32_t cdrsize = (uint32_t) tests[i].cdr.size;
     dds_cdrstream_desc_init_with_nops (&desc, &dds_cdrstream_default_allocator, sizeof (CdrStreamEnumMeta), dds_alignof (CdrStreamEnumMeta), 0, tests[i].ops, (uint32_t) tests[i].nops, tests[i].keys, 1);
-    CU_ASSERT_FATAL (desc.member_ids.has_special_defaults);
+    CU_ASSERT_FATAL (desc.member_ids.has_special_defaults != 0);
 
     dds_istream_t is;
     dds_ostream_t os;
@@ -2986,7 +2997,7 @@ CU_Test (ddsc_cdrstream, mutable_union_value_metadata)
 {
   struct dds_cdrstream_desc desc;
   dds_cdrstream_desc_init_with_nops (&desc, &dds_cdrstream_default_allocator, sizeof (CdrStreamEnumUnionDefaultMeta), dds_alignof (CdrStreamEnumUnionDefaultMeta), 0, CdrStreamEnumUnionMutableDefaultMeta_ops, sizeof (CdrStreamEnumUnionMutableDefaultMeta_ops) / sizeof (CdrStreamEnumUnionMutableDefaultMeta_ops[0]), NULL, 0);
-  CU_ASSERT_FATAL (desc.member_ids.has_special_defaults);
+  CU_ASSERT_FATAL (desc.member_ids.has_special_defaults != 0);
   CU_ASSERT_EQ_FATAL (dds_stream_supported_data_representations (CdrStreamEnumUnionMutableDefaultMeta_ops),
       DDS_DATA_REPRESENTATION_FLAG_XCDR1 | DDS_DATA_REPRESENTATION_FLAG_XCDR2);
   CU_ASSERT_FATAL (dds_stream_data_types (CdrStreamEnumUnionMutableDefaultMeta_ops) & DDS_DATA_TYPE_DEFAULTS_TO_XCDR2);
@@ -3230,7 +3241,7 @@ CU_Test (ddsc_cdrstream, read_appendable_enum_default_metadata)
 {
   struct dds_cdrstream_desc desc;
   dds_cdrstream_desc_init_with_nops (&desc, &dds_cdrstream_default_allocator, sizeof (CdrStreamEnumAppendableDefaultMeta), dds_alignof (CdrStreamEnumAppendableDefaultMeta), 0, CdrStreamEnumAppendableDefaultMeta_ops, sizeof (CdrStreamEnumAppendableDefaultMeta_ops) / sizeof (CdrStreamEnumAppendableDefaultMeta_ops[0]), NULL, 0);
-  CU_ASSERT_FATAL (desc.member_ids.has_special_defaults);
+  CU_ASSERT_FATAL (desc.member_ids.has_special_defaults != 0);
 
   uint32_t cdr[] = { 4u, 11u };
   CdrStreamEnumAppendableDefaultMeta sample = { .a = 0xaaau, .e = 99u };
@@ -3249,7 +3260,7 @@ CU_Test (ddsc_cdrstream, read_appendable_enum_array_default_metadata)
 {
   struct dds_cdrstream_desc desc;
   dds_cdrstream_desc_init_with_nops (&desc, &dds_cdrstream_default_allocator, sizeof (CdrStreamEnumArrayMeta), dds_alignof (CdrStreamEnumArrayMeta), 0, CdrStreamEnumArrayAppendableDefaultMeta_ops, sizeof (CdrStreamEnumArrayAppendableDefaultMeta_ops) / sizeof (CdrStreamEnumArrayAppendableDefaultMeta_ops[0]), NULL, 0);
-  CU_ASSERT_FATAL (desc.member_ids.has_special_defaults);
+  CU_ASSERT_FATAL (desc.member_ids.has_special_defaults != 0);
 
   uint32_t cdr[] = { 0u };
   CdrStreamEnumArrayMeta sample = { .e = { 99u, 99u, 99u } };
@@ -3269,7 +3280,7 @@ CU_Test (ddsc_cdrstream, read_mutable_enum_default_metadata)
 {
   struct dds_cdrstream_desc desc;
   dds_cdrstream_desc_init_with_nops (&desc, &dds_cdrstream_default_allocator, sizeof (CdrStreamEnumMeta), dds_alignof (CdrStreamEnumMeta), 0, CdrStreamEnumMutableDefaultMeta_ops, sizeof (CdrStreamEnumMutableDefaultMeta_ops) / sizeof (CdrStreamEnumMutableDefaultMeta_ops[0]), NULL, 0);
-  CU_ASSERT_FATAL (desc.member_ids.has_special_defaults);
+  CU_ASSERT_FATAL (desc.member_ids.has_special_defaults != 0);
 
   uint32_t cdr[] = { 0u };
   CdrStreamEnumMeta sample = { .e = 99u };
@@ -3287,7 +3298,7 @@ CU_Test (ddsc_cdrstream, read_appendable_enum_union_default_metadata)
 {
   struct dds_cdrstream_desc desc;
   dds_cdrstream_desc_init_with_nops (&desc, &dds_cdrstream_default_allocator, sizeof (CdrStreamEnumUnionDefaultMeta), dds_alignof (CdrStreamEnumUnionDefaultMeta), 0, CdrStreamEnumUnionAppendableDefaultMeta_ops, sizeof (CdrStreamEnumUnionAppendableDefaultMeta_ops) / sizeof (CdrStreamEnumUnionAppendableDefaultMeta_ops[0]), NULL, 0);
-  CU_ASSERT_FATAL (desc.member_ids.has_special_defaults);
+  CU_ASSERT_FATAL (desc.member_ids.has_special_defaults != 0);
 
   uint32_t cdr[] = { 0u };
   CdrStreamEnumUnionDefaultMeta sample = { .d = 1u, .u = { .e = 99u } };
@@ -3317,7 +3328,7 @@ CU_Test (ddsc_cdrstream, normalize_read_union_discriminator_use_default)
 {
   struct dds_cdrstream_desc desc;
   dds_cdrstream_desc_init_with_nops (&desc, &dds_cdrstream_default_allocator, sizeof (CdrStreamEnumUnionDefaultMeta), dds_alignof (CdrStreamEnumUnionDefaultMeta), 0, CdrStreamEnumUnionAppendableDefaultMeta_ops, sizeof (CdrStreamEnumUnionAppendableDefaultMeta_ops) / sizeof (CdrStreamEnumUnionAppendableDefaultMeta_ops[0]), NULL, 0);
-  CU_ASSERT_FATAL (desc.member_ids.has_special_defaults);
+  CU_ASSERT_FATAL (desc.member_ids.has_special_defaults != 0);
 
   uint32_t cdr[] = { 8u, 2u, 1u };
   uint32_t actual_size = 0;
@@ -3339,7 +3350,7 @@ CU_Test (ddsc_cdrstream, normalize_read_union_discriminator_use_default)
   dds_cdrstream_desc_fini (&desc, &dds_cdrstream_default_allocator);
 
   dds_cdrstream_desc_init_with_nops (&desc, &dds_cdrstream_default_allocator, sizeof (CdrStreamEnumUnionDefaultMeta), dds_alignof (CdrStreamEnumUnionDefaultMeta), 0, CdrStreamEnumUnionFinalDiscUseDefaultMeta_ops, sizeof (CdrStreamEnumUnionFinalDiscUseDefaultMeta_ops) / sizeof (CdrStreamEnumUnionFinalDiscUseDefaultMeta_ops[0]), NULL, 0);
-  CU_ASSERT_FATAL (desc.member_ids.has_special_defaults);
+  CU_ASSERT_FATAL (desc.member_ids.has_special_defaults != 0);
 
   uint32_t final_cdr[] = { 2u, 1u };
   actual_size = 0;
@@ -3364,7 +3375,7 @@ CU_Test (ddsc_cdrstream, normalize_read_union_negative_enum_discriminator_use_de
 {
   struct dds_cdrstream_desc desc;
   dds_cdrstream_desc_init_with_nops (&desc, &dds_cdrstream_default_allocator, sizeof (CdrStreamEnumUnionDefaultMeta), dds_alignof (CdrStreamEnumUnionDefaultMeta), 0, CdrStreamEnumUnionAppendableNegativeDefaultMeta_ops, sizeof (CdrStreamEnumUnionAppendableNegativeDefaultMeta_ops) / sizeof (CdrStreamEnumUnionAppendableNegativeDefaultMeta_ops[0]), NULL, 0);
-  CU_ASSERT_FATAL (desc.member_ids.has_special_defaults);
+  CU_ASSERT_FATAL (desc.member_ids.has_special_defaults != 0);
 
   ALIGNED_CDR_BUFFER_INIT (cdr, SER_DHEADER (2u), 0x00u, 0x00u);
   uint32_t actual_size = 0;
