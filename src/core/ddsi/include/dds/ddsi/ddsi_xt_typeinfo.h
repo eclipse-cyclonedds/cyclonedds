@@ -318,11 +318,10 @@ typedef struct DDS_XTypes_StronglyConnectedComponentId
   int32_t scc_index;
 } DDS_XTypes_StronglyConnectedComponentId;
 
-#if 0 /* empty struct */
-typedef struct DDS_XTypes_ExtendedTypeDefn
-{
-} DDS_XTypes_ExtendedTypeDefn;
-#endif /* empty struct */
+typedef struct DDS_XTypes_ExtendedTypeDefn DDS_XTypes_ExtendedTypeDefn;
+
+#define DDS_XTypes_ExtendedTypeDefn__alloc() \
+((DDS_XTypes_ExtendedTypeDefn*) dds_alloc (1))
 
 typedef struct DDS_XTypes_TypeIdentifier
 {
@@ -372,11 +371,10 @@ typedef uint32_t DDS_XTypes_MemberId;
 
 #define DDS_XTypes_ANNOTATION_STR_VALUE_MAX_LEN 128
 #define DDS_XTypes_ANNOTATION_OCTETSEC_VALUE_MAX_LEN 128
-#if 0 /* empty struct */
-typedef struct DDS_XTypes_ExtendedAnnotationParameterValue
-{
-} DDS_XTypes_ExtendedAnnotationParameterValue;
-#endif /* empty struct */
+typedef struct DDS_XTypes_ExtendedAnnotationParameterValue DDS_XTypes_ExtendedAnnotationParameterValue;
+
+#define DDS_XTypes_ExtendedAnnotationParameterValue__alloc() \
+((DDS_XTypes_ExtendedAnnotationParameterValue*) dds_alloc (1))
 
 typedef struct DDS_XTypes_AnnotationParameterValue
 {
@@ -517,11 +515,10 @@ typedef struct DDS_XTypes_AppliedBuiltinTypeAnnotations
   struct DDS_XTypes_AppliedVerbatimAnnotation * verbatim;
 } DDS_XTypes_AppliedBuiltinTypeAnnotations;
 
-#if 0 /* empty struct */
-typedef struct DDS_XTypes_MinimalTypeDetail
-{
-} DDS_XTypes_MinimalTypeDetail;
-#endif /* empty struct */
+typedef struct DDS_XTypes_MinimalTypeDetail DDS_XTypes_MinimalTypeDetail;
+
+#define DDS_XTypes_MinimalTypeDetail__alloc() \
+((DDS_XTypes_MinimalTypeDetail*) dds_alloc (1))
 
 typedef struct DDS_XTypes_CompleteTypeDetail
 {
@@ -638,12 +635,10 @@ typedef struct DDS_XTypes_CompleteUnionHeader
   struct DDS_XTypes_CompleteTypeDetail detail;
 } DDS_XTypes_CompleteUnionHeader;
 
-#if 0 /* empty struct */
-typedef struct DDS_XTypes_MinimalUnionHeader
-{
-  /* struct DDS_XTypes_MinimalTypeDetail detail */ /* no members */
-} DDS_XTypes_MinimalUnionHeader;
-#endif /* empty struct */
+typedef struct DDS_XTypes_MinimalUnionHeader DDS_XTypes_MinimalUnionHeader;
+
+#define DDS_XTypes_MinimalUnionHeader__alloc() \
+((DDS_XTypes_MinimalUnionHeader*) dds_alloc (1))
 
 typedef struct DDS_XTypes_CompleteUnionType
 {
@@ -712,11 +707,10 @@ typedef struct DDS_XTypes_CompleteAnnotationHeader
   DDS_XTypes_QualifiedTypeName annotation_name;
 } DDS_XTypes_CompleteAnnotationHeader;
 
-#if 0 /* empty struct */
-typedef struct DDS_XTypes_MinimalAnnotationHeader
-{
-} DDS_XTypes_MinimalAnnotationHeader;
-#endif /* empty struct */
+typedef struct DDS_XTypes_MinimalAnnotationHeader DDS_XTypes_MinimalAnnotationHeader;
+
+#define DDS_XTypes_MinimalAnnotationHeader__alloc() \
+((DDS_XTypes_MinimalAnnotationHeader*) dds_alloc (1))
 
 typedef struct DDS_XTypes_CompleteAnnotationType
 {
@@ -755,11 +749,10 @@ typedef struct DDS_XTypes_CompleteAliasHeader
   struct DDS_XTypes_CompleteTypeDetail detail;
 } DDS_XTypes_CompleteAliasHeader;
 
-#if 0 /* empty struct */
-typedef struct DDS_XTypes_MinimalAliasHeader
-{
-} DDS_XTypes_MinimalAliasHeader;
-#endif /* empty struct */
+typedef struct DDS_XTypes_MinimalAliasHeader DDS_XTypes_MinimalAliasHeader;
+
+#define DDS_XTypes_MinimalAliasHeader__alloc() \
+((DDS_XTypes_MinimalAliasHeader*) dds_alloc (1))
 
 typedef struct DDS_XTypes_CompleteAliasType
 {
@@ -1077,11 +1070,10 @@ typedef struct DDS_XTypes_CompleteBitsetHeader
   struct DDS_XTypes_CompleteTypeDetail detail;
 } DDS_XTypes_CompleteBitsetHeader;
 
-#if 0 /* empty struct */
-typedef struct DDS_XTypes_MinimalBitsetHeader
-{
-} DDS_XTypes_MinimalBitsetHeader;
-#endif /* empty struct */
+typedef struct DDS_XTypes_MinimalBitsetHeader DDS_XTypes_MinimalBitsetHeader;
+
+#define DDS_XTypes_MinimalBitsetHeader__alloc() \
+((DDS_XTypes_MinimalBitsetHeader*) dds_alloc (1))
 
 typedef struct DDS_XTypes_CompleteBitsetType
 {
@@ -1097,11 +1089,10 @@ typedef struct DDS_XTypes_MinimalBitsetType
   DDS_XTypes_MinimalBitfieldSeq field_seq;
 } DDS_XTypes_MinimalBitsetType;
 
-#if 0 /* empty struct */
-typedef struct DDS_XTypes_CompleteExtendedType
-{
-} DDS_XTypes_CompleteExtendedType;
-#endif /* empty struct */
+typedef struct DDS_XTypes_CompleteExtendedType DDS_XTypes_CompleteExtendedType;
+
+#define DDS_XTypes_CompleteExtendedType__alloc() \
+((DDS_XTypes_CompleteExtendedType*) dds_alloc (1))
 
 typedef struct DDS_XTypes_CompleteTypeObject
 {
@@ -1122,11 +1113,10 @@ typedef struct DDS_XTypes_CompleteTypeObject
   } _u;
 } DDS_XTypes_CompleteTypeObject;
 
-#if 0 /* empty struct */
-typedef struct DDS_XTypes_MinimalExtendedType
-{
-} DDS_XTypes_MinimalExtendedType;
-#endif /* empty struct */
+typedef struct DDS_XTypes_MinimalExtendedType DDS_XTypes_MinimalExtendedType;
+
+#define DDS_XTypes_MinimalExtendedType__alloc() \
+((DDS_XTypes_MinimalExtendedType*) dds_alloc (1))
 
 typedef struct DDS_XTypes_MinimalTypeObject
 {

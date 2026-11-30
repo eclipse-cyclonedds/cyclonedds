@@ -176,7 +176,10 @@ emit_field(
   if (idl_fprintf(gen->header.handle, fmt, indent) < 0)
     return IDL_RETCODE_NO_MEMORY;
 
-  bool empty = idl_is_empty(type_spec);
+  /* A pointer can represent an external or optional empty struct. For an
+     array member the generated pointer to an array still requires a complete
+     element type, so the C compiler rejects arrays of opaque empty structs. */
+  bool empty = idl_is_empty(type_spec) && !idl_is_external(root) && !idl_is_optional(root);
   if (empty)
     if (fputs("/* ", gen->header.handle) < 0)
       return IDL_RETCODE_NO_MEMORY;
@@ -221,18 +224,25 @@ emit_struct(
   struct generator *gen = user_data;
   char *name = NULL;
   const char *fmt;
-  bool empty = idl_is_empty(node);
-
   if (IDL_PRINTA(&name, print_type, node) < 0)
     return IDL_RETCODE_NO_MEMORY;
 
-  if (revisit) {
-    fmt = "} %1$s;\n";
+  if (idl_is_empty(node)) {
+    /* An empty inline member has no C storage. A pointer to the opaque type
+       can represent a present external or optional member. */
+    fmt = "typedef struct %1$s %1$s;\n\n"
+          "#define %1$s__alloc() \\\n"
+          "((%1$s*) dds_alloc (1))\n\n";
     if (idl_fprintf(gen->header.handle, fmt, name) < 0)
       return IDL_RETCODE_NO_MEMORY;
-    if (!empty && idl_fprintf(gen->header.handle, "\n") < 0)
+    return IDL_VISIT_DONT_RECURSE;
+  }
+
+  if (revisit) {
+    fmt = "} %1$s;\n\n";
+    if (idl_fprintf(gen->header.handle, fmt, name) < 0)
       return IDL_RETCODE_NO_MEMORY;
-    if (!empty && idl_is_topic(node, (pstate->config.flags & IDL_FLAG_KEYLIST) != 0)) {
+    if (idl_is_topic(node, (pstate->config.flags & IDL_FLAG_KEYLIST) != 0)) {
       if (gen->config.export_macro && idl_fprintf(gen->header.handle, "%1$s ", gen->config.export_macro) < 0)
         return IDL_RETCODE_NO_MEMORY;
       fmt = "extern const dds_topic_descriptor_t %1$s_desc;\n"
@@ -256,19 +266,12 @@ emit_struct(
       if ((ret = generate_descriptor(pstate, gen, node)))
         return ret;
     }
-    if (empty)
-      if (idl_fprintf(gen->header.handle, "#endif /* empty struct */\n\n") < 0)
-        return IDL_RETCODE_NO_MEMORY;
   } else {
     const idl_struct_t *_struct = (const idl_struct_t *)node;
     const idl_member_t *members = _struct->members;
     /* ensure typedefs for unnamed sequences exist beforehand */
     if (members && (ret = generate_implicit_sequences(pstate, revisit, path, members, user_data)))
       return ret;
-    if (empty) {
-      if (idl_fprintf(gen->header.handle, "#if 0 /* empty struct */\n") < 0)
-        return IDL_RETCODE_NO_MEMORY;
-    }
     fmt = "typedef struct %1$s\n"
           "{\n";
     if (idl_fprintf(gen->header.handle, fmt, name) < 0)
@@ -504,13 +507,14 @@ emit_typedef(
       // The string bound must come after the array dimensions.
       idl_fprintf(gen->header.handle, "[%" PRIu32 "]", idl_bound(type_spec)+1);
     }
-    fmt = ";\n\n"
-          "#define %1$s__alloc() \\\n"
-          "((%1$s*) dds_alloc (sizeof (%1$s)));\n\n";
+    const void *base_type = idl_strip(declarator, IDL_STRIP_ALIASES | IDL_STRIP_FORWARD);
+    if (idl_fprintf(gen->header.handle, ";\n\n#define %s__alloc() \\\n", name) < 0)
+      return IDL_RETCODE_NO_MEMORY;
+    fmt = idl_is_empty(base_type) ? "((%1$s*) dds_alloc (1))\n\n" :
+                                    "((%1$s*) dds_alloc (sizeof (%1$s)));\n\n";
     if (idl_fprintf(gen->header.handle, fmt, name) < 0)
       return IDL_RETCODE_NO_MEMORY;
 
-    const void *base_type = idl_strip(declarator, IDL_STRIP_ALIASES | IDL_STRIP_FORWARD);
     if (base_type && idl_is_topic(base_type, (pstate->config.flags & IDL_FLAG_KEYLIST) != 0) && !idl_is_empty(base_type)) {
       char *base_name;
       if (IDL_PRINTA(&base_name, print_type, base_type) < 0)

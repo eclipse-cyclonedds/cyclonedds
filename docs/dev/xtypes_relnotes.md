@@ -27,6 +27,10 @@ TypeIdentifiers in IDL and XML with the default settings.
 - IDLC ignores `@external` on collection elements such as
   `sequence<@external T>`. Its C backend ignores explicit member `@default`
   values.
+- An `@external` or `@optional` array member with an empty struct element
+  type produces a C header that fails to compile. IDLC declares the empty
+  struct as an incomplete type, and C requires a complete array element
+  type even for a pointer to an array.
 - IDLC ignores annotations written in the alternative `//@` syntax, as well
   as `@verbatim`, `@ignore_literal_names`, and `@non_serialized`. The
   CompleteTypeObjects it generates omit applied user-defined annotations.

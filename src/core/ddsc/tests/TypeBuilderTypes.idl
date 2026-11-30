@@ -1154,6 +1154,22 @@ module TypeBuilderTypes {
     @key @id(1) t90_appendable_derived a;
   };
 
+  @nested @final struct EmptyPointee {};
+  typedef EmptyPointee EmptyAlias;
+  @nested @final struct EmptyRef { @key @external EmptyAlias value; };
+  @nested @final union EmptyCase switch (char) {
+    case 'e': @external EmptyPointee value;
+    default: long number;
+  };
+  @final struct EmptyExternal {
+    @key octet id;
+    @key @external EmptyPointee marker;
+    @key EmptyRef nested;
+    @optional EmptyPointee extra;
+    EmptyCase choice;
+    long payload;
+  };
+
   /* Both derived types embed the complete, padded BaseSample (#2510). */
   @mutable @data_representation(XCDR2)
   struct BaseBaseSample {
