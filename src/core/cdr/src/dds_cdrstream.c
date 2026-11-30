@@ -2534,11 +2534,14 @@ static const uint32_t *dds_stream_getsize_seq (struct getsize_state *st, const c
         const uint32_t elem_size = ops[2 + bound_op];
         const uint32_t jmp = DDS_OP_ADR_JMP (ops[3 + bound_op]);
         uint32_t const * const jsr_ops = ops + DDS_OP_ADR_JSR (ops[3 + bound_op]);
+        ops += (jmp ? jmp : (4 + bound_op)); /* FIXME: why would jmp be 0? */
+        /* An empty final struct has no members or wire header. */
+        if (*jsr_ops == DDS_OP_RTS)
+          break;
         const char *ptr = (const char *) seq->_buffer;
         for (uint32_t i = 0; i < num; i++)
           if (!dds_stream_getsize_impl (st, ptr + i * elem_size, jsr_ops, key_scope_for_type (subtype)))
             return NULL;
-        ops += (jmp ? jmp : (4 + bound_op)); /* FIXME: why would jmp be 0? */
         break;
       }
       case DDS_SOP_VAL_EXT:
@@ -3220,7 +3223,8 @@ static void malloc_sequence_buffer (dds_sequence_t *seq, const struct dds_cdrstr
   // Normalize must prevent that oversize case and so at run-time this cast is useless but
   // harmless. However, there is a unit test that relies on it.
   const size_t size = num * (size_t) elem_size;
-  seq->_buffer = allocator->malloc (size);
+  // A nonempty sequence needs a buffer even when its native element stride is zero.
+  seq->_buffer = allocator->malloc (elem_size == 0 ? 1 : size);
   seq->_release = true;
   seq->_maximum = num;
 }
@@ -3238,7 +3242,7 @@ static void grow_sequence_buffer_initialize (dds_sequence_t *seq, const struct d
   // cast-to-size_t see malloc_sequence_buffer
   const size_t size = num * (size_t) elem_size;
   const size_t off = seq->_maximum * (size_t) elem_size;
-  seq->_buffer = allocator->realloc (seq->_buffer, size);
+  seq->_buffer = allocator->realloc (seq->_buffer, elem_size == 0 ? 1 : size);
   seq->_release = true; // usually already true
   seq->_maximum = num;
   memset (seq->_buffer + off, 0, size - off);
@@ -3522,6 +3526,9 @@ static const uint32_t *dds_stream_read_seq (dds_istream_t *is, char * restrict a
       uint32_t const * const jsr_ops = ops + DDS_OP_ADR_JSR (ops[3 + bound_op]);
       adjust_sequence_buffer_initialize (seq, allocator, num, elem_size, &sample_state);
       seq->_length = (num <= seq->_maximum) ? num : seq->_maximum;
+      ops += (jmp ? jmp : (4 + bound_op)); /* FIXME: why would jmp be 0? */
+      if (*jsr_ops == DDS_OP_RTS)
+        return ops;
       char *ptr = (char *) seq->_buffer;
       for (uint32_t i = 0; i < seq->_length; i++)
         (void) dds_stream_read_impl (is, ptr + i * elem_size, allocator, mid_table, jsr_ops, key_scope_for_type (subtype), cdr_kind, sample_state);
@@ -3534,7 +3541,7 @@ static const uint32_t *dds_stream_read_seq (dds_istream_t *is, char * restrict a
           for (uint32_t i = seq->_length; i < num_cdr; i++)
             dds_stream_skip_data (is, jsr_ops, cdr_kind, key_scope_for_type (subtype));
       }
-      return ops + (jmp ? jmp : (4 + bound_op)); /* FIXME: why would jmp be 0? */
+      return ops;
     }
     case DDS_SOP_VAL_EXT: {
       abort (); /* not supported */
@@ -5276,11 +5283,16 @@ static enum dds_stream_normalize_result normalize_seq_arr_body (struct normalize
     case DDS_SOP_VAL_SEQ: case DDS_SOP_VAL_BSQ: case DDS_SOP_VAL_ARR:
     case DDS_SOP_VAL_UNI: case DDS_SOP_VAL_STU: {
       const uint32_t elem_size = native_size ? (*ops)[2 + x0] : 0;
-      if (native_size && (elem_size == 0 || num > UINT32_MAX / elem_size))
+      if (elem_size != 0 && num > UINT32_MAX / elem_size)
         return normalize_error ();
       uint32_t * const budget = native_size ? st1->empty_sequence_budget : NULL;
       if (budget)
+      {
+        /* Direct KeyHash recovery requires a nonzero per-element budget charge. */
+        if (elem_size == 0)
+          return normalize_error ();
         st1->sequence_element_size = native_size;
+      }
       if (DDS_OP_ADR_JSR ((*ops)[3 + x0 - x1]) <= 0 && st1->depth++ >= NORMALIZE_MAX_DEPTH)
         return normalize_recursion_error (st1);
       uint32_t const * const jsr_ops = *ops + DDS_OP_ADR_JSR ((*ops)[3 + x0 - x1]);
@@ -6787,6 +6799,8 @@ static const uint32_t *dds_stream_free_sample_seq (char * restrict addr, const s
       const uint32_t bound_op = seq_is_bounded (DDS_OP_TYPE (insn)) ? 1 : 0;
       const uint32_t elem_size = ops[2 + bound_op];
       const uint32_t *jsr_ops = ops + DDS_OP_ADR_JSR (ops[3 + bound_op]);
+      if (*jsr_ops == DDS_OP_RTS)
+        break;
       char *ptr = (char *) seq->_buffer;
       for (uint32_t i = 0; i < num; i++)
       {
@@ -7363,6 +7377,8 @@ static void dds_stream_skip_subtype (dds_istream_t *is, uint32_t num, uint32_t i
       break;
     }
     case DDS_SOP_VAL_SEQ: case DDS_SOP_VAL_BSQ: case DDS_SOP_VAL_ARR: case DDS_SOP_VAL_UNI: case DDS_SOP_VAL_STU: {
+      if (*subops == DDS_OP_RTS)
+        break;
       for (uint32_t i = 0; i < num; i++)
         dds_stream_skip_data (is, subops, cdr_kind, key_scope_for_type (subtype));
       break;

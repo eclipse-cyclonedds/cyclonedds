@@ -376,15 +376,17 @@ static const uint32_t *dds_stream_write_seqBO (RESTRICT_OSTREAM_T *os, const str
         ops += 2 + bound_op;
         break;
       }
-     case DDS_SOP_VAL_SEQ: case DDS_SOP_VAL_BSQ: case DDS_SOP_VAL_ARR: case DDS_SOP_VAL_UNI: case DDS_SOP_VAL_STU: {
+      case DDS_SOP_VAL_SEQ: case DDS_SOP_VAL_BSQ: case DDS_SOP_VAL_ARR: case DDS_SOP_VAL_UNI: case DDS_SOP_VAL_STU: {
         const uint32_t elem_size = ops[2 + bound_op];
         const uint32_t jmp = DDS_OP_ADR_JMP (ops[3 + bound_op]);
         uint32_t const * const jsr_ops = ops + DDS_OP_ADR_JSR (ops[3 + bound_op]);
+        ops += (jmp ? jmp : (4 + bound_op)); /* FIXME: why would jmp be 0? */
+        if (*jsr_ops == DDS_OP_RTS)
+          break;
         const char *ptr = (const char *) seq->_buffer;
         for (uint32_t i = 0; i < num; i++)
           if (!dds_stream_write_implBO (os, allocator, mid_table, ptr + i * elem_size, jsr_ops, key_scope_for_type (subtype), cdr_kind))
             return NULL;
-        ops += (jmp ? jmp : (4 + bound_op)); /* FIXME: why would jmp be 0? */
         break;
       }
       case DDS_SOP_VAL_EXT:
