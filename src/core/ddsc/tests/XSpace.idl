@@ -113,6 +113,20 @@ module XSpace {
       dep_test_nested f1;
     };
 
+    @nested @appendable
+    struct dep_test_peer_nested {
+      long n1;
+    };
+
+    struct dep_test_peer {
+      dep_test_peer_nested f1;
+    };
+
+    struct dep_test_carrier {
+      dep_test_peer_nested inner;
+      long extra;
+    };
+
     union to_unionmembers switch (long) {
       case 1: long u1;
       default: short u2;
