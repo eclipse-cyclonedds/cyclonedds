@@ -291,8 +291,8 @@ CU_Test(ddsc_serdata, keyhash_projection)
   {
     struct dds_cdrstream_desc desc;
     CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&desc, tests[i].topic), DDS_RETCODE_OK);
-    CU_ASSERT_EQ (desc.member_ids.keyhash_needs_projection, tests[i].needs_projection);
-    CU_ASSERT_EQ (desc.member_ids.has_keyholder_layouts, tests[i].has_layouts);
+    CU_ASSERT_EQ (desc.member_ids.keyhash_needs_projection != 0, tests[i].needs_projection);
+    CU_ASSERT_EQ (desc.member_ids.has_keyholder_layouts != 0, tests[i].has_layouts);
     dds_cdrstream_desc_fini (&desc, &dds_cdrstream_default_allocator);
   }
 
