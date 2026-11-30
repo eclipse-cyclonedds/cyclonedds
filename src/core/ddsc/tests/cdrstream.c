@@ -1686,6 +1686,65 @@ CU_Test(ddsc_cdrstream, keyhash_output_version)
   dds_cdrstream_desc_fini (&desc, a);
 }
 
+CU_Test(ddsc_cdrstream, standalone_key_descriptor)
+{
+  const struct dds_cdrstream_allocator *a = &dds_cdrstream_default_allocator;
+  const CdrStreamKeyFlags_ordered sample = { .elements = {{ .first = 1, .second = 2 }}, .tag = 3, .payload = 4 };
+  const uint8_t key_cdr[] = { SER32(2), 1, 2, 3 };
+  const uint8_t keyhash[DDS_FIXED_KEY_MAX_SIZE] = { 3, 0, 0, 0, 0, 0, 0, 2, 2, 1 };
+
+  struct dds_cdrstream_desc initialized;
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&initialized, &CdrStreamKeyFlags_ordered_desc), DDS_RETCODE_OK);
+  const struct dds_cdrstream_desc *descs[] = { &initialized, &CdrStreamKeyFlags_ordered_cdrstream_desc };
+  for (size_t i = 0; i < sizeof (descs) / sizeof (descs[0]); i++)
+  {
+    const struct dds_cdrstream_desc *desc = descs[i];
+    dds_ostream_t data, key, extracted;
+    dds_ostream_init (&data, a, 0, XCDR2);
+    dds_ostream_init (&key, a, 0, XCDR2);
+    dds_ostream_init (&extracted, a, 0, XCDR2);
+    CU_ASSERT_FATAL (dds_stream_write_sample (&data, a, &sample, desc));
+    CU_ASSERT_EQ_FATAL (dds_stream_getsize_key ((const char *) &sample, desc, XCDR2), sizeof (key_cdr));
+    CU_ASSERT_FATAL (dds_stream_write_key (&key, DDS_CDR_KEY_SERIALIZATION_SAMPLE, a, (const char *) &sample, desc));
+    CU_ASSERT_MEMEQ_FATAL (key.m_buffer, key.m_index, key_cdr, sizeof (key_cdr));
+    dds_istream_t is;
+    dds_istream_init_well_formed (&is, data.m_index, data.m_buffer, XCDR2);
+    CU_ASSERT_FATAL (dds_stream_extract_key_from_data (&is, &extracted, a, desc));
+    CU_ASSERT_MEMEQ_FATAL (extracted.m_buffer, extracted.m_index, key_cdr, sizeof (key_cdr));
+    uint32_t actual_size;
+    CU_ASSERT_EQ_FATAL (dds_stream_normalize (key.m_buffer, key.m_index, false, XCDR2, desc, true, &actual_size), DDS_STREAM_NORMALIZE_SUCCESS);
+    CU_ASSERT_EQ_FATAL (actual_size, key.m_index);
+
+    dds_ostreamBE_t hash;
+    dds_ostreamBE_init (&hash, a, 0, XCDR1);
+    CU_ASSERT_FATAL (dds_stream_write_keyBE (&hash, DDS_CDR_KEY_SERIALIZATION_KEYHASH, a, (const char *) &sample, desc));
+    CU_ASSERT_MEMEQ_FATAL (hash.x.m_buffer, hash.x.m_index, keyhash, 10);
+    hash.x.m_index = 0;
+    dds_istream_init_well_formed (&is, key.m_index, key.m_buffer, XCDR2);
+    dds_stream_extract_keyBE_from_key (&is, &hash, DDS_CDR_KEY_SERIALIZATION_KEYHASH, a, desc);
+    CU_ASSERT_MEMEQ_FATAL (hash.x.m_buffer, hash.x.m_index, keyhash, 10);
+
+    CdrStreamKeyFlags_ordered result = {0};
+    dds_istream_init_well_formed (&is, key.m_index, key.m_buffer, XCDR2);
+    dds_stream_read_key (&is, (char *) &result, a, desc);
+    CU_ASSERT_EQ (result.elements[0].first, sample.elements[0].first);
+    CU_ASSERT_EQ (result.elements[0].second, sample.elements[0].second);
+    CU_ASSERT_EQ (result.tag, sample.tag);
+    CU_ASSERT_EQ (result.payload, 0);
+    memset (&result, 0, sizeof (result));
+    CU_ASSERT_FATAL (dds_stream_read_keyhash (keyhash, &result, a, desc, DDS_STREAM_NORMALIZE_FLAG_NONE));
+    CU_ASSERT_EQ (result.elements[0].first, sample.elements[0].first);
+    CU_ASSERT_EQ (result.elements[0].second, sample.elements[0].second);
+    CU_ASSERT_EQ (result.tag, sample.tag);
+    CU_ASSERT_EQ (result.payload, 0);
+    dds_ostreamBE_fini (&hash, a);
+    dds_ostream_fini (&extracted, a);
+    dds_ostream_fini (&key, a);
+    dds_ostream_fini (&data, a);
+  }
+  dds_cdrstream_desc_fini (&initialized, a);
+}
+
 static void write_empty_sequence_keyhash (unsigned char hash[DDS_FIXED_KEY_MAX_SIZE], const void *src, const struct dds_cdrstream_desc *desc)
 {
   const struct dds_cdrstream_allocator *a = &dds_cdrstream_default_allocator;

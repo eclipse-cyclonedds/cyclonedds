@@ -1462,15 +1462,14 @@ static void dds_stream_get_ops_info1 (const uint32_t *ops, bool top_level_key_sc
     info->ops_end = ops;
 }
 
-ddsrt_nonnull_all
-static void dds_stream_countops_keyoffset (const uint32_t *ops, const dds_key_descriptor_t *key, const uint32_t **ops_end)
+ddsrt_nonnull ((1, 3))
+static void dds_stream_countops_keyoffset (const uint32_t *ops, uint32_t key_offset, const uint32_t **ops_end)
 {
-  assert (key);
   assert (*ops_end);
-  if (key->m_offset >= (uint32_t) (*ops_end - ops))
+  if (key_offset >= (uint32_t) (*ops_end - ops))
   {
-    assert (DDS_OP (ops[key->m_offset]) == DDS_OP_KOF);
-    *ops_end = ops + key->m_offset + 1 + DDS_OP_LENGTH (ops[key->m_offset]);
+    assert (DDS_OP (ops[key_offset]) == DDS_OP_KOF);
+    *ops_end = ops + key_offset + 1 + DDS_OP_LENGTH (ops[key_offset]);
   }
 }
 
@@ -1663,6 +1662,11 @@ static void dds_stream_skip_wstring (dds_istream_t *is)
   const uint32_t length = dds_is_get4 (is);
   dds_stream_skip_forward (is, length, 1);
 }
+
+/* Standalone idlc descriptors contain the immutable program and key offsets.
+   A key operation borrows those and prepares its derived metadata once. */
+static bool prepare_standalone_keys (struct dds_cdrstream_desc *tmp, const struct dds_cdrstream_desc *desc, const struct dds_cdrstream_allocator *allocator);
+static void fini_standalone_keys (struct dds_cdrstream_desc *tmp, const struct dds_cdrstream_allocator *allocator);
 
 #ifndef NDEBUG
 static bool key_optimized_allowed (uint32_t insn)
@@ -3155,6 +3159,15 @@ static bool dds_stream_getsize_key_impl (struct getsize_state *st, const uint32_
 
 size_t dds_stream_getsize_key (const char *sample, const struct dds_cdrstream_desc *desc, enum dds_cdr_enc_version xcdr_version)
 {
+  if (desc->member_ids.op0 == NULL)
+  {
+    struct dds_cdrstream_desc tmp;
+    if (!prepare_standalone_keys (&tmp, desc, &dds_cdrstream_default_allocator))
+      return SIZE_MAX;
+    const size_t ret = dds_stream_getsize_key (sample, &tmp, xcdr_version);
+    fini_standalone_keys (&tmp, &dds_cdrstream_default_allocator);
+    return ret;
+  }
   struct getsize_state st = {
     .pos = 0,
     .align_off = 0,
@@ -6639,6 +6652,15 @@ static enum dds_stream_normalize_result stream_normalize_key (struct normalize_s
 
 enum dds_stream_normalize_result dds_stream_normalize_with_flags (void *data, uint32_t size, bool bswap, enum dds_cdr_enc_version xcdr_version, const struct dds_cdrstream_desc *desc, bool just_key, uint32_t flags, uint32_t *actual_size)
 {
+  if (just_key && desc->member_ids.op0 == NULL)
+  {
+    struct dds_cdrstream_desc tmp;
+    if (!prepare_standalone_keys (&tmp, desc, &dds_cdrstream_default_allocator))
+      return DDS_STREAM_NORMALIZE_ERROR;
+    const enum dds_stream_normalize_result ret = dds_stream_normalize_with_flags (data, size, bswap, xcdr_version, &tmp, just_key, flags, actual_size);
+    fini_standalone_keys (&tmp, &dds_cdrstream_default_allocator);
+    return ret;
+  }
   if (size > CDR_SIZE_MAX)
     return normalize_error ();
 
@@ -7594,6 +7616,16 @@ static void dds_stream_read_key_impl (dds_istream_t *is, char *sample, const str
 
 void dds_stream_read_key (dds_istream_t *is, char *sample, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc *desc)
 {
+  if (desc->member_ids.op0 == NULL)
+  {
+    struct dds_cdrstream_desc tmp;
+    if (prepare_standalone_keys (&tmp, desc, allocator))
+    {
+      dds_stream_read_key (is, sample, allocator, &tmp);
+      fini_standalone_keys (&tmp, allocator);
+    }
+    return;
+  }
   if ((desc->flagset & DDS_TOPIC_KEY_USE_REGULAR) || desc->member_ids.has_empty_key_external)
   {
     /* For key fields that need key-mode traversal, use the regular read
@@ -7698,6 +7730,15 @@ static const uint32_t *keyhash_member (const struct dds_cdrstream_desc *desc, ui
 
 bool dds_stream_read_keyhash (const unsigned char keyhash[DDS_FIXED_KEY_MAX_SIZE], void *sample, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc *desc, uint32_t flags)
 {
+  if (desc->member_ids.op0 == NULL)
+  {
+    struct dds_cdrstream_desc tmp;
+    if (!prepare_standalone_keys (&tmp, desc, allocator))
+      return false;
+    const bool ret = dds_stream_read_keyhash (keyhash, sample, allocator, &tmp, flags);
+    fini_standalone_keys (&tmp, allocator);
+    return ret;
+  }
   if (!(desc->flagset & DDS_TOPIC_FIXED_KEY_XCDR2_KEYHASH) || desc->member_ids.keyhash_order_unknown)
     return false;
 
@@ -8560,6 +8601,15 @@ size_t dds_stream_print_sample (dds_istream_t *is, const struct dds_cdrstream_de
 
 size_t dds_stream_print_key (dds_istream_t *is, const struct dds_cdrstream_desc *desc, char *buf, size_t size)
 {
+  if (desc->member_ids.op0 == NULL)
+  {
+    struct dds_cdrstream_desc tmp;
+    if (!prepare_standalone_keys (&tmp, desc, &dds_cdrstream_default_allocator))
+      return 0;
+    const size_t ret = dds_stream_print_key (is, &tmp, buf, size);
+    fini_standalone_keys (&tmp, &dds_cdrstream_default_allocator);
+    return ret;
+  }
   DDSRT_WARNING_GNUC_OFF (unused-result)
   (void) prtf (&buf, &size, ":k:{");
   if (!key_sample_is_empty (desc))
@@ -8575,7 +8625,7 @@ static uint32_t dds_stream_countops_info (const uint32_t *ops, uint32_t nkeys, c
 {
   dds_stream_get_ops_info (ops, info);
   for (uint32_t n = 0; n < nkeys; n++)
-    dds_stream_countops_keyoffset (ops, &keys[n], &info->ops_end);
+    dds_stream_countops_keyoffset (ops, keys[n].m_offset, &info->ops_end);
   return (uint32_t) (info->ops_end - ops);
 }
 
@@ -9238,6 +9288,21 @@ static uint32_t dds_stream_descriptor_flags_impl (struct dds_cdrstream_desc *des
 uint32_t dds_stream_descriptor_flags (struct dds_cdrstream_desc *desc, uint32_t flagset, uint32_t *keysz_xcdrv1,
     uint32_t *keysz_xcdrv2)
 {
+  if (desc->member_ids.op0 == NULL)
+  {
+    struct dds_cdrstream_desc tmp;
+    if (!prepare_standalone_keys (&tmp, desc, &dds_cdrstream_default_allocator))
+    {
+      if (keysz_xcdrv1)
+        *keysz_xcdrv1 = 0;
+      if (keysz_xcdrv2)
+        *keysz_xcdrv2 = 0;
+      return flagset & DDS_CDR_DESCRIPTOR_PRESERVED_FLAGS;
+    }
+    const uint32_t flags = dds_stream_descriptor_flags_impl (&tmp, flagset, keysz_xcdrv1, keysz_xcdrv2, NULL, NULL);
+    fini_standalone_keys (&tmp, &dds_cdrstream_default_allocator);
+    return flags;
+  }
   return dds_stream_descriptor_flags_impl (desc, flagset, keysz_xcdrv1, keysz_xcdrv2, NULL, NULL);
 }
 
@@ -9556,6 +9621,45 @@ static const uint32_t *dds_stream_get_enum_value_maps (const struct dds_cdrstrea
   return ++ops;
 }
 
+static dds_return_t prepare_desc_metadata (struct dds_cdrstream_desc *desc, const struct dds_cdrstream_allocator *allocator,
+    uint32_t counted_ops, uint32_t flagset, const struct dds_cdrstream_ops_info *ops_info)
+{
+  /* Descriptors predating XCDR1 optional support only count sample and key
+     operations. Newer descriptors carry their metadata after those words. */
+  desc->member_ids = (struct dds_cdrstream_desc_mid_table) { .op0 = desc->ops.ops };
+  if (counted_ops < desc->ops.nops)
+  {
+    const uint32_t *aop = desc->ops.ops + counted_ops;
+    while (aop < desc->ops.ops + desc->ops.nops)
+    {
+      switch (*aop & DDS_OP_MASK)
+      {
+        case DDS_OP_MID:
+          /* Read the member ID table from the ops and store it in a hash table
+            (member IDs for non-mutable types, used in XCDR1 member header) */
+          aop = dds_stream_get_memberid_table (allocator, aop, &desc->member_ids);
+          break;
+
+        case DDS_OP_EVS:
+          aop = dds_stream_get_enum_value_sets (allocator, aop, &desc->member_ids);
+          break;
+
+        case DDS_OP_EVM:
+          aop = dds_stream_get_enum_value_maps (allocator, aop, &desc->member_ids);
+          break;
+
+        default:
+          abort ();
+          break;
+      }
+    }
+  }
+
+  struct keyholder_builder builder = { .table = &desc->member_ids, .allocator = allocator, .ret = DDS_RETCODE_OK };
+  desc->flagset = dds_stream_descriptor_flags_impl (desc, flagset, NULL, NULL, ops_info, &builder);
+  return builder.ret;
+}
+
 dds_return_t dds_cdrstream_desc_init_with_nops (struct dds_cdrstream_desc *desc, const struct dds_cdrstream_allocator *allocator,
     uint32_t size, uint32_t align, uint32_t flagset, const uint32_t *ops, uint32_t nops, const dds_key_descriptor_t *keys, uint32_t nkeys)
 {
@@ -9590,51 +9694,13 @@ dds_return_t dds_cdrstream_desc_init_with_nops (struct dds_cdrstream_desc *desc,
   desc->ops.ops = allocator->malloc (desc->ops.nops * sizeof (*desc->ops.ops));
   memcpy (desc->ops.ops, ops, desc->ops.nops * sizeof (*desc->ops.ops));
 
-  /* In case the actual number of instructions (counted_ops) is larger than the value of
-     nops, then the descriptor was generated by an older version of IDLC (pre-XCDR1 optional
-     support) and there will be no member-id table in the instructions. Otherwise, the
-     provided nops value has the actual number of instructions, and we'll read the additional
-     ops up to this actual number of opcodes. */
-  desc->member_ids = (struct dds_cdrstream_desc_mid_table) { .op0 = desc->ops.ops };
-  if (counted_ops < nops)
-  {
-    const uint32_t *aop = desc->ops.ops + counted_ops;
-    while (aop < desc->ops.ops + desc->ops.nops)
-    {
-      switch (*aop & DDS_OP_MASK)
-      {
-        case DDS_OP_MID:
-          /* Read the member ID table from the ops and store it in a hash table
-            (member IDs for non-mutable types, used in XCDR1 member header) */
-          aop = dds_stream_get_memberid_table (allocator, aop, &desc->member_ids);
-          break;
-
-        case DDS_OP_EVS:
-          aop = dds_stream_get_enum_value_sets (allocator, aop, &desc->member_ids);
-          break;
-
-        case DDS_OP_EVM:
-          aop = dds_stream_get_enum_value_maps (allocator, aop, &desc->member_ids);
-          break;
-
-        default:
-          abort ();
-          break;
-      }
-    }
-  }
-
-  /* Both key-size passes run once when constructing a descriptor. */
-  struct keyholder_builder builder = { .table = &desc->member_ids, .allocator = allocator, .ret = DDS_RETCODE_OK };
-  desc->flagset = dds_stream_descriptor_flags_impl (desc, flagset, NULL, NULL, &ops_info, &builder);
-  if (builder.ret != DDS_RETCODE_OK)
+  dds_return_t ret = prepare_desc_metadata (desc, allocator, counted_ops, flagset, &ops_info);
+  if (ret != DDS_RETCODE_OK)
   {
     dds_cdrstream_desc_fini (desc, allocator);
     memset (desc, 0, sizeof (*desc));
-    return builder.ret;
   }
-
-  return DDS_RETCODE_OK;
+  return ret;
 }
 
 dds_return_t dds_cdrstream_desc_init (struct dds_cdrstream_desc *desc, const struct dds_cdrstream_allocator *allocator,
@@ -9661,15 +9727,8 @@ static void free_enum_value_set (void *vinfo, void *varg)
   allocator->free (s);
 }
 
-void dds_cdrstream_desc_fini (struct dds_cdrstream_desc *desc, const struct dds_cdrstream_allocator *allocator)
+static void fini_desc_metadata (struct dds_cdrstream_desc *desc, const struct dds_cdrstream_allocator *allocator)
 {
-  if (desc->keys.nkeys > 0)
-  {
-    if (desc->keys.keys != NULL)
-      allocator->free (desc->keys.keys);
-    if (desc->keys.keys_definition_order != NULL)
-      allocator->free (desc->keys.keys_definition_order);
-  }
   if (desc->member_ids.table != NULL)
   {
     ddsrt_hh_enum (desc->member_ids.table, free_member_id, (void *) allocator);
@@ -9680,5 +9739,58 @@ void dds_cdrstream_desc_fini (struct dds_cdrstream_desc *desc, const struct dds_
     ddsrt_hh_enum (desc->member_ids.enum_value_sets, free_enum_value_set, (void *) allocator);
     ddsrt_hh_free (desc->member_ids.enum_value_sets);
   }
+}
+
+static void fini_standalone_keys (struct dds_cdrstream_desc *tmp, const struct dds_cdrstream_allocator *allocator)
+{
+  fini_desc_metadata (tmp, allocator);
+  if (tmp->keys.keys_definition_order != tmp->keys.keys)
+    allocator->free (tmp->keys.keys_definition_order);
+}
+
+static bool prepare_standalone_keys (struct dds_cdrstream_desc *tmp, const struct dds_cdrstream_desc *desc, const struct dds_cdrstream_allocator *allocator)
+{
+  assert (desc->member_ids.op0 == NULL);
+  struct dds_cdrstream_ops_info info;
+  dds_stream_get_ops_info (desc->ops.ops, &info);
+  if (!info.mutable_member_counts_within_limit)
+    return false;
+
+  *tmp = *desc;
+  bool reorder = false;
+  for (uint32_t i = 0; i < tmp->keys.nkeys; i++)
+  {
+    const struct dds_cdrstream_desc_key *key = &tmp->keys.keys[i];
+    dds_stream_countops_keyoffset (tmp->ops.ops, key->ops_offs, &info.ops_end);
+    reorder |= key->idx != i;
+  }
+  tmp->keys.keys_definition_order = tmp->keys.keys;
+  if (reorder)
+  {
+    const size_t size = tmp->keys.nkeys * sizeof (*tmp->keys.keys);
+    if ((tmp->keys.keys_definition_order = allocator->malloc (size)) == NULL)
+      return false;
+    memcpy (tmp->keys.keys_definition_order, tmp->keys.keys, size);
+    qsort (tmp->keys.keys_definition_order, tmp->keys.nkeys, sizeof (*tmp->keys.keys), key_cmp_idx);
+  }
+  const uint32_t counted_ops = (uint32_t) (info.ops_end - tmp->ops.ops);
+  if (prepare_desc_metadata (tmp, allocator, counted_ops, desc->flagset, &info) != DDS_RETCODE_OK)
+  {
+    fini_standalone_keys (tmp, allocator);
+    return false;
+  }
+  return true;
+}
+
+void dds_cdrstream_desc_fini (struct dds_cdrstream_desc *desc, const struct dds_cdrstream_allocator *allocator)
+{
+  if (desc->keys.nkeys > 0)
+  {
+    if (desc->keys.keys != NULL)
+      allocator->free (desc->keys.keys);
+    if (desc->keys.keys_definition_order != NULL)
+      allocator->free (desc->keys.keys_definition_order);
+  }
+  fini_desc_metadata (desc, allocator);
   allocator->free (desc->ops.ops);
 }
