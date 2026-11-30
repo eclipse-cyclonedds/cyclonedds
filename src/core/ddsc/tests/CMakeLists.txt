@@ -25,7 +25,7 @@ idlc_generate(TARGET CdrStreamOptimize FILES CdrStreamOptimize.idl WARNINGS no-i
 idlc_generate(TARGET CdrStreamSkipDefault FILES CdrStreamSkipDefault.idl)
 idlc_generate(TARGET CdrStreamKeySize FILES CdrStreamKeySize.idl)
 idlc_generate(TARGET CdrStreamKeyExt FILES CdrStreamKeyExt.idl)
-idlc_generate(TARGET CdrStreamKeyFlags FILES CdrStreamKeyFlags.idl)
+idlc_generate(TARGET CdrStreamKeyFlags FILES CdrStreamKeyFlags.idl FEATURES cdrstream-desc)
 idlc_generate(TARGET CdrStreamChecking FILES CdrStreamChecking.idl)
 idlc_generate(TARGET CdrStreamString FILES CdrStreamString.idl)
 idlc_generate(TARGET TrailingOctets FILES TrailingOctets.idl NO_TYPE_INFO WARNINGS no-implicit-extensibility)

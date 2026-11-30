@@ -142,6 +142,15 @@ static bool dds_stream_write_keyBO_restrict (RESTRICT_OSTREAM_T *os, enum dds_cd
 ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
 bool dds_stream_write_keyBO (DDS_OSTREAM_T *os, enum dds_cdr_key_serialization_kind ser_kind, const struct dds_cdrstream_allocator *allocator, const char *sample, const struct dds_cdrstream_desc *desc)
 {
+  if (desc->member_ids.op0 == NULL)
+  {
+    struct dds_cdrstream_desc tmp;
+    if (!prepare_standalone_keys (&tmp, desc, allocator))
+      return false;
+    const bool ret = dds_stream_write_keyBO (os, ser_kind, allocator, sample, &tmp);
+    fini_standalone_keys (&tmp, allocator);
+    return ret;
+  }
   RESTRICT_OSTREAM_T ros;
   memcpy (&ros, os, sizeof (*os));
   ros.x.m_align_off = 0;
@@ -243,6 +252,15 @@ static bool dds_stream_extract_keyBO_from_data_restrict (dds_istream_t *is, REST
 ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
 bool dds_stream_extract_keyBO_from_data (dds_istream_t *is, DDS_OSTREAM_T *os, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc *desc)
 {
+  if (desc->member_ids.op0 == NULL)
+  {
+    struct dds_cdrstream_desc tmp;
+    if (!prepare_standalone_keys (&tmp, desc, allocator))
+      return false;
+    const bool ret = dds_stream_extract_keyBO_from_data (is, os, allocator, &tmp);
+    fini_standalone_keys (&tmp, allocator);
+    return ret;
+  }
   RESTRICT_OSTREAM_T ros;
   memcpy (&ros, os, sizeof (*os));
   ros.x.m_align_off = 0;
@@ -298,6 +316,16 @@ static void dds_stream_extract_keyBO_from_key_optimized (dds_istream_t *is, REST
    Optimizations is possible but would result in more complex code. */
 void dds_stream_extract_keyBO_from_key (dds_istream_t *is, DDS_OSTREAM_T *os, enum dds_cdr_key_serialization_kind ser_kind, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc *desc)
 {
+  if (desc->member_ids.op0 == NULL)
+  {
+    struct dds_cdrstream_desc tmp;
+    if (prepare_standalone_keys (&tmp, desc, allocator))
+    {
+      dds_stream_extract_keyBO_from_key (is, os, ser_kind, allocator, &tmp);
+      fini_standalone_keys (&tmp, allocator);
+    }
+    return;
+  }
   assert (ser_kind == DDS_CDR_KEY_SERIALIZATION_SAMPLE || ser_kind == DDS_CDR_KEY_SERIALIZATION_KEYHASH);
   if (key_sample_is_empty (desc))
     return;
