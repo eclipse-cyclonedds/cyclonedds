@@ -192,7 +192,10 @@ CU_Test(ddsc_serdata, key_write_xcdrv)
     D(SerdataKeyOrderId, true),
     D(SerdataKeyOrderHashId, true),
     D(SerdataKeyOrderAppendable, false),
-    D(SerdataKeyOrderMutable, false)
+    D(SerdataKeyOrderMutable, false),
+    D(CdrStreamKeySize_empty_key_final, true),
+    D(CdrStreamKeySize_empty_key_appendable, true),
+    D(CdrStreamKeySize_empty_key_mutable, true)
   };
 
   for (uint32_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
@@ -215,6 +218,58 @@ static void check_direct_keyhash (const dds_topic_descriptor_t *topic, const voi
   CU_ASSERT (dds_stream_read_keyhash (expected, decoded, allocator, &desc, DDS_STREAM_NORMALIZE_FLAG_NONE));
   dds_ostreamBE_fini (&os, allocator);
   dds_cdrstream_desc_fini (&desc, allocator);
+}
+
+static void check_empty_external_key (const dds_topic_descriptor_t *topic, void *sample,
+    uint8_t *id, SerdataEmptyExternalKey **metadata, bool appendable)
+{
+  const struct dds_cdrstream_allocator *a = &dds_cdrstream_default_allocator;
+  struct dds_cdrstream_desc desc;
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&desc, topic), DDS_RETCODE_OK);
+  const unsigned char hash[DDS_FIXED_KEY_MAX_SIZE] = { id ? 73 : 0 };
+  CU_ASSERT_FATAL (dds_stream_read_keyhash (hash, sample, a, &desc, DDS_STREAM_NORMALIZE_FLAG_NONE));
+  if (id)
+    CU_ASSERT_EQ (*id, 73);
+  CU_ASSERT_NEQ_FATAL (*metadata, NULL);
+  CU_ASSERT_NEQ_FATAL ((*metadata)->leaf, NULL);
+  CU_ASSERT_EQ ((*metadata)->leaf->payload, NULL);
+
+  dds_ostream_t os;
+  dds_ostream_init (&os, a, 0, DDSI_RTPS_CDR_ENC_VERSION_2);
+  CU_ASSERT_FATAL (dds_stream_write_key (&os, DDS_CDR_KEY_SERIALIZATION_SAMPLE, a, sample, &desc));
+  CU_ASSERT_EQ_FATAL (os.m_index, (appendable ? 4u : 0u) + (id ? 1u : 0u));
+  if (appendable)
+  {
+    const uint32_t dheader = id ? 1u : 0u;
+    CU_ASSERT_MEMEQ (os.m_buffer, 4, &dheader, 4);
+  }
+  if (id)
+    CU_ASSERT_EQ (os.m_buffer[os.m_index - 1], 73);
+  dds_stream_free_sample (sample, a, desc.ops.ops);
+  memset (sample, 0, topic->m_size);
+
+  dds_istream_t is;
+  dds_istream_init_well_formed (&is, os.m_index, os.m_buffer, os.m_xcdr_version);
+  dds_stream_read_key (&is, sample, a, &desc);
+  CU_ASSERT_EQ (is.m_index, os.m_index);
+  if (id)
+    CU_ASSERT_EQ (*id, 73);
+  CU_ASSERT_NEQ_FATAL (*metadata, NULL);
+  CU_ASSERT_NEQ_FATAL ((*metadata)->leaf, NULL);
+  CU_ASSERT_EQ ((*metadata)->leaf->payload, NULL);
+  dds_stream_free_sample (sample, a, desc.ops.ops);
+  dds_ostream_fini (&os, a);
+  dds_cdrstream_desc_fini (&desc, a);
+}
+
+CU_Test(ddsc_serdata, empty_external_key)
+{
+  SerdataEmptyExternalFinal f = { 0 };
+  check_empty_external_key (&SerdataEmptyExternalFinal_desc, &f, &f.id, &f.metadata, false);
+  SerdataEmptyExternalAppendable a = { 0 };
+  check_empty_external_key (&SerdataEmptyExternalAppendable_desc, &a, &a.id, &a.metadata, true);
+  SerdataOnlyEmptyExternal e = { 0 };
+  check_empty_external_key (&SerdataOnlyEmptyExternal_desc, &e, NULL, &e.metadata, true);
 }
 
 CU_Test(ddsc_serdata, keyhash_projection)
@@ -471,6 +526,21 @@ static void *init_CdrStreamKeySize_t32 (void)
   CdrStreamKeySize_t32 *sample = ddsrt_malloc (sizeof (*sample));
   *sample = (CdrStreamKeySize_t32) { .a = 0x12, .b = { ._length = 2, ._maximum = 2, ._buffer = bytes } };
   return sample;
+}
+
+static void *init_CdrStreamKeySize_empty_key_final (void)
+{
+  return ddsrt_calloc (1, sizeof (CdrStreamKeySize_empty_key_final));
+}
+
+static void *init_CdrStreamKeySize_empty_key_appendable (void)
+{
+  return ddsrt_calloc (1, sizeof (CdrStreamKeySize_empty_key_appendable));
+}
+
+static void *init_CdrStreamKeySize_empty_key_mutable (void)
+{
+  return ddsrt_calloc (1, sizeof (CdrStreamKeySize_empty_key_mutable));
 }
 
 static void *init_CdrStreamKeySize_empty_key_array (void)
@@ -1557,6 +1627,25 @@ CU_Test(ddsc_serdata, key_serialization)
         }, 12
       } },
       KEYHASH(SIZE_MAX, SER32BE(2), SER32BE(5), SER32BE(6))
+    },
+    { &CdrStreamKeySize_empty_key_final_desc, init_CdrStreamKeySize_empty_key_final,
+      { { MAKE_ENCHDR(CDR), (raw){ SER32(0) }, 4, (raw){ 0 }, 0 },
+        { MAKE_ENCHDR(CDR2), (raw){ SER32(0) }, 4, (raw){ 0 }, 0 } },
+      { (raw){ 0 }, 0, 0 }
+    },
+    { &CdrStreamKeySize_empty_key_appendable_desc, init_CdrStreamKeySize_empty_key_appendable,
+      { { MAKE_ENCHDR(CDR), (raw){ SER32(0) }, 4, (raw){ 0 }, 0 },
+        { MAKE_ENCHDR(D_CDR2), (raw){ SER_DHEADER(4), SER32(0) }, 8, (raw){ SER_DHEADER(0) }, 4 } },
+      { (raw){ 0 }, 0, 0 }
+    },
+    { &CdrStreamKeySize_empty_key_mutable_desc, init_CdrStreamKeySize_empty_key_mutable,
+      { { MAKE_ENCHDR(PL_CDR),
+          (raw){ SER_PHDR_EXT(0,4,0), SER32(0), SER_PHDR_END() }, 20,
+          (raw){ SER_PHDR_EXT(0,0,0), SER_PHDR_END() }, 16 },
+        { MAKE_ENCHDR(PL_CDR2),
+          (raw){ SER_DHEADER(12), SER_EMHEADER(0,4,0), SER_NEXTINT(4), SER32(0) }, 16,
+          (raw){ SER_DHEADER(8), SER_EMHEADER(0,4,0), SER_NEXTINT(0) }, 12 } },
+      { (raw){ 0 }, 0, 0 }
     },
     { &CdrStreamKeySize_empty_key_array_desc, init_CdrStreamKeySize_empty_key_array,
       { {
