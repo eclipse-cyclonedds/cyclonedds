@@ -1812,8 +1812,8 @@ CU_Test(ddsc_cdrstream, direct_keyhash_empty_external_sequence_budget)
 
 CU_Test(ddsc_cdrstream, direct_keyhash_zero_stride_sequence)
 {
-  /* A dynamically built descriptor can assign zero native size to an empty
-     nested struct. A nonempty sequence then has no addressable storage. */
+  /* Direct KeyHash recovery requires a nonzero per-element budget charge.
+     A dynamically built descriptor can give an empty struct a zero stride. */
   static const uint32_t ops[] = {
     DDS_OP_ADR | DDS_OP_FLAG_KEY | DDS_OP_TYPE_SEQ | DDS_OP_SUBTYPE_STU, 0, 0, (4u << 16) + 5u,
     DDS_OP_RTS, DDS_OP_RTS
@@ -1834,6 +1834,152 @@ CU_Test(ddsc_cdrstream, direct_keyhash_zero_stride_sequence)
     CU_ASSERT (dst._buffer == NULL);
     dds_stream_free_sample (&dst, a, desc.ops.ops);
   }
+  dds_cdrstream_desc_fini (&desc, a);
+}
+
+static void *empty_element_malloc (size_t size)
+{
+  /* The external-sequence test also allocates the sequence header. */
+  CU_ASSERT (size == 1 || size == sizeof (dds_sequence_t));
+  return dds_alloc (size);
+}
+
+static void *empty_element_realloc (void *ptr, size_t size)
+{
+  CU_ASSERT_EQ (size, 1);
+  return dds_realloc (ptr, size);
+}
+
+CU_Test (ddsc_cdrstream, allocate_zero_stride_external_sequence)
+{
+  /* Reading the newly allocated sequence uses malloc for its element buffer.
+     Reading into an existing sequence exercises realloc in the test below. */
+  static const uint32_t ops[] = {
+    DDS_OP_ADR | DDS_OP_FLAG_EXT | DDS_OP_TYPE_SEQ | DDS_OP_SUBTYPE_STU,
+      0, 0, (4u << 16) + 5u,
+    DDS_OP_RTS, DDS_OP_RTS
+  };
+  const struct dds_cdrstream_allocator a = { empty_element_malloc, empty_element_realloc, dds_free };
+  const uint32_t cdr[] = { 4, 3 };
+  dds_sequence_t *seq = NULL;
+  dds_istream_t is;
+  dds_istream_init_well_formed (&is, sizeof (cdr), cdr, XCDR2);
+  CU_ASSERT_FATAL (dds_stream_read (&is, (char *) &seq, &a, ops) == ops + 4);
+  CU_ASSERT_EQ (is.m_index, sizeof (cdr));
+  CU_ASSERT_FATAL (seq != NULL);
+  CU_ASSERT_EQ (seq->_length, 3);
+  CU_ASSERT (seq->_buffer != NULL);
+  dds_stream_free_sample (&seq, &a, ops);
+}
+
+CU_TheoryDataPoints (ddsc_cdrstream, normalize_zero_stride_sequence) = {
+  CU_DataPoints (uint32_t, XCDR1, XCDR1, XCDR2, XCDR2),
+  CU_DataPoints (bool, false, true, false, true)
+};
+
+CU_Theory ((uint32_t version, bool swap), ddsc_cdrstream, normalize_zero_stride_sequence)
+{
+  struct sample {
+    dds_sequence_t elements;
+    uint32_t marker;
+  };
+  /* Match the zero native stride of a dynamically built empty final struct.
+     The following member must remain readable even for a nonempty sequence. */
+  static const uint32_t ops[] = {
+    DDS_OP_ADR | DDS_OP_FLAG_KEY | DDS_OP_TYPE_SEQ | DDS_OP_SUBTYPE_STU,
+      offsetof (struct sample, elements), 0, (4u << 16) + 7u,
+    DDS_OP_ADR | DDS_OP_TYPE_4BY, offsetof (struct sample, marker),
+    DDS_OP_RTS, DDS_OP_RTS
+  };
+  static const dds_key_descriptor_t keys[] = { { .m_name = "elements", .m_offset = 0, .m_idx = 0 } };
+  static const uint32_t lengths[] = { 0, 1, 3 };
+  const struct dds_cdrstream_allocator sample_allocator = { empty_element_malloc, empty_element_realloc, dds_free };
+  const struct dds_cdrstream_allocator *a = &dds_cdrstream_default_allocator;
+  struct dds_cdrstream_desc desc;
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_init_with_nops (&desc, a, sizeof (struct sample), dds_alignof (struct sample), 0,
+    ops, sizeof (ops) / sizeof (ops[0]), keys, 1), DDS_RETCODE_OK);
+  struct sample dst = { 0 };
+  for (size_t n = 0; n < sizeof (lengths) / sizeof (lengths[0]); n++)
+  {
+    /* XCDR2 adds a collection DHEADER covering only the length word. */
+    const uint32_t expected[] = { 4, lengths[n], 0x12345678 };
+    const uint32_t first = (version == XCDR1) ? 1 : 0;
+    const uint32_t size = (uint32_t) sizeof (expected) - first * (uint32_t) sizeof (expected[0]);
+    uint32_t cdr[3];
+    memcpy (cdr, expected + first, size);
+    if (swap)
+      for (uint32_t i = 0; i < size / sizeof (cdr[0]); i++)
+        cdr[i] = ddsrt_bswap4u (cdr[i]);
+    uint32_t actual_size = 0;
+    const enum dds_stream_normalize_result res = dds_stream_normalize (cdr, size, swap, version, &desc, false, &actual_size);
+    CU_ASSERT_EQ (res, DDS_STREAM_NORMALIZE_SUCCESS);
+    if (res != DDS_STREAM_NORMALIZE_SUCCESS)
+      continue;
+    CU_ASSERT_EQ_FATAL (actual_size, size);
+    CU_ASSERT_MEMEQ_FATAL (cdr, actual_size, expected + first, size);
+
+    dds_istream_t is;
+    dds_istream_init_well_formed (&is, actual_size, cdr, version);
+    dds_stream_read_sample (&is, &dst, &sample_allocator, &desc);
+    CU_ASSERT_EQ_FATAL (is.m_index, actual_size);
+    CU_ASSERT_EQ_FATAL (dst.elements._length, lengths[n]);
+    CU_ASSERT_EQ_FATAL (dst.elements._buffer != NULL, lengths[n] > 0);
+    CU_ASSERT_EQ_FATAL (dst.marker, 0x12345678);
+
+    dds_ostream_t os;
+    dds_ostream_init (&os, a, 0, version);
+    CU_ASSERT_EQ (dds_stream_getsize_sample ((const char *) &dst, &desc, version), size);
+    CU_ASSERT_FATAL (dds_stream_write_sample (&os, a, &dst, &desc));
+    CU_ASSERT_MEMEQ_FATAL (os.m_buffer, os.m_index, expected + first, size);
+    dds_ostream_fini (&os, a);
+
+    /* A caller-owned sequence can retain fewer elements than arrived. */
+    uint8_t storage = 0xa5;
+    struct sample borrowed = { .elements = { ._buffer = &storage, ._maximum = 1 } };
+    dds_istream_init_well_formed (&is, size, cdr, version);
+    dds_stream_read_sample (&is, &borrowed, &sample_allocator, &desc);
+    CU_ASSERT_EQ (borrowed.elements._length, lengths[n] > 0 ? 1 : 0);
+    CU_ASSERT_EQ (borrowed.elements._buffer, &storage);
+    CU_ASSERT (!borrowed.elements._release);
+    CU_ASSERT_EQ (storage, 0xa5);
+    CU_ASSERT_EQ (borrowed.marker, dst.marker);
+    CU_ASSERT_EQ (is.m_index, size);
+  }
+  dds_stream_free_sample (&dst, &sample_allocator, desc.ops.ops);
+  dds_cdrstream_desc_fini (&desc, a);
+}
+
+CU_Test (ddsc_cdrstream, zero_stride_appendable_sequence)
+{
+  /* A zero-stride appendable element still has its own DHEADER in XCDR2. */
+  static const uint32_t ops[] = {
+    DDS_OP_ADR | DDS_OP_TYPE_SEQ | DDS_OP_SUBTYPE_STU, 0, 0, (4u << 16) + 5u,
+    DDS_OP_RTS, DDS_OP_DLC, DDS_OP_RTS
+  };
+  const struct dds_cdrstream_allocator *a = &dds_cdrstream_default_allocator;
+  struct dds_cdrstream_desc desc;
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_init_with_nops (&desc, a, sizeof (dds_sequence_t), dds_alignof (dds_sequence_t),
+    0, ops, sizeof (ops) / sizeof (ops[0]), NULL, 0), DDS_RETCODE_OK);
+  const uint32_t expected[] = { 12, 2, 0, 0 };
+  uint8_t placeholder = 0;
+  dds_sequence_t src = { ._length = 2, ._maximum = 2, ._buffer = &placeholder };
+  dds_ostream_t os;
+  dds_ostream_init (&os, a, 0, XCDR2);
+  CU_ASSERT_EQ (dds_stream_getsize_sample ((const char *) &src, &desc, XCDR2), sizeof (expected));
+  CU_ASSERT_FATAL (dds_stream_write_sample (&os, a, &src, &desc));
+  CU_ASSERT_MEMEQ_FATAL (os.m_buffer, os.m_index, expected, sizeof (expected));
+  uint32_t size;
+  CU_ASSERT_EQ_FATAL (dds_stream_normalize (os.m_buffer, os.m_index, false, XCDR2, &desc, false, &size), DDS_STREAM_NORMALIZE_SUCCESS);
+  CU_ASSERT_EQ_FATAL (size, sizeof (expected));
+  dds_istream_t is;
+  dds_istream_init_well_formed (&is, size, os.m_buffer, XCDR2);
+  dds_sequence_t dst = { 0 };
+  dds_stream_read_sample (&is, &dst, a, &desc);
+  CU_ASSERT_EQ (dst._length, 2);
+  CU_ASSERT_NEQ (dst._buffer, NULL);
+  CU_ASSERT_EQ (is.m_index, size);
+  dds_stream_free_sample (&dst, a, ops);
+  dds_ostream_fini (&os, a);
   dds_cdrstream_desc_fini (&desc, a);
 }
 
