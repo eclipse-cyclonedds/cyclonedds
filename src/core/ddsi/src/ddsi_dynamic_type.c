@@ -23,7 +23,6 @@
 #include "ddsi__xt_impl.h"
 #include "ddsi__typewrap.h"
 #include "ddsi__dynamic_type.h"
-#include "ddsi__endpoint_match.h"
 #include "ddsi__thread.h"
 
 static dds_return_t dynamic_type_mark_completing_locked (struct ddsi_type **type);
@@ -1336,13 +1335,6 @@ static dds_return_t dynamic_type_require_resolved_locked (struct ddsi_domaingv *
   return type->state == DDSI_TYPE_RESOLVED ? DDS_RETCODE_OK : DDS_RETCODE_PRECONDITION_NOT_MET;
 }
 
-static int compare_proxy_endpoints (const void *va, const void *vb)
-{
-  struct ddsi_generic_proxy_endpoint * const *a = va;
-  struct ddsi_generic_proxy_endpoint * const *b = vb;
-  return ddsi_compare_guid (&(*a)->e.guid, &(*b)->e.guid);
-}
-
 dds_return_t ddsi_dynamic_type_register (struct ddsi_type **type_c, struct ddsi_type **type_m, ddsi_typeinfo_t **type_info)
 {
   dds_return_t ret;
@@ -1389,13 +1381,7 @@ dds_return_t ddsi_dynamic_type_register (struct ddsi_type **type_c, struct ddsi_
 err:
   gv->typelib_match_updates = NULL;
   ddsrt_mutex_unlock (&gv->typelib_lock);
-  /* Both representations and validation retries can name the same endpoint. */
-  if (matches.count > 1)
-    qsort (matches.endpoints, matches.count, sizeof (*matches.endpoints), compare_proxy_endpoints);
-  for (uint32_t i = 0; i < matches.count; i++)
-    if (i == 0 || matches.endpoints[i] != matches.endpoints[i - 1])
-      ddsi_update_proxy_endpoint_matching (gv, matches.endpoints[i]);
-  ddsrt_free (matches.endpoints);
+  ddsi_type_rematch_endpoints (gv, &matches);
   ddsi_thread_state_asleep (thrst);
   return ret;
 }

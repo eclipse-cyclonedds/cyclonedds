@@ -210,6 +210,13 @@ struct ddsi_type * ddsi_type_lookup_locked (struct ddsi_domaingv *gv, const ddsi
 
 /**
  * @component type_system
+ * Apply and release the collected matches after unlocking the type library.
+ * The calling thread must remain awake until the updates have finished.
+ */
+void ddsi_type_rematch_endpoints (const struct ddsi_domaingv *gv, struct ddsi_type_match_updates *matches);
+
+/**
+ * @component type_system
  *
  * Gets a list of proxy endpoints that are registered for the provided type
  * or for types that (indirectly) depend on this type. The resulting set of

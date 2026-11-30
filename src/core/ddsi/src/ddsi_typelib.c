@@ -2317,11 +2317,28 @@ static bool valid_top_level_type (const struct ddsi_type *type)
   return (ddsi_xt_missing_definition (&type->xt) || type->xt._d == DDS_XTypes_TK_STRUCTURE || type->xt._d == DDS_XTypes_TK_UNION);
 }
 
+static int compare_proxy_endpoints (const void *va, const void *vb)
+{
+  struct ddsi_generic_proxy_endpoint * const *a = va;
+  struct ddsi_generic_proxy_endpoint * const *b = vb;
+  return ddsi_compare_guid (&(*a)->e.guid, &(*b)->e.guid);
+}
+
+void ddsi_type_rematch_endpoints (const struct ddsi_domaingv *gv, struct ddsi_type_match_updates *matches)
+{
+  /* Both representations and validation retries can name the same endpoint. */
+  if (matches->count > 1)
+    qsort (matches->endpoints, matches->count, sizeof (*matches->endpoints), compare_proxy_endpoints);
+  for (uint32_t i = 0; i < matches->count; i++)
+    if (i == 0 || matches->endpoints[i] != matches->endpoints[i - 1])
+      ddsi_update_proxy_endpoint_matching (gv, matches->endpoints[i]);
+  ddsrt_free (matches->endpoints);
+}
+
 static dds_return_t type_add_ref_impl (struct ddsi_domaingv *gv, struct ddsi_type **type, const ddsi_typeinfo_t *type_info, const ddsi_typemap_t *type_map, ddsi_typeid_kind_t kind)
 {
-  struct ddsi_generic_proxy_endpoint **gpe_match_upd = NULL;
+  struct ddsi_type_match_updates matches = { 0 };
   dds_return_t ret = DDS_RETCODE_OK;
-  uint32_t n_match_upd = 0;
   bool resolved = false;
   uint32_t n_scc_import_refs = 0;
   struct ddsi_type **scc_import_refs = NULL;
@@ -2333,6 +2350,9 @@ static dds_return_t type_add_ref_impl (struct ddsi_domaingv *gv, struct ddsi_typ
   struct ddsi_thread_state *thrst = ddsi_lookup_thread_state ();
   ddsi_thread_state_awake (thrst, gv);
   ddsrt_mutex_lock (&gv->typelib_lock);
+  /* A TypeObject in this map can resolve a proxy using a different root. */
+  assert (gv->typelib_match_updates == NULL);
+  gv->typelib_match_updates = &matches;
   struct ddsi_type *t = ddsi_type_lookup_locked_impl (gv, type_id);
   const bool resolved_ignore_deps = t != NULL && ddsi_type_resolved_locked (gv, t, DDSI_TYPE_IGNORE_DEPS);
   TYPELIB_IMPORT_TRACE ("top-level add kind=%s id=%s existing=%p state=%s resolved-ignore-deps=%d scc=%p materialized=%d typemap=%d typeobj=%d\n",
@@ -2344,8 +2364,7 @@ static dds_return_t type_add_ref_impl (struct ddsi_domaingv *gv, struct ddsi_typ
   if (!gv->config.allow_recursive_types && ddsi_typeid_contains_scc_impl (type_id))
   {
     ret = DDS_RETCODE_UNSUPPORTED;
-    ddsrt_mutex_unlock (&gv->typelib_lock);
-    goto err;
+    goto unlock;
   }
   if (type_id->_d == DDS_XTypes_TI_STRONGLY_CONNECTED_COMPONENT)
   {
@@ -2360,8 +2379,7 @@ static dds_return_t type_add_ref_impl (struct ddsi_domaingv *gv, struct ddsi_typ
           (ret = ddsi_type_add_scc_typeobjs_locked (gv, pairs, type_id, true, &complete)) != DDS_RETCODE_OK)
       {
         type_unref_many_locked (gv, scc_import_refs, n_scc_import_refs);
-        ddsrt_mutex_unlock (&gv->typelib_lock);
-        goto err;
+        goto unlock;
       }
       assert (complete);
       resolved = true;
@@ -2370,16 +2388,14 @@ static dds_return_t type_add_ref_impl (struct ddsi_domaingv *gv, struct ddsi_typ
       {
         ret = DDS_RETCODE_ERROR;
         type_unref_many_locked (gv, scc_import_refs, n_scc_import_refs);
-        ddsrt_mutex_unlock (&gv->typelib_lock);
-        goto err;
+        goto unlock;
       }
       if (!ddsi_type_scc_materialized (t))
       {
         assert_scc_materialized (gv, t, type_id, "top-level SCC import");
         ret = DDS_RETCODE_BAD_PARAMETER;
         type_unref_many_locked (gv, scc_import_refs, n_scc_import_refs);
-        ddsrt_mutex_unlock (&gv->typelib_lock);
-        goto err;
+        goto unlock;
       }
       TYPELIB_IMPORT_TRACE ("top-level SCC import %s complete=%d top=%p state=%s materialized=%d\n",
                             typelib_trace_make_typeid_str (&tistr, type_id), complete,
@@ -2420,29 +2436,27 @@ static dds_return_t type_add_ref_impl (struct ddsi_domaingv *gv, struct ddsi_typ
   if (ret != DDS_RETCODE_OK)
   {
     type_unref_many_locked (gv, scc_import_refs, n_scc_import_refs);
-    ddsrt_mutex_unlock (&gv->typelib_lock);
-    goto err;
+    goto unlock;
   }
 
   type_unref_many_locked (gv, scc_import_refs, n_scc_import_refs);
   scc_import_refs = NULL;
   n_scc_import_refs = 0;
 
-  if ((ret = type_add_deps (gv, t, type_info, type_map, kind, &n_match_upd, &gpe_match_upd))
+  if ((ret = type_add_deps (gv, t, type_info, type_map, kind, &matches.count, &matches.endpoints))
       || (t->state == DDSI_TYPE_PARTIAL_RESOLVED &&
-          (ret = ddsi_type_retry_validation_locked (gv, t, &gpe_match_upd, &n_match_upd)) != DDS_RETCODE_OK)
+          (ret = ddsi_type_retry_validation_locked (gv, t, &matches.endpoints, &matches.count)) != DDS_RETCODE_OK)
       || (ret = valid_top_level_type (t) ? DDS_RETCODE_OK : DDS_RETCODE_BAD_PARAMETER))
   {
     struct typelib_trace_typeid_str invalidstr;
     GVWARNING ("invalid top-level type %s\n", typelib_trace_make_typeid_str (&invalidstr, &t->xt.id.x));
     ddsi_type_unref_locked (gv, t);
-    ddsrt_mutex_unlock (&gv->typelib_lock);
-    goto err;
+    goto unlock;
   }
 
   TYPELIB_IMPORT_TRACE ("top-level add done id=%s state=%s materialized=%d matches=%"PRIu32"\n",
                         typelib_trace_make_typeid_str (&tistr, type_id), type_state_str (t->state),
-                        ddsi_type_scc_materialized (t), n_match_upd);
+                        ddsi_type_scc_materialized (t), matches.count);
 
 #ifdef DDS_HAS_TYPELIB
   if (resolved)
@@ -2453,22 +2467,14 @@ static dds_return_t type_add_ref_impl (struct ddsi_domaingv *gv, struct ddsi_typ
 #else
   (void) resolved;
 #endif
-  ddsrt_mutex_unlock (&gv->typelib_lock);
-
   if (type)
     *type = t;
-err:
+unlock:
+  gv->typelib_match_updates = NULL;
+  ddsrt_mutex_unlock (&gv->typelib_lock);
   /* An installed dependency can match endpoints even when a later check
      of the topic type failed. */
-  if (gpe_match_upd != NULL)
-  {
-    for (uint32_t e = 0; e < n_match_upd; e++)
-    {
-      TYPELIB_TRACE ("type %s trigger matching "PGUIDFMT"\n", typelib_trace_make_typeid_str (&tistr, type_id), PGUID(gpe_match_upd[e]->e.guid));
-      ddsi_update_proxy_endpoint_matching (gv, gpe_match_upd[e]);
-    }
-    ddsrt_free (gpe_match_upd);
-  }
+  ddsi_type_rematch_endpoints (gv, &matches);
   ddsi_thread_state_asleep (thrst);
   return ret;
 }
@@ -3242,31 +3248,40 @@ err_toplevel:
   return ret;
 }
 
+static dds_return_t type_get_typeinfo (struct ddsi_domaingv *gv, struct ddsi_type *type_c, struct ddsi_typeinfo *type_info)
+{
+  struct ddsi_type_match_updates matches = { 0 };
+  struct ddsi_thread_state *thrst = ddsi_lookup_thread_state ();
+  ddsi_thread_state_awake (thrst, gv);
+  ddsrt_mutex_lock (&gv->typelib_lock);
+  /* Generating minimal TypeObjects can resolve a proxy that shares a dependency. */
+  assert (gv->typelib_match_updates == NULL);
+  gv->typelib_match_updates = &matches;
+  struct ddsi_type *type_m;
+  const dds_return_t ret = ddsi_type_get_typeinfo_locked (gv, type_c, type_info, &type_m);
+  if (ret == DDS_RETCODE_OK)
+  {
+    ddsi_type_unref_locked (gv, type_c);
+    ddsi_type_unref_locked (gv, type_m);
+  }
+  gv->typelib_match_updates = NULL;
+  ddsrt_mutex_unlock (&gv->typelib_lock);
+  ddsi_type_rematch_endpoints (gv, &matches);
+  ddsi_thread_state_asleep (thrst);
+  return ret;
+}
+
 dds_return_t ddsi_type_get_typeinfo_ser (struct ddsi_domaingv *gv, const struct ddsi_type *type_c, unsigned char **data, uint32_t *sz)
 {
   dds_return_t ret;
   dds_ostreamLE_t os = { .x = { NULL, 0, 0, DDSI_RTPS_CDR_ENC_VERSION_2 } };
   struct ddsi_typeinfo type_info;
-  struct ddsi_type *type_m;
 
   *data = NULL;
   *sz = 0;
 
-  ddsrt_mutex_lock (&gv->typelib_lock);
-
-  // non-const complete type ptr, refc is decreased after getting type-info
-  struct ddsi_type *type_c_nc = (struct ddsi_type *) type_c;
-
-  if ((ret = ddsi_type_get_typeinfo_locked (gv, type_c_nc, &type_info, &type_m)))
-  {
-    ddsrt_mutex_unlock (&gv->typelib_lock);
-    goto err_typeinfo;
-  }
-
-  // ddsi_type_get_typeinfo_locked increases the complete and minimal type refcs
-  ddsi_type_unref_locked (gv, type_c_nc);
-  ddsi_type_unref_locked (gv, (struct ddsi_type *) type_m);
-  ddsrt_mutex_unlock (&gv->typelib_lock);
+  if ((ret = type_get_typeinfo (gv, (struct ddsi_type *) type_c, &type_info)) != DDS_RETCODE_OK)
+    return ret;
 
   if ((ret = xcdr2_ser (&type_info.x, &DDS_XTypes_TypeInformation_cdrstream_desc, &os)) != DDS_RETCODE_OK)
     goto err_ser;
@@ -3275,7 +3290,6 @@ dds_return_t ddsi_type_get_typeinfo_ser (struct ddsi_domaingv *gv, const struct 
 
 err_ser:
   ddsi_typeinfo_fini (&type_info);
-err_typeinfo:
   return ret;
 }
 
@@ -3736,19 +3750,11 @@ ddsi_typeinfo_t *ddsi_type_pair_get_typeinfo (struct ddsi_domaingv *gv, const st
   if (!(type_info = ddsrt_malloc (sizeof (*type_info))))
     return NULL;
 
-  struct ddsi_type *type_m;
-  ddsrt_mutex_lock (&gv->typelib_lock);
-  if (ddsi_type_get_typeinfo_locked (gv, type_pair->complete, type_info, &type_m) != DDS_RETCODE_OK)
+  if (type_get_typeinfo (gv, type_pair->complete, type_info) != DDS_RETCODE_OK)
   {
     ddsrt_free (type_info);
     type_info = NULL;
   }
-  else
-  {
-    ddsi_type_unref_locked (gv, type_pair->complete);
-    ddsi_type_unref_locked (gv, type_m);
-  }
-  ddsrt_mutex_unlock (&gv->typelib_lock);
   return type_info;
 }
 
