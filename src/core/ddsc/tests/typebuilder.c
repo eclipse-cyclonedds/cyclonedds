@@ -27,6 +27,7 @@
 #include "CdrStreamParamHeader.h"
 #include "TypeBuilderKeylist.h"
 #include "TypeBuilderTypes.h"
+#include "SerdataData.h"
 #include "CUnit/Test.h"
 #include "test_common.h"
 
@@ -149,6 +150,7 @@ CU_TheoryDataPoints (ddsc_typebuilder, topic_desc) = {
                  &D(t56), &D(t57), &D(t58), &D(t59), &D(t60), &D(t61), &D(t62),
                  &D(t63), &D(t64), &D(t65), &D(t66), &D(t67), &D(t68), &D(t69),
                  &D(t70), &D(t71), &D(t72), &D(t73), &D(t74), &D(t83), &D(t84), &D(t85_reader), &D(t86), &D(t88_enums),
+                 &SerdataKeyStringBounded_desc, &SerdataEmptyExternalFinal_desc, &SerdataOnlyEmptyExternal_desc,
                  &CdrStreamKeySize_shared_union_key_desc, &CdrStreamKeySize_shared_union_key_offsets_desc,
                  &CdrStreamMutable_newer_desc, &CdrStreamMutable_declared_desc,
                  &TypeBuilderKeylist_selected_first_desc, &TypeBuilderKeylist_ordinary_first_desc ),

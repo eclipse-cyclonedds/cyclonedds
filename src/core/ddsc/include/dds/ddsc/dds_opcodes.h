@@ -25,6 +25,8 @@
 #ifndef DDS_OPCODES_H
 #define DDS_OPCODES_H
 
+#include <stdbool.h>
+
 #include "dds/ddsrt/align.h"
 #include "dds/ddsrt/static_assert.h"
 
@@ -845,6 +847,22 @@ enum dds_stream_typecode_subtype {
  * @brief Set if any of the key fields of a type is a union type.
  */
 #define DDS_TOPIC_KEY_UNION                     (1u << 13)
+
+/**
+ * @anchor DDS_TOPIC_KEY_NO_ALLOC
+ * @ingroup topic_flags
+ * @brief The key has no sample-owned storage to release.
+ * Descriptors may omit this optimization even if all key fields are inline.
+ */
+#define DDS_TOPIC_KEY_NO_ALLOC                  (1u << 14)
+
+/* Descriptor generators walk selected members, including those inside inline
+   aggregates. Collections and unions conservatively require key cleanup. */
+static inline bool dds_op_key_member_may_allocate (enum dds_stream_typecode type, bool external)
+{
+  return external || type == DDS_OP_VAL_STR || type == DDS_OP_VAL_WSTR ||
+    type == DDS_OP_VAL_SEQ || type == DDS_OP_VAL_BSQ || type == DDS_OP_VAL_ARR || type == DDS_OP_VAL_UNI;
+}
 
 /**
  * @anchor DDS_FIXED_KEY_MAX_SIZE

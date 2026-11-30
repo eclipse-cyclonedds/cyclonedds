@@ -245,7 +245,8 @@ static void check_empty_external_key (const dds_topic_descriptor_t *topic, void 
   }
   if (id)
     CU_ASSERT_EQ (os.m_buffer[os.m_index - 1], 73);
-  dds_stream_free_sample (sample, a, desc.ops.ops);
+  dds_sample_free (sample, topic, DDS_FREE_KEY);
+  CU_ASSERT_EQ (*metadata, NULL);
   memset (sample, 0, topic->m_size);
 
   dds_istream_t is;
@@ -257,7 +258,8 @@ static void check_empty_external_key (const dds_topic_descriptor_t *topic, void 
   CU_ASSERT_NEQ_FATAL (*metadata, NULL);
   CU_ASSERT_NEQ_FATAL ((*metadata)->leaf, NULL);
   CU_ASSERT_EQ ((*metadata)->leaf->payload, NULL);
-  dds_stream_free_sample (sample, a, desc.ops.ops);
+  dds_sample_free (sample, topic, DDS_FREE_KEY);
+  CU_ASSERT_EQ (*metadata, NULL);
   dds_ostream_fini (&os, a);
   dds_cdrstream_desc_fini (&desc, a);
 }
@@ -270,6 +272,77 @@ CU_Test(ddsc_serdata, empty_external_key)
   check_empty_external_key (&SerdataEmptyExternalAppendable_desc, &a, &a.id, &a.metadata, true);
   SerdataOnlyEmptyExternal e = { 0 };
   check_empty_external_key (&SerdataOnlyEmptyExternal_desc, &e, NULL, &e.metadata, true);
+}
+
+static void copy_instance_key (const dds_topic_descriptor_t *desc, const void *src, void *dst)
+{
+  dds_entity_t pp = dds_create_participant (DDS_DOMAIN_DEFAULT, NULL, NULL);
+  CU_ASSERT_GT_FATAL (pp, 0);
+  char name[100];
+  create_unique_topic_name ("free_instance_key", name, sizeof (name));
+  dds_entity_t topic = dds_create_topic (pp, desc, name, NULL, NULL);
+  CU_ASSERT_GT_FATAL (topic, 0);
+  dds_entity_t wr = dds_create_writer (pp, topic, NULL, NULL);
+  CU_ASSERT_GT_FATAL (wr, 0);
+  dds_instance_handle_t ih;
+  CU_ASSERT_EQ_FATAL (dds_register_instance (wr, &ih, src), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_instance_get_key (wr, ih, dst), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (dds_delete (pp), DDS_RETCODE_OK);
+}
+
+CU_Test(ddsc_serdata, free_instance_key)
+{
+  CU_ASSERT (SerdataKeyStringBounded_desc.m_flagset & DDS_TOPIC_KEY_NO_ALLOC);
+  CU_ASSERT_EQ (SerdataEmptyExternalFinal_desc.m_flagset & DDS_TOPIC_KEY_NO_ALLOC, 0);
+  CU_ASSERT_EQ (SerdataOnlyEmptyExternal_desc.m_flagset & DDS_TOPIC_KEY_NO_ALLOC, 0);
+
+  int32_t payload = 42;
+  SerdataEmptyExternalLeaf leaf = { .payload = &payload };
+  SerdataEmptyExternalKey metadata = { .leaf = &leaf };
+  SerdataEmptyExternalFinal src = { .id = 73, .metadata = &metadata }, dst = { 0 };
+  copy_instance_key (&SerdataEmptyExternalFinal_desc, &src, &dst);
+  CU_ASSERT_EQ (dst.id, src.id);
+  CU_ASSERT_NEQ_FATAL (dst.metadata, NULL);
+  CU_ASSERT_NEQ_FATAL (dst.metadata->leaf, NULL);
+  SerdataEmptyExternalFinal_free (&dst, DDS_FREE_KEY);
+  CU_ASSERT_EQ (dst.metadata, NULL);
+  SerdataFreeKeyElement item = { .id = "key", .payload = "value" };
+  SerdataFreeKey mutable_src = {
+    .embedded = { item }, .items = { 1, 1, &item, false },
+    .choice = { ._d = 1, ._u.label = "case" }, .note = "note"
+  }, mutable_dst = { 0 };
+  copy_instance_key (&SerdataFreeKey_desc, &mutable_src, &mutable_dst);
+  CU_ASSERT_STREQ (mutable_dst.embedded[0].id, "key");
+  CU_ASSERT_EQ_FATAL (mutable_dst.items._length, 1);
+  CU_ASSERT_STREQ (mutable_dst.items._buffer[0].id, "key");
+  CU_ASSERT_EQ (mutable_dst.note, NULL);
+  CU_ASSERT_EQ (mutable_dst.embedded[0].payload, NULL);
+  CU_ASSERT_EQ (mutable_dst.items._buffer[0].payload, NULL);
+  SerdataFreeKey_free (&mutable_dst, DDS_FREE_KEY);
+  CU_ASSERT_EQ (mutable_dst.embedded[0].id, NULL);
+  CU_ASSERT_EQ (mutable_dst.items._buffer, NULL);
+  SerdataFreeKey_free (&mutable_dst, DDS_FREE_CONTENTS);
+}
+
+CU_Test(ddsc_serdata, free_key_preserves_nonkeys)
+{
+  SerdataFreeKeyElement borrowed = { dds_string_dup ("id"), dds_string_dup ("borrowed") };
+  SerdataFreeKey sample = {
+    .embedded = {{ dds_string_dup ("id"), dds_string_dup ("embedded") }},
+    .items = { ._maximum = 1, ._length = 1, ._buffer = &borrowed, ._release = false },
+    .choice = { ._d = 1, ._u.label = dds_string_dup ("active case") },
+    .note = dds_string_dup ("note")
+  };
+
+  SerdataFreeKey_free (&sample, DDS_FREE_KEY);
+  CU_ASSERT_EQ (sample.embedded[0].id, NULL);
+  CU_ASSERT_STREQ (sample.embedded[0].payload, "embedded");
+  CU_ASSERT_EQ (sample.items._buffer, &borrowed);
+  CU_ASSERT_EQ (borrowed.id, NULL);
+  CU_ASSERT_STREQ (borrowed.payload, "borrowed");
+  CU_ASSERT_STREQ (sample.choice._u.label, "active case");
+  CU_ASSERT_STREQ (sample.note, "note");
+  SerdataFreeKey_free (&sample, DDS_FREE_CONTENTS);
 }
 
 CU_Test(ddsc_serdata, keyhash_projection)

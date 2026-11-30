@@ -294,7 +294,7 @@ static bool dds_stream_enum_value_image_from_memory (const uint32_t *op, uint32_
 static enum tryconstruct tryconstruct_mode (uint32_t insn, bool for_subtype)
   ddsrt_attribute_warn_unused_result;
 
-static const uint32_t *stream_free_sample_adr (uint32_t insn, void * restrict data, const struct dds_cdrstream_allocator *allocator, const uint32_t *ops)
+static const uint32_t *stream_free_sample_adr (uint32_t insn, void * restrict data, const struct dds_cdrstream_allocator *allocator, const uint32_t *ops, enum cdr_data_kind cdr_kind)
   ddsrt_attribute_warn_unused_result ddsrt_nonnull_all;
 
 static const uint32_t *dds_stream_skip_adr_insns_default (uint32_t insn, char * restrict data, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc_mid_table *mid_table, const uint32_t *ops, enum sample_data_state sample_state)
@@ -303,7 +303,7 @@ static const uint32_t *dds_stream_skip_adr_insns_default (uint32_t insn, char * 
 static const uint32_t *dds_stream_key_size (const uint32_t *ops, struct key_props *k, enum cdr_member_scope scope)
   ddsrt_nonnull_all;
 
-static const uint32_t *dds_stream_free_sample_uni (char * restrict discaddr, char * restrict baseaddr, const struct dds_cdrstream_allocator *allocator, const uint32_t *ops, uint32_t insn)
+static const uint32_t *dds_stream_free_sample_uni (char * restrict discaddr, char * restrict baseaddr, const struct dds_cdrstream_allocator *allocator, const uint32_t *ops, uint32_t insn, enum cdr_data_kind cdr_kind)
   ddsrt_nonnull_all;
 
 static const uint32_t *dds_stream_write_implLE (restrict_ostreamLE_t *os, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc_mid_table *mid_table, const char *data, const uint32_t *ops, enum cdr_member_scope scope, enum cdr_data_kind cdr_kind)
@@ -1929,7 +1929,7 @@ static inline uint32_t const * stream_union_switch_case (uint32_t insn, uint64_t
      from read-to-read, at the somewhat reasonable price of a slower deserialization. */
   if (*sample_state == SAMPLE_DATA_INITIALIZED)
   {
-    dds_stream_free_sample_uni (discaddr, baseaddr, allocator, ops, insn);
+    dds_stream_free_sample_uni (discaddr, baseaddr, allocator, ops, insn, CDR_KIND_DATA);
     *sample_state = SAMPLE_DATA_UNINITIALIZED;
   }
 
@@ -3826,7 +3826,7 @@ ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
 static inline const uint32_t *stream_skip_member_insns (uint32_t insn, char * restrict data, void * restrict addr, const struct dds_cdrstream_allocator *allocator, const uint32_t *ops, enum sample_data_state sample_state)
 {
   if (sample_state == SAMPLE_DATA_INITIALIZED)
-    return stream_free_sample_adr (insn, data, allocator, ops);
+    return stream_free_sample_adr (insn, data, allocator, ops, CDR_KIND_DATA);
 
   *((char **) addr) = NULL;
   return dds_stream_skip_adr_insns (insn, ops);
@@ -4173,17 +4173,10 @@ static bool dds_stream_read_pl_member (dds_istream_t *is, char * restrict data, 
 ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
 static const uint32_t *dds_stream_read_xcdr1_pl (dds_istream_t *is, char * restrict data, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc_mid_table *mid_table, const uint32_t *ops, enum cdr_data_kind cdr_kind, enum sample_data_state sample_state)
 {
-  /* default-initialize all members
-      FIXME: optimize so that only members not in received data are initialized */
-  dds_stream_skip_pl_memberlist_insns_default (data, allocator, mid_table, ops, sample_state);
-
-  /* Defaulting initialized all members, including any allocated storage. */
-  sample_state = SAMPLE_DATA_INITIALIZED;
-
   uint32_t param_mid, param_len;
   while (stream_read_xcdr1_paramheader (is, &param_mid, &param_len))
   {
-    if (param_len == 0)
+    if (param_len == 0 && cdr_kind == CDR_KIND_DATA)
       continue;
 
     // Move buffer in temporary istream `is1` to start of parameter value and
@@ -4210,13 +4203,6 @@ static const uint32_t *dds_stream_read_xcdr1_pl (dds_istream_t *is, char * restr
 ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
 static const uint32_t *dds_stream_read_xcdr2_pl (dds_istream_t *is, char * restrict data, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc_mid_table *mid_table, const uint32_t *ops, enum cdr_data_kind cdr_kind, enum sample_data_state sample_state)
 {
-  /* default-initialize all members
-      FIXME: optimize so that only members not in received data are initialized */
-  dds_stream_skip_pl_memberlist_insns_default (data, allocator, mid_table, ops, sample_state);
-
-  /* Defaulting initialized all members, including any allocated storage. */
-  sample_state = SAMPLE_DATA_INITIALIZED;
-
   /* read DHEADER */
   uint32_t pl_sz = dds_is_get4 (is), pl_offs = is->m_index;
   while (is->m_index - pl_offs < pl_sz)
@@ -4270,7 +4256,15 @@ static const uint32_t *dds_stream_read_plc (dds_istream_t *is, char * restrict d
       return dds_stream_skip_adr_insns (*ops, ops);
     return dds_stream_read_uni (is, data + ops[1], data, allocator, mid_table, ops, *ops, true, cdr_kind, sample_state);
   }
-  else if (is->m_xcdr_version == DDSI_RTPS_CDR_ENC_VERSION_2)
+
+  /* Full samples can omit members. A key contains every selected member,
+     including zero-width parameters, and must leave non-key fields alone. */
+  if (cdr_kind == CDR_KIND_DATA)
+  {
+    dds_stream_skip_pl_memberlist_insns_default (data, allocator, mid_table, ops, sample_state);
+    sample_state = SAMPLE_DATA_INITIALIZED;
+  }
+  if (is->m_xcdr_version == DDSI_RTPS_CDR_ENC_VERSION_2)
     return dds_stream_read_xcdr2_pl (is, data, allocator, mid_table, ops, cdr_kind, sample_state);
   else
     return dds_stream_read_xcdr1_pl (is, data, allocator, mid_table, ops, cdr_kind, sample_state);
@@ -6756,7 +6750,9 @@ enum dds_stream_normalize_result dds_stream_normalize_xcdr2_data_to_istream (dds
  **
  *******************************************************************************************/
 
-static const uint32_t *dds_stream_free_sample_seq (char * restrict addr, const struct dds_cdrstream_allocator *allocator, const uint32_t *ops, uint32_t insn)
+static void stream_free_sample (void *data, const struct dds_cdrstream_allocator *allocator, const uint32_t *ops, enum cdr_data_kind cdr_kind, enum cdr_member_scope scope);
+
+static const uint32_t *dds_stream_free_sample_seq (char * restrict addr, const struct dds_cdrstream_allocator *allocator, const uint32_t *ops, uint32_t insn, enum cdr_data_kind cdr_kind)
 {
   dds_sequence_t * const seq = (dds_sequence_t *) addr;
   uint32_t num = (seq->_buffer == NULL) ? 0 : (seq->_maximum > seq->_length) ? seq->_maximum : seq->_length;
@@ -6794,7 +6790,7 @@ static const uint32_t *dds_stream_free_sample_seq (char * restrict addr, const s
       char *ptr = (char *) seq->_buffer;
       for (uint32_t i = 0; i < num; i++)
       {
-        dds_stream_free_sample (ptr, allocator, jsr_ops);
+        stream_free_sample (ptr, allocator, jsr_ops, seq->_release ? CDR_KIND_DATA : cdr_kind, key_scope_for_type (subtype));
         ptr += elem_size;
       }
       break;
@@ -6815,7 +6811,7 @@ static const uint32_t *dds_stream_free_sample_seq (char * restrict addr, const s
   return skip_sequence_insns (ops);
 }
 
-static const uint32_t *dds_stream_free_sample_arr (char * restrict addr, const struct dds_cdrstream_allocator *allocator, const uint32_t *ops, uint32_t insn)
+static const uint32_t *dds_stream_free_sample_arr (char * restrict addr, const struct dds_cdrstream_allocator *allocator, const uint32_t *ops, uint32_t insn, enum cdr_data_kind cdr_kind)
 {
   ops += 2;
   const enum dds_stream_typecode subtype = DDS_OP_SUBTYPE (insn);
@@ -6828,13 +6824,19 @@ static const uint32_t *dds_stream_free_sample_arr (char * restrict addr, const s
     case DDS_SOP_VAL_STR: {
       char **ptr = (char **) addr;
       while (num--)
-        allocator->free (*ptr++);
+      {
+        allocator->free (*ptr);
+        *ptr++ = NULL;
+      }
       break;
     }
     case DDS_SOP_VAL_WSTR: {
       wchar_t **ptr = (wchar_t **) addr;
       while (num--)
-        allocator->free (*ptr++);
+      {
+        allocator->free (*ptr);
+        *ptr++ = NULL;
+      }
       break;
     }
     case DDS_SOP_VAL_SEQ: case DDS_SOP_VAL_BSQ: case DDS_SOP_VAL_ARR: case DDS_SOP_VAL_UNI: case DDS_SOP_VAL_STU: {
@@ -6843,7 +6845,7 @@ static const uint32_t *dds_stream_free_sample_arr (char * restrict addr, const s
       const uint32_t elem_size = ops[1];
       while (num--)
       {
-        dds_stream_free_sample (addr, allocator, jsr_ops);
+        stream_free_sample (addr, allocator, jsr_ops, cdr_kind, key_scope_for_type (subtype));
         addr += elem_size;
       }
       ops += jmp ? (jmp - 3) : 2;
@@ -6857,8 +6859,11 @@ static const uint32_t *dds_stream_free_sample_arr (char * restrict addr, const s
   return ops;
 }
 
-static const uint32_t *dds_stream_free_sample_uni (char * restrict discaddr, char * restrict baseaddr, const struct dds_cdrstream_allocator *allocator, const uint32_t *ops, uint32_t insn)
+static const uint32_t *dds_stream_free_sample_uni (char * restrict discaddr, char * restrict baseaddr, const struct dds_cdrstream_allocator *allocator, const uint32_t *ops, uint32_t insn, enum cdr_data_kind cdr_kind)
 {
+  if (!union_has_serialized_case (insn, cdr_kind))
+    return ops + DDS_OP_ADR_JMP (ops[3]);
+
   uint64_t disc;
   switch (DDS_OP_SUBTYPE (insn))
   {
@@ -6916,7 +6921,8 @@ static const uint32_t *dds_stream_free_sample_uni (char * restrict discaddr, cha
         *((wchar_t **) valaddr) = NULL;
         break;
       case DDS_SOP_VAL_UNI: case DDS_SOP_VAL_STU: case DDS_SOP_VAL_SEQ: case DDS_SOP_VAL_BSQ: case DDS_SOP_VAL_ARR: case DDS_SOP_VAL_BMK:
-        dds_stream_free_sample (valaddr, allocator, jeq_op + DDS_OP_ADR_JSR (jeq_op[0]));
+        stream_free_sample (valaddr, allocator, jeq_op + DDS_OP_ADR_JSR (jeq_op[0]),
+            op_type_external (jeq_op[0]) ? CDR_KIND_DATA : cdr_kind, key_scope_for_type (subtype));
         break;
       case DDS_SOP_VAL_EXT:
         abort (); /* not supported */
@@ -6927,17 +6933,21 @@ static const uint32_t *dds_stream_free_sample_uni (char * restrict discaddr, cha
     if (op_type_external (jeq_op[0]))
     {
       allocator->free (valaddr);
-      valaddr = NULL;
+      *(void **) (baseaddr + jeq_op[2]) = NULL;
     }
   }
 no_ext_member:
   return ops;
 }
 
-static const uint32_t *dds_stream_free_sample_plc (char * restrict addr, const struct dds_cdrstream_allocator *allocator, const uint32_t *ops)
+static const uint32_t *dds_stream_free_sample_plc (char * restrict addr, const struct dds_cdrstream_allocator *allocator, const uint32_t *ops, enum cdr_data_kind cdr_kind, enum cdr_member_scope scope)
 {
   if (op_is_union_adr (*ops))
-    return dds_stream_free_sample_uni (addr + ops[1], addr, allocator, ops, *ops);
+  {
+    if (cdr_kind != CDR_KIND_DATA && !member_is_selected_key (*ops, scope))
+      return dds_stream_skip_adr_insns (*ops, ops);
+    return dds_stream_free_sample_uni (addr + ops[1], addr, allocator, ops, *ops, cdr_kind);
+  }
 
   uint32_t insn;
   while ((insn = *ops) != DDS_OP_RTS)
@@ -6950,10 +6960,10 @@ static const uint32_t *dds_stream_free_sample_plc (char * restrict addr, const s
         if (flags & DDS_OP_FLAG_BASE)
         {
           assert (DDS_OP (plm_ops[0]) == DDS_OP_PLC);
-          (void) dds_stream_free_sample_plc (addr, allocator, plm_ops + 1);
+          (void) dds_stream_free_sample_plc (addr, allocator, plm_ops + 1, cdr_kind, scope);
         }
         else
-          dds_stream_free_sample (addr, allocator, plm_ops);
+          stream_free_sample (addr, allocator, plm_ops, cdr_kind, CDR_FIELDS);
         ops += 2;
         break;
       }
@@ -6965,7 +6975,7 @@ static const uint32_t *dds_stream_free_sample_plc (char * restrict addr, const s
   return ops;
 }
 
-static const uint32_t *stream_free_sample_adr_nonexternal (uint32_t insn, void * restrict addr, void * restrict data, const struct dds_cdrstream_allocator *allocator, const uint32_t *ops)
+static const uint32_t *stream_free_sample_adr_nonexternal (uint32_t insn, void * restrict addr, void * restrict data, const struct dds_cdrstream_allocator *allocator, const uint32_t *ops, enum cdr_data_kind cdr_kind)
 {
   assert (DDS_OP (insn) == DDS_OP_ADR);
 
@@ -6986,13 +6996,13 @@ static const uint32_t *stream_free_sample_adr_nonexternal (uint32_t insn, void *
     }
     case DDS_SOP_VAL_BST: case DDS_SOP_VAL_BWSTR: case DDS_SOP_VAL_ENU: ops += 3; break;
     case DDS_SOP_VAL_BMK: ops += 4; break;
-    case DDS_SOP_VAL_SEQ: case DDS_SOP_VAL_BSQ: ops = dds_stream_free_sample_seq (addr, allocator, ops, insn); break;
-    case DDS_SOP_VAL_ARR: ops = dds_stream_free_sample_arr (addr, allocator, ops, insn); break;
-    case DDS_SOP_VAL_UNI: ops = dds_stream_free_sample_uni (addr, data, allocator, ops, insn); break;
+    case DDS_SOP_VAL_SEQ: case DDS_SOP_VAL_BSQ: ops = dds_stream_free_sample_seq (addr, allocator, ops, insn, cdr_kind); break;
+    case DDS_SOP_VAL_ARR: ops = dds_stream_free_sample_arr (addr, allocator, ops, insn, cdr_kind); break;
+    case DDS_SOP_VAL_UNI: ops = dds_stream_free_sample_uni (addr, data, allocator, ops, insn, cdr_kind); break;
     case DDS_SOP_VAL_EXT: {
       const uint32_t *jsr_ops = ops + DDS_OP_ADR_JSR (ops[2]);
       const uint32_t jmp = DDS_OP_ADR_JMP (ops[2]);
-      dds_stream_free_sample (addr, allocator, jsr_ops);
+      stream_free_sample (addr, allocator, jsr_ops, cdr_kind, key_scope_for_value (cdr_kind, jsr_ops));
       ops += jmp ? jmp : 3;
       break;
     }
@@ -7004,13 +7014,13 @@ static const uint32_t *stream_free_sample_adr_nonexternal (uint32_t insn, void *
   return ops;
 }
 
-static const uint32_t *stream_free_sample_adr (uint32_t insn, void * restrict data, const struct dds_cdrstream_allocator *allocator, const uint32_t *ops)
+static const uint32_t *stream_free_sample_adr (uint32_t insn, void * restrict data, const struct dds_cdrstream_allocator *allocator, const uint32_t *ops, enum cdr_data_kind cdr_kind)
 {
   assert (DDS_OP (insn) == DDS_OP_ADR);
   if (!op_type_external (insn))
   {
     void *addr = (char *) data + ops[1];
-    ops = stream_free_sample_adr_nonexternal (insn, addr, data, allocator, ops);
+    ops = stream_free_sample_adr_nonexternal (insn, addr, data, allocator, ops, cdr_kind);
   }
   else
   {
@@ -7022,7 +7032,8 @@ static const uint32_t *stream_free_sample_adr (uint32_t insn, void * restrict da
     }
     else
     {
-      ops = stream_free_sample_adr_nonexternal (insn, addr, data, allocator, ops);
+      /* The external object is being released, including all storage it owns. */
+      ops = stream_free_sample_adr_nonexternal (insn, addr, data, allocator, ops, CDR_KIND_DATA);
       allocator->free (*ext_addr);
       *ext_addr = NULL;
     }
@@ -7030,7 +7041,7 @@ static const uint32_t *stream_free_sample_adr (uint32_t insn, void * restrict da
   return ops;
 }
 
-void dds_stream_free_sample (void *data, const struct dds_cdrstream_allocator *allocator, const uint32_t *ops)
+static void stream_free_sample (void *data, const struct dds_cdrstream_allocator *allocator, const uint32_t *ops, enum cdr_data_kind cdr_kind, enum cdr_member_scope scope)
 {
   uint32_t insn;
   while ((insn = *ops) != DDS_OP_RTS)
@@ -7038,10 +7049,13 @@ void dds_stream_free_sample (void *data, const struct dds_cdrstream_allocator *a
     switch (DDS_OP (insn))
     {
       case DDS_SOP_ADR:
-        ops = stream_free_sample_adr (insn, data, allocator, ops);
+        if (cdr_kind != CDR_KIND_DATA && !member_is_selected_key (insn, scope))
+          ops = dds_stream_skip_adr_insns (insn, ops);
+        else
+          ops = stream_free_sample_adr (insn, data, allocator, ops, cdr_kind);
         break;
       case DDS_SOP_JSR:
-        dds_stream_free_sample (data, allocator, ops + DDS_OP_JUMP (insn));
+        stream_free_sample (data, allocator, ops + DDS_OP_JUMP (insn), cdr_kind, scope);
         ops++;
         break;
       case DDS_SOP_RTS: case DDS_SOP_JEQ: case DDS_SOP_JEQ4: case DDS_SOP_KOF: case DDS_SOP_PLM: case DDS_SOP_MID:
@@ -7051,10 +7065,20 @@ void dds_stream_free_sample (void *data, const struct dds_cdrstream_allocator *a
         ops++;
         break;
       case DDS_SOP_PLC:
-        ops = dds_stream_free_sample_plc (data, allocator, ops + 1);
+        ops = dds_stream_free_sample_plc (data, allocator, ops + 1, cdr_kind, scope);
         break;
     }
   }
+}
+
+void dds_stream_free_sample (void *data, const struct dds_cdrstream_allocator *allocator, const uint32_t *ops)
+{
+  stream_free_sample (data, allocator, ops, CDR_KIND_DATA, CDR_FIELDS);
+}
+
+void dds_stream_free_key (void *data, const struct dds_cdrstream_allocator *allocator, const uint32_t *ops)
+{
+  stream_free_sample (data, allocator, ops, CDR_KIND_KEY, CDR_FIELDS);
 }
 
 /*******************************************************************************************

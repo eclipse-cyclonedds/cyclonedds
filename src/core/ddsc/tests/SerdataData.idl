@@ -332,6 +332,17 @@ enum en_seq {
     @key sequence<sequence<en_seq>, 6> s;
 };
 
+@mutable @nested struct SerdataFreeKeyElement {
+    @key string id;
+    string payload;
+};
+@mutable struct SerdataFreeKey {
+    @key SerdataFreeKeyElement embedded[1];
+    @key sequence<SerdataFreeKeyElement> items;
+    @key SerdataWideDiscriminator choice;
+    string note;
+};
+
 @final @nested struct SerdataEmptyMarker {};
 @final @nested struct SerdataEmptyExternalLeaf {
     @key SerdataEmptyMarker marker;

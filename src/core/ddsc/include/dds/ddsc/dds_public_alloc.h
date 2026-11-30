@@ -179,6 +179,10 @@ DDS_EXPORT void dds_string_free (char * str);
  * owned contents are freed recursively even if the containing sequence buffer
  * itself is application-owned.
  *
+ * With `DDS_FREE_KEY`, non-key members in embedded or application-owned
+ * storage remain accessible. Releasing an owned key container, such as an
+ * external object or sequence buffer, also releases the contents it owns.
+ *
  * Memory released by this function must have been allocated with the Cyclone
  * DDS allocator, for example by a read operation, by `dds_alloc` or by one of
  * the generated allocation helpers.

@@ -2716,6 +2716,11 @@ static idl_retcode_t get_ctype_keys_adr(const idl_pstate_t *pstate, struct descr
   assert((!type && !member) || (type && member));
   (void) member;
 
+  /* A required external can own storage even when it contributes no offsets. */
+  const uint32_t opcode = inst->data.opcode.code;
+  if (dds_op_key_member_may_allocate (DDS_OP_TYPE(opcode), (DDS_OP_TYPE_FLAGS(opcode) & DDS_OP_FLAG_EXT) != 0))
+    descriptor->flags &= ~DDS_TOPIC_KEY_NO_ALLOC;
+
   /* Empty structs contribute no bytes or leaf offsets to the key. */
   if (collect_offsets && inst_offs->data.offset.empty)
     return IDL_RETCODE_OK;
@@ -3321,6 +3326,8 @@ static int print_flags(FILE *fp, struct descriptor *descriptor, bool type_info)
   const char *vec[MAX_FLAGS] = { NULL };
   size_t cnt, len = 0;
 
+  if (descriptor->flags & DDS_TOPIC_KEY_NO_ALLOC)
+    vec[len++] = "DDS_TOPIC_KEY_NO_ALLOC";
   if (descriptor->flags & DDS_TOPIC_RESTRICT_DATA_REPRESENTATION)
     vec[len++] = "DDS_TOPIC_RESTRICT_DATA_REPRESENTATION";
 
@@ -3611,6 +3618,7 @@ generate_descriptor_impl(
 
   memset(descriptor, 0, sizeof(*descriptor));
   descriptor->topic = topic_node;
+  descriptor->flags = DDS_TOPIC_KEY_NO_ALLOC;
 
   memset(&visitor, 0, sizeof(visitor));
   visitor.visit = IDL_DECLARATOR | IDL_SEQUENCE | IDL_STRUCT | IDL_UNION | IDL_SWITCH_TYPE_SPEC | IDL_CASE | IDL_FORWARD | IDL_MEMBER | IDL_BITMASK | IDL_ENUM | IDL_INHERIT_SPEC;

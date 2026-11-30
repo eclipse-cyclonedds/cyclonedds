@@ -74,17 +74,6 @@ void dds_string_free (char * str)
   dds_free (str);
 }
 
-static void dds_sample_free_key (void *vsample, const struct dds_topic_descriptor * desc)
-{
-  char *sample = vsample;
-  for (uint32_t i = 0; i < desc->m_nkeys; i++)
-  {
-    const uint32_t *op = desc->m_ops + desc->m_keys[i].m_offset;
-    if (DDS_OP_TYPE (*op) == DDS_OP_VAL_STR)
-      dds_free (*(char **) (sample + op[1]));
-  }
-}
-
 void dds_sample_free (void * sample, const struct dds_topic_descriptor * desc, dds_free_op_t op)
 {
   /* external API, so can't replace the dds_topic_decsriptor type ... */
@@ -94,8 +83,8 @@ void dds_sample_free (void * sample, const struct dds_topic_descriptor * desc, d
   {
     if (op & DDS_FREE_CONTENTS_BIT)
       dds_stream_free_sample (sample, &dds_cdrstream_default_allocator, desc->m_ops);
-    else if (op & DDS_FREE_KEY_BIT)
-      dds_sample_free_key (sample, desc);
+    else if ((op & DDS_FREE_KEY_BIT) && !(desc->m_flagset & DDS_TOPIC_KEY_NO_ALLOC))
+      dds_stream_free_key (sample, &dds_cdrstream_default_allocator, desc->m_ops);
 
     if (op & DDS_FREE_ALL_BIT)
       dds_free (sample);

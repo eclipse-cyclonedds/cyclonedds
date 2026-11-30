@@ -651,6 +651,12 @@ DDS_EXPORT void dds_stream_read_sample (dds_istream_t *is, void *data, const str
 DDS_EXPORT void dds_stream_free_sample (void *data, const struct dds_cdrstream_allocator *allocator, const uint32_t *ops)
   ddsrt_nonnull_all;
 
+/** Release owned key fields, including the contents of their external objects
+ *  and owned sequence buffers. Embedded and caller-owned storage retain their
+ *  non-key fields. */
+void dds_stream_free_key (void *data, const struct dds_cdrstream_allocator *allocator, const uint32_t *ops)
+  ddsrt_nonnull_all;
+
 /**
  * @brief Count the number of CDR stream operations for a type.
  * @component cdr_serializer
