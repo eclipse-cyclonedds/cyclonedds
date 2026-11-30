@@ -272,6 +272,7 @@ struct typebuilder_data
   const struct ddsi_type *type;
   struct typebuilder_aggregated_type toplevel_type;
   struct typebuilder_dep_types dep_types;
+  uint32_t flags;
   uint32_t n_keys;
   struct typebuilder_key *keys;
   struct typebuilder_enum_use *enum_uses;
@@ -302,6 +303,7 @@ static struct typebuilder_data *typebuilder_data_new (struct ddsi_domaingv *gv, 
     return NULL;
   tbd->gv = gv;
   tbd->type = type;
+  tbd->flags = DDS_TOPIC_XTYPES_METADATA | DDS_TOPIC_KEY_NO_ALLOC;
   typebuilder_dep_types_init (&tbd->dep_types);
   return tbd;
 }
@@ -2045,6 +2047,8 @@ static dds_return_t get_keys_struct (struct typebuilder_data *tbd, struct typebu
     struct typebuilder_struct_member *member = &tb_struct->members[n];
     if (member->is_key || (parent_is_key && !has_explicit_keys))
     {
+      if (dds_op_key_member_may_allocate (member->type.type_code, member->is_external))
+        tbd->flags &= ~DDS_TOPIC_KEY_NO_ALLOC;
       struct typebuilder_key_path *member_path;
       if ((ret = extend_path (&member_path, path, member->member_name, member, false)) != DDS_RETCODE_OK)
         goto err;
@@ -2096,6 +2100,7 @@ static dds_return_t get_keys_aggrtype (struct typebuilder_data *tbd, struct type
     case DDS_XTypes_TK_UNION: {
       if (parent_is_key || tb_aggrtype->detail._union.disc_is_key)
       {
+        tbd->flags &= ~DDS_TOPIC_KEY_NO_ALLOC;
         struct typebuilder_key_path *disc_path;
         if ((ret = extend_path_union_disc (&disc_path, path, tb_aggrtype)) != DDS_RETCODE_OK)
           return ret;
@@ -2649,7 +2654,7 @@ static dds_return_t get_topic_descriptor (dds_topic_descriptor_t *desc, struct t
        zero-sized and therefore don't affect enclosing layouts. */
     .m_size = tbd->toplevel_type.size == 0 ? 1 : (uint32_t) tbd->toplevel_type.size,
     .m_align = (uint32_t) tbd->toplevel_type.align,
-    .m_flagset = DDS_TOPIC_XTYPES_METADATA,
+    .m_flagset = tbd->flags,
     .m_typename = ddsrt_strdup (tbd->toplevel_type.type_name),
     .m_nkeys = tbd->n_keys,
     .m_keys = key_desc,
