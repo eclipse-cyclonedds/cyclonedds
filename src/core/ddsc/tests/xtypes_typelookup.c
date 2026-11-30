@@ -80,14 +80,26 @@ static ddsrt_thread_local struct {
   bool failed;
 } scc_reply_alloc_failure;
 
+static ddsrt_thread_local const struct ddsi_type *fail_validation_for_type;
+
 static void *scc_reply_test_malloc (size_t size)
 {
+  /* The validator collects the member IDs once the complete member array
+     has been populated. Fail that allocation for this TypeObject only. */
+  const struct ddsi_type *type = fail_validation_for_type;
+  if (type != NULL && type->state == DDSI_TYPE_COMPLETING && type->xt._d == DDS_XTypes_TK_STRUCTURE &&
+      type->xt._u.structure.members.length == 3 && type->xt._u.structure.members.seq != NULL &&
+      type->xt._u.structure.members.seq[2].type != NULL && size == 3 * sizeof (DDS_XTypes_MemberId))
+  {
+    fail_validation_for_type = NULL;
+    return NULL;
+  }
   if (scc_reply_alloc_failure.mode == SCC_REPLY_ALLOC_CACHE_ENTRY &&
       size == sizeof (struct scc_reply_cache_entry_layout))
   {
-    const struct ddsi_type *type = ddsi_type_lookup_locked_impl (
+    const struct ddsi_type *cache_type = ddsi_type_lookup_locked_impl (
         scc_reply_alloc_failure.gv, scc_reply_alloc_failure.scc_type_id);
-    if (type != NULL && type->scc != NULL && type->scc->active && type->scc->refc == 1)
+    if (cache_type != NULL && cache_type->scc != NULL && cache_type->scc->active && cache_type->scc->refc == 1)
     {
       if (scc_reply_alloc_failure.skip_malloc_matches > 0)
         scc_reply_alloc_failure.skip_malloc_matches--;
@@ -211,6 +223,7 @@ static void typelookup_alloc_failure_init (void)
 
 static void typelookup_alloc_failure_fini (void)
 {
+  fail_validation_for_type = NULL;
   (void) reset_scc_reply_alloc_failure ();
   typelookup_fini ();
   ddsrt_set_allocator ((ddsrt_allocation_ops_t) { 0 });
@@ -1165,7 +1178,7 @@ static void import_scc_reply_direct (
   ddsrt_mutex_unlock (&gv->typelib_lock);
 }
 
-static void add_scc_type_lookup_reply (
+static void add_type_lookup_reply (
     struct ddsi_domaingv *gv,
     DDS_XTypes_TypeIdentifierTypeObjectPair *pairs,
     uint32_t npairs)
@@ -1180,6 +1193,51 @@ static void add_scc_type_lookup_reply (
   ddsi_tl_add_types (gv, &reply, &gpe_match_upd, &n_match_upd);
   CU_ASSERT_EQ (n_match_upd, 0);
   ddsrt_free (gpe_match_upd);
+}
+
+CU_Test(ddsc_typelookup, retry_after_typeobject_import_allocation_failure,
+    .init = typelookup_alloc_failure_init, .fini = typelookup_alloc_failure_fini)
+{
+  struct ddsi_domaingv *gv = get_domaingv (g_participant1);
+  ddsi_typemap_t *map = ddsi_typemap_deser (XSpace_XType1_desc.type_mapping.data, XSpace_XType1_desc.type_mapping.sz);
+  CU_ASSERT_NEQ_FATAL (map, NULL);
+  DDS_XTypes_TypeIdentifierTypeObjectPair *pair = &map->x.identifier_object_pair_minimal._buffer[0];
+  const ddsi_typeid_t id = { .x = pair->type_identifier };
+  struct ddsi_type *type;
+  ddsrt_mutex_lock (&gv->typelib_lock);
+  dds_return_t ret = ddsi_type_ref_id_locked (gv, &type, &id);
+  ddsrt_mutex_unlock (&gv->typelib_lock);
+  CU_ASSERT_EQ_FATAL (ret, DDS_RETCODE_OK);
+  CU_ASSERT_FATAL (ddsi_tl_request_type (gv, &id, NULL, DDSI_TYPE_IGNORE_DEPS));
+  ddsrt_mutex_lock (&gv->typelib_lock);
+  CU_ASSERT_EQ (type->state, DDSI_TYPE_REQUESTED);
+  const uint64_t first_request = type->request_seqno;
+  ddsrt_mutex_unlock (&gv->typelib_lock);
+
+  fail_validation_for_type = type;
+  add_type_lookup_reply (gv, pair, 1);
+  CU_ASSERT_EQ (fail_validation_for_type, NULL);
+  fail_validation_for_type = NULL;
+  ddsrt_mutex_lock (&gv->typelib_lock);
+  CU_ASSERT_EQ (type->state, DDSI_TYPE_UNRESOLVED);
+  ddsrt_mutex_unlock (&gv->typelib_lock);
+
+  /* The peer has no definition. A new lookup must send another request
+     before it times out, and a subsequent valid reply must satisfy it. */
+  dds_typeobj_t *obj = NULL;
+  CU_ASSERT_EQ (dds_get_typeobj (g_participant1, &id, DDS_MSECS (20), &obj), DDS_RETCODE_TIMEOUT);
+  ddsrt_mutex_lock (&gv->typelib_lock);
+  CU_ASSERT_EQ (type->state, DDSI_TYPE_REQUESTED);
+  CU_ASSERT_EQ (type->request_seqno, first_request + 1);
+  ddsrt_mutex_unlock (&gv->typelib_lock);
+  add_type_lookup_reply (gv, pair, 1);
+  CU_ASSERT_EQ (dds_get_typeobj (g_participant1, &id, 0, &obj), DDS_RETCODE_OK);
+  CU_ASSERT_NEQ (obj, NULL);
+
+  dds_free_typeobj (obj);
+  ddsi_type_unref (gv, type);
+  ddsi_typemap_fini (map);
+  ddsrt_free (map);
 }
 
 static void handle_scc_type_lookup_request (struct ddsi_domaingv *gv, struct DDS_XTypes_TypeIdentifier *ids, uint32_t nids)
@@ -1331,10 +1389,10 @@ CU_Test(ddsc_typelookup, scc_incomplete_reply_can_retry, .init = typelookup_init
 
   struct ddsi_domaingv *gv = get_domaingv (g_participant1);
   ref_scc_reply_types (gv, types, pairs, 3);
-  add_scc_type_lookup_reply (gv, pairs, 2);
+  add_type_lookup_reply (gv, pairs, 2);
   assert_scc_reply_types_resolved (gv, types, 3, false);
 
-  add_scc_type_lookup_reply (gv, pairs, 3);
+  add_type_lookup_reply (gv, pairs, 3);
   assert_scc_reply_types_resolved (gv, types, 3, true);
   unref_scc_reply_types (gv, types, 3);
 }
@@ -1404,7 +1462,7 @@ CU_Test(ddsc_typelookup, scc_reply_after_proxy_refs_released, .init = typelookup
 
   /* Completing the SCC discards its internal ownership. The reply handler must
      retain its borrowed type through matching, then free the unused component. */
-  add_scc_type_lookup_reply (gv, pairs, 2);
+  add_type_lookup_reply (gv, pairs, 2);
   ddsrt_mutex_lock (&gv->typelib_lock);
   CU_ASSERT (ddsrt_avl_is_empty (&gv->typelib));
   CU_ASSERT (ddsrt_avl_is_empty (&gv->typedeps));
@@ -1445,9 +1503,15 @@ static void test_scc_reply_with_later_parent (bool interleaved, enum scc_reply_a
     .type_object = parent_typeobj
   };
 
+  if (failure == SCC_REPLY_ALLOC_RETAINED_REFS)
+  {
+    const ddsi_typeid_t child_id = { .x = pairs[0].type_identifier };
+    CU_ASSERT_FATAL (ddsi_tl_request_type (gv, &child_id, NULL, DDSI_TYPE_IGNORE_DEPS));
+    CU_ASSERT_FATAL (ddsi_tl_request_type (gv, &parent_typeid, NULL, DDSI_TYPE_IGNORE_DEPS));
+  }
   if (failure != SCC_REPLY_ALLOC_NONE)
     set_scc_reply_alloc_failure (failure, gv, &pairs[0].type_identifier);
-  add_scc_type_lookup_reply (gv, reply_pairs, 3);
+  add_type_lookup_reply (gv, reply_pairs, 3);
   if (failure != SCC_REPLY_ALLOC_NONE)
     CU_ASSERT (reset_scc_reply_alloc_failure ());
 
@@ -1469,7 +1533,7 @@ static void test_scc_reply_with_later_parent (bool interleaved, enum scc_reply_a
       CU_ASSERT (!type->scc->active);
     }
     ddsrt_mutex_unlock (&gv->typelib_lock);
-    add_scc_type_lookup_reply (gv, reply_pairs, 3);
+    add_type_lookup_reply (gv, reply_pairs, 3);
   }
 
   ddsrt_mutex_lock (&gv->typelib_lock);
@@ -1681,7 +1745,7 @@ CU_Test(ddsc_typelookup, scc_rejects_hash_mismatch, .init = typelookup_init, .fi
 
   struct ddsi_domaingv *gv = get_domaingv (g_participant1);
   ref_scc_reply_types (gv, types, pairs, 2);
-  add_scc_type_lookup_reply (gv, pairs, 2);
+  add_type_lookup_reply (gv, pairs, 2);
   ddsrt_mutex_lock (&gv->typelib_lock);
   for (size_t n = 0; n < 2; n++)
     CU_ASSERT_EQ (types[n]->state, DDSI_TYPE_UNRESOLVED);
@@ -1701,7 +1765,7 @@ CU_Test(ddsc_typelookup, scc_rejects_not_strongly_connected, .init = typelookup_
 
   struct ddsi_domaingv *gv = get_domaingv (g_participant1);
   ref_scc_reply_types (gv, types, pairs, 2);
-  add_scc_type_lookup_reply (gv, pairs, 2);
+  add_type_lookup_reply (gv, pairs, 2);
   assert_scc_reply_types_resolved (gv, types, 2, false);
   unref_scc_reply_types (gv, types, 2);
 }

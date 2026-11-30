@@ -528,11 +528,9 @@ void ddsi_tl_add_types (struct ddsi_domaingv *gv, const DDS_Builtin_TypeLookup_R
      survive until later TypeObjects in this reply acquire their dependencies,
      even when allocating an optional import-cache entry fails. */
   struct ddsi_type **scc_refs = n_scc_pairs ? ddsrt_calloc_s (n_scc_pairs, sizeof (*scc_refs)) : NULL;
-  if (n_scc_pairs > 0 && scc_refs == NULL)
-  {
+  const bool can_import = n_scc_pairs == 0 || scc_refs != NULL;
+  if (!can_import)
     GVTRACE ("tl-reply-add-types: could not allocate SCC references\n");
-    return;
-  }
   uint32_t n_scc_refs = 0;
   bool resolved = false;
   struct ddsrt_hh *scc_import_cache = NULL;
@@ -559,6 +557,14 @@ void ddsi_tl_add_types (struct ddsi_domaingv *gv, const DDS_Builtin_TypeLookup_R
          object should not be stored as there is no endpoint using this type */
       continue;
     }
+    /* Receiving this definition consumes the outstanding request. If the
+       import needs more memory, a later lookup must be able to request
+       the TypeObject again. An installed definition retains its own
+       validation state. */
+    if (type->state == DDSI_TYPE_REQUESTED)
+      type->state = DDSI_TYPE_UNRESOLVED;
+    if (!can_import)
+      continue;
     if (ddsi_type_resolved_locked (gv, type, DDSI_TYPE_IGNORE_DEPS))
     {
       /* Retry the installed definition if final validation ran out of memory. */
