@@ -3432,49 +3432,59 @@ void ddsi_xqos_init_empty (dds_qos_t *dest)
   dest->present = dest->aliased = 0;
 }
 
-const dds_qos_t ddsi_default_qos_reader = {
-  .present = DDSI_QP_PRESENTATION | DDSI_QP_DURABILITY | DDSI_QP_DEADLINE | DDSI_QP_LATENCY_BUDGET | DDSI_QP_LIVELINESS | DDSI_QP_DESTINATION_ORDER | DDSI_QP_HISTORY | DDSI_QP_RESOURCE_LIMITS | DDSI_QP_OWNERSHIP | DDSI_QP_CYCLONE_IGNORELOCAL | DDSI_QP_TOPIC_DATA | DDSI_QP_GROUP_DATA | DDSI_QP_USER_DATA | DDSI_QP_PARTITION | DDSI_QP_RELIABILITY | DDSI_QP_TIME_BASED_FILTER | DDSI_QP_ADLINK_READER_DATA_LIFECYCLE | DDSI_QP_ADLINK_READER_LIFESPAN | DDSI_QP_TYPE_CONSISTENCY_ENFORCEMENT | DDSI_QP_DATA_REPRESENTATION,
-  .aliased = DDSI_QP_DATA_REPRESENTATION,
-  .presentation.access_scope = DDS_PRESENTATION_INSTANCE,
-  .presentation.coherent_access = 0,
-  .presentation.ordered_access = 0,
-  .durability.kind = DDS_DURABILITY_VOLATILE,
-  .deadline.deadline = DDS_INFINITY,
-  .latency_budget.duration = 0,
-  .liveliness.kind = DDS_LIVELINESS_AUTOMATIC,
-  .liveliness.lease_duration = DDS_INFINITY,
-  .destination_order.kind = DDS_DESTINATIONORDER_BY_RECEPTION_TIMESTAMP,
-  .history.kind = DDS_HISTORY_KEEP_LAST,
-  .history.depth = 1,
-  .resource_limits.max_samples = DDS_LENGTH_UNLIMITED,
-  .resource_limits.max_instances = DDS_LENGTH_UNLIMITED,
-  .resource_limits.max_samples_per_instance = DDS_LENGTH_UNLIMITED,
-  .ownership.kind = DDS_OWNERSHIP_SHARED,
-  .ignorelocal.value = DDS_IGNORELOCAL_NONE,
-  .topic_data.length = 0,
-  .topic_data.value = NULL,
-  .group_data.length = 0,
-  .group_data.value = NULL,
-  .user_data.length = 0,
-  .user_data.value = NULL,
-  .partition.n = 0,
-  .partition.strs = NULL,
-  .reliability.kind = DDS_RELIABILITY_BEST_EFFORT,
-  .reliability.max_blocking_time = DDS_MSECS (100),
-  .time_based_filter.minimum_separation = 0,
-  .reader_data_lifecycle.autopurge_nowriter_samples_delay = DDS_INFINITY,
-  .reader_data_lifecycle.autopurge_disposed_samples_delay = DDS_INFINITY,
-  .reader_lifespan.use_lifespan = 0,
-  .reader_lifespan.duration = DDS_INFINITY,
-  .type_consistency.kind = DDS_TYPE_CONSISTENCY_ALLOW_TYPE_COERCION,
-  .type_consistency.ignore_sequence_bounds = true,
-  .type_consistency.ignore_string_bounds = true,
-  .type_consistency.ignore_member_names = false,
-  .type_consistency.prevent_type_widening = false,
-  .type_consistency.force_type_validation = false,
-  .data_representation.value.n = 1,
-  .data_representation.value.ids = (dds_data_representation_id_t []) { DDS_DATA_REPRESENTATION_XCDR1 }
-};
+/* DDS-XTypes 1.3, 7.6.3.4.1: local readers default to allowing coercion,
+   but an omitted policy in discovery means coercion is disallowed. Share the
+   remaining defaults so local and discovery QoS differ only in this policy. */
+#define DEFAULT_QOS_READER(tce_kind) { \
+  .present = DDSI_QP_PRESENTATION | DDSI_QP_DURABILITY | DDSI_QP_DEADLINE | DDSI_QP_LATENCY_BUDGET | DDSI_QP_LIVELINESS | DDSI_QP_DESTINATION_ORDER | DDSI_QP_HISTORY | DDSI_QP_RESOURCE_LIMITS | DDSI_QP_OWNERSHIP | DDSI_QP_CYCLONE_IGNORELOCAL | DDSI_QP_TOPIC_DATA | DDSI_QP_GROUP_DATA | DDSI_QP_USER_DATA | DDSI_QP_PARTITION | DDSI_QP_RELIABILITY | DDSI_QP_TIME_BASED_FILTER | DDSI_QP_ADLINK_READER_DATA_LIFECYCLE | DDSI_QP_ADLINK_READER_LIFESPAN | DDSI_QP_TYPE_CONSISTENCY_ENFORCEMENT | DDSI_QP_DATA_REPRESENTATION, \
+  .aliased = DDSI_QP_DATA_REPRESENTATION, \
+  .presentation.access_scope = DDS_PRESENTATION_INSTANCE, \
+  .presentation.coherent_access = 0, \
+  .presentation.ordered_access = 0, \
+  .durability.kind = DDS_DURABILITY_VOLATILE, \
+  .deadline.deadline = DDS_INFINITY, \
+  .latency_budget.duration = 0, \
+  .liveliness.kind = DDS_LIVELINESS_AUTOMATIC, \
+  .liveliness.lease_duration = DDS_INFINITY, \
+  .destination_order.kind = DDS_DESTINATIONORDER_BY_RECEPTION_TIMESTAMP, \
+  .history.kind = DDS_HISTORY_KEEP_LAST, \
+  .history.depth = 1, \
+  .resource_limits.max_samples = DDS_LENGTH_UNLIMITED, \
+  .resource_limits.max_instances = DDS_LENGTH_UNLIMITED, \
+  .resource_limits.max_samples_per_instance = DDS_LENGTH_UNLIMITED, \
+  .ownership.kind = DDS_OWNERSHIP_SHARED, \
+  .ignorelocal.value = DDS_IGNORELOCAL_NONE, \
+  .topic_data.length = 0, \
+  .topic_data.value = NULL, \
+  .group_data.length = 0, \
+  .group_data.value = NULL, \
+  .user_data.length = 0, \
+  .user_data.value = NULL, \
+  .partition.n = 0, \
+  .partition.strs = NULL, \
+  .reliability.kind = DDS_RELIABILITY_BEST_EFFORT, \
+  .reliability.max_blocking_time = DDS_MSECS (100), \
+  .time_based_filter.minimum_separation = 0, \
+  .reader_data_lifecycle.autopurge_nowriter_samples_delay = DDS_INFINITY, \
+  .reader_data_lifecycle.autopurge_disposed_samples_delay = DDS_INFINITY, \
+  .reader_lifespan.use_lifespan = 0, \
+  .reader_lifespan.duration = DDS_INFINITY, \
+  .type_consistency.kind = (tce_kind), \
+  .type_consistency.ignore_sequence_bounds = ((tce_kind) == DDS_TYPE_CONSISTENCY_ALLOW_TYPE_COERCION), \
+  .type_consistency.ignore_string_bounds = ((tce_kind) == DDS_TYPE_CONSISTENCY_ALLOW_TYPE_COERCION), \
+  .type_consistency.ignore_member_names = false, \
+  .type_consistency.prevent_type_widening = ((tce_kind) == DDS_TYPE_CONSISTENCY_DISALLOW_TYPE_COERCION), \
+  .type_consistency.force_type_validation = false, \
+  .data_representation.value.n = 1, \
+  .data_representation.value.ids = (dds_data_representation_id_t []) { DDS_DATA_REPRESENTATION_XCDR1 } \
+}
+
+const dds_qos_t ddsi_default_qos_reader =
+  DEFAULT_QOS_READER (DDS_TYPE_CONSISTENCY_ALLOW_TYPE_COERCION);
+const dds_qos_t ddsi_default_qos_reader_discovery =
+  DEFAULT_QOS_READER (DDS_TYPE_CONSISTENCY_DISALLOW_TYPE_COERCION);
+
+#undef DEFAULT_QOS_READER
 
 const dds_qos_t ddsi_default_qos_writer = {
   .present = DDSI_QP_PRESENTATION | DDSI_QP_DURABILITY | DDSI_QP_DEADLINE | DDSI_QP_LATENCY_BUDGET | DDSI_QP_LIVELINESS | DDSI_QP_DESTINATION_ORDER | DDSI_QP_HISTORY | DDSI_QP_RESOURCE_LIMITS | DDSI_QP_OWNERSHIP | DDSI_QP_CYCLONE_IGNORELOCAL | DDSI_QP_TOPIC_DATA | DDSI_QP_GROUP_DATA | DDSI_QP_USER_DATA | DDSI_QP_PARTITION | DDSI_QP_DURABILITY_SERVICE | DDSI_QP_RELIABILITY | DDSI_QP_OWNERSHIP_STRENGTH | DDSI_QP_TRANSPORT_PRIORITY | DDSI_QP_LIFESPAN | DDSI_QP_ADLINK_WRITER_DATA_LIFECYCLE | DDSI_QP_DATA_REPRESENTATION | DDSI_QP_CYCLONE_WRITER_BATCHING,

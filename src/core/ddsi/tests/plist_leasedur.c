@@ -400,7 +400,7 @@ CU_Test (ddsi_plist_leasedur, new_proxypp_def, .init = setup_and_start, .fini = 
   ddsi_plist_leasedur_new_proxypp_impl (false, true);
 }
 
-static void ddsi_plist_leasedur_new_proxyrd_impl (bool include_lease_duration, bool use_correct_prefix)
+static void ddsi_plist_leasedur_new_proxyrd_impl (bool include_lease_duration, bool use_correct_prefix, int type_consistency_kind, bool force_type_validation)
 {
   struct ddsi_thread_state * const thrst = ddsi_lookup_thread_state ();
 
@@ -462,6 +462,11 @@ static void ddsi_plist_leasedur_new_proxyrd_impl (bool include_lease_duration, b
   unsigned char pkt_p4[] = {
     SENTINEL
   };
+  const unsigned char pkt_type_consistency[] = {
+    HDR (DDSI_PID_TYPE_CONSISTENCY_ENFORCEMENT, 8),
+    SER16BE (type_consistency_kind),
+    1, 1, 0, 0, SER8 (force_type_validation), 0
+  };
   struct ddsi_network_packet_info pktinfo;
   ddsi_conn_locator (gv.xmit_conns_meta[0], &pktinfo.src);
   pktinfo.dst.kind = DDSI_LOCATOR_KIND_INVALID;
@@ -490,6 +495,11 @@ static void ddsi_plist_leasedur_new_proxyrd_impl (bool include_lease_duration, b
   {
     memcpy (buf + size, pkt_p3, sizeof (pkt_p3));
     size += sizeof (pkt_p3);
+  }
+  if (type_consistency_kind >= 0)
+  {
+    memcpy (buf + size, pkt_type_consistency, sizeof (pkt_type_consistency));
+    size += sizeof (pkt_type_consistency);
   }
   memcpy (buf + size, pkt_p4, sizeof (pkt_p4));
   size += sizeof (pkt_p4);
@@ -530,6 +540,16 @@ static void ddsi_plist_leasedur_new_proxyrd_impl (bool include_lease_duration, b
       CU_ASSERT_EQ (prd->c.xqos->liveliness.kind, DDS_LIVELINESS_AUTOMATIC);
       CU_ASSERT_EQ (prd->c.xqos->liveliness.lease_duration, DDS_INFINITY);
     }
+    // An absent discovery policy means DISALLOW, unlike the local reader default.
+    const bool allow_coercion = type_consistency_kind == DDS_TYPE_CONSISTENCY_ALLOW_TYPE_COERCION;
+    const dds_type_consistency_enforcement_qospolicy_t *tce = &prd->c.xqos->type_consistency;
+    CU_ASSERT_NEQ_FATAL (prd->c.xqos->present & DDSI_QP_TYPE_CONSISTENCY_ENFORCEMENT, 0);
+    CU_ASSERT_EQ (tce->kind, allow_coercion ? DDS_TYPE_CONSISTENCY_ALLOW_TYPE_COERCION : DDS_TYPE_CONSISTENCY_DISALLOW_TYPE_COERCION);
+    CU_ASSERT_EQ (tce->ignore_sequence_bounds, allow_coercion);
+    CU_ASSERT_EQ (tce->ignore_string_bounds, allow_coercion);
+    CU_ASSERT_EQ (tce->ignore_member_names, false);
+    CU_ASSERT_EQ (tce->prevent_type_widening, !allow_coercion);
+    CU_ASSERT_EQ (tce->force_type_validation, type_consistency_kind >= 0 && force_type_validation);
   }
   ddsi_thread_state_asleep (thrst);
 }
@@ -537,18 +557,35 @@ static void ddsi_plist_leasedur_new_proxyrd_impl (bool include_lease_duration, b
 CU_Test (ddsi_plist_leasedur, new_proxyrd, .init = setup_and_start, .fini = stop_and_teardown)
 {
   ddsi_plist_leasedur_new_proxypp_impl (false, true);
-  ddsi_plist_leasedur_new_proxyrd_impl (true, true);
+  ddsi_plist_leasedur_new_proxyrd_impl (true, true, -1, false);
 }
 
 CU_Test (ddsi_plist_leasedur, new_proxyrd_wrong_prefix, .init = setup_and_start, .fini = stop_and_teardown)
 {
   ddsi_plist_leasedur_new_proxypp_impl (false, true);
   assert (ddsrt_atomic_ld32 (&logger_arg.match) == 0);
-  ddsi_plist_leasedur_new_proxyrd_impl (true, false);
+  ddsi_plist_leasedur_new_proxyrd_impl (true, false, -1, false);
 }
 
 CU_Test (ddsi_plist_leasedur, new_proxyrd_def, .init = setup_and_start, .fini = stop_and_teardown)
 {
   ddsi_plist_leasedur_new_proxypp_impl (false, true);
-  ddsi_plist_leasedur_new_proxyrd_impl (false, true);
+  ddsi_plist_leasedur_new_proxyrd_impl (false, true, -1, false);
+}
+
+CU_TheoryDataPoints (ddsi_plist, type_consistency_discovery) = {
+  CU_DataPoints (int, -1, DDS_TYPE_CONSISTENCY_ALLOW_TYPE_COERCION, DDS_TYPE_CONSISTENCY_ALLOW_TYPE_COERCION,
+    DDS_TYPE_CONSISTENCY_DISALLOW_TYPE_COERCION, DDS_TYPE_CONSISTENCY_DISALLOW_TYPE_COERCION),
+  CU_DataPoints (bool, false, false, true, false, true)
+};
+
+CU_Theory ((int kind, bool force_type_validation), ddsi_plist, type_consistency_discovery)
+{
+  // Each point needs a fresh receiver: the injected GUIDs and sequence numbers
+  // are fixed, so sharing discovery state would discard subsequent announcements.
+  setup_and_start ();
+  ddsi_plist_leasedur_new_proxypp_impl (false, true);
+  // -1 omits the parameter entirely; explicit policies must survive defaulting.
+  ddsi_plist_leasedur_new_proxyrd_impl (false, true, kind, force_type_validation);
+  stop_and_teardown ();
 }
