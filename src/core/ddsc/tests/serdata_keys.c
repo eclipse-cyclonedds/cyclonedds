@@ -867,6 +867,101 @@ static void check_key_keyhash (struct dds_serdata_default *sd, const unsigned ch
 #else
 #define MAKE_ENCHDR(what) DDSI_RTPS_##what##_BE
 #endif
+
+CU_Test(ddsc_serdata, received_key_padding)
+{
+  const SerdataKeyOrderedChoice choice = {
+    .u = { ._d = 's', ._u.fields = { .a = 1, .b = 2, .c = UINT64_C(0x1122334455667788) } }
+  };
+  struct {
+    const dds_topic_descriptor_t *desc;
+    const void *sample;
+    unsigned char prefix[4];
+  } tests[] = {
+    /* Nonzero alignment padding before the 64-bit key field. */
+    { &SerdataKeyOrder_desc, &choice.u._u.fields, { 1, 0xa1, 0xa2, 0xa3 } },
+    { &SerdataKeyOrderedChoice_desc, &choice, { 's', 1, 0xa2, 0xa3 } }
+  };
+  struct {
+    struct dds_cdr_header hdr;
+    uint64_t c;
+  } orders[] = {
+    { { DDSI_RTPS_CDR2_LE, 0 }, ddsrt_toLE8u (choice.u._u.fields.c) },
+    { { DDSI_RTPS_CDR2_BE, 0 }, ddsrt_toBE8u (choice.u._u.fields.c) }
+  };
+  dds_entity_t pp = create_pp (0);
+  for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
+  {
+    dds_entity_t topic = dds_create_topic (pp, tests[i].desc, "ReceivedKeyPadding", NULL, NULL);
+    CU_ASSERT_GT_FATAL (topic, 0);
+    const struct ddsi_sertype *type;
+    CU_ASSERT_EQ_FATAL (dds_get_entity_sertype (topic, &type), DDS_RETCODE_OK);
+    struct ddsi_serdata *data;
+    CU_ASSERT_EQ_FATAL (ddsi_serdata_from_sample_err (&data, type, SDK_DATA, tests[i].sample), DDS_RETCODE_OK);
+    for (size_t j = 0; j < sizeof (orders) / sizeof (orders[0]); j++)
+    {
+      ddsrt_iovec_t iov[] = {
+        { .iov_base = &orders[j].hdr, .iov_len = sizeof (orders[j].hdr) },
+        { .iov_base = tests[i].prefix, .iov_len = sizeof (tests[i].prefix) },
+        { .iov_base = &orders[j].c, .iov_len = sizeof (orders[j].c) }
+      };
+      struct ddsi_serdata *key;
+      CU_ASSERT_EQ_FATAL (ddsi_serdata_from_ser_iov_err (&key, type, SDK_KEY, 3, iov, iov[0].iov_len + iov[1].iov_len + iov[2].iov_len), DDS_RETCODE_OK);
+      CU_ASSERT (ddsi_serdata_eqkey (key, data));
+      CU_ASSERT_EQ (key->hash, data->hash);
+      ddsi_serdata_unref (key);
+    }
+    ddsi_serdata_unref (data);
+    CU_ASSERT_EQ (dds_delete (topic), DDS_RETCODE_OK);
+  }
+  CU_ASSERT_EQ (dds_delete (DDS_CYCLONEDDS_HANDLE), DDS_RETCODE_OK);
+}
+
+CU_Test(ddsc_serdata, reordered_mutable_key)
+{
+  const CdrStreamKeySize_two_empty_keys_mutable empty = { .first.payload = 23, .second.payload = 42 };
+  const SerdataKeyOrderFinalNestedMutable nested = { .x = 10, .z = { .a = 1, .c = 3 } };
+  /* Each parameter list is in the reverse of local declaration order. */
+  unsigned char empty1[] = { SER_PHDR_EXT(0,0,7), SER_PHDR_EXT(0,0,2), SER_PHDR_END() };
+  unsigned char empty2[] = { SER_DHEADER(16), SER_EMHEADER(0,4,7), SER_NEXTINT(0), SER_EMHEADER(0,4,2), SER_NEXTINT(0) };
+  unsigned char nested1[] = { 10,0,0,0, SER_PHDR_EXT(0,8,1), SER64(3), SER_PHDR_EXT(0,4,3), 1,0,0,0, SER_PHDR_END() };
+  unsigned char nested2[] = { 10,0,0,0, SER_DHEADER(17), SER_EMHEADER(0,3,1), SER64(3), SER_EMHEADER(0,0,3), 1,0,0,0 };
+  const struct {
+    const dds_topic_descriptor_t *desc;
+    const void *sample;
+    struct dds_cdr_header hdr;
+    unsigned char *key;
+    size_t size;
+  } tests[] = {
+    { &CdrStreamKeySize_two_empty_keys_mutable_desc, &empty, { MAKE_ENCHDR(PL_CDR), 0 }, empty1, sizeof (empty1) },
+    { &CdrStreamKeySize_two_empty_keys_mutable_desc, &empty, { MAKE_ENCHDR(PL_CDR2), 0 }, empty2, sizeof (empty2) },
+    { &SerdataKeyOrderFinalNestedMutable_desc, &nested, { MAKE_ENCHDR(CDR), 0 }, nested1, sizeof (nested1) },
+    { &SerdataKeyOrderFinalNestedMutable_desc, &nested, { MAKE_ENCHDR(CDR2), ddsrt_toBE2u (3) }, nested2, sizeof (nested2) }
+  };
+  dds_entity_t pp = create_pp (0);
+  for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
+  {
+    dds_entity_t topic = dds_create_topic (pp, tests[i].desc, "ReorderedMutableKey", NULL, NULL);
+    CU_ASSERT_GT_FATAL (topic, 0);
+    const struct ddsi_sertype *type;
+    CU_ASSERT_EQ_FATAL (dds_get_entity_sertype (topic, &type), DDS_RETCODE_OK);
+    struct ddsi_serdata *data, *key;
+    CU_ASSERT_EQ_FATAL (ddsi_serdata_from_sample_err (&data, type, SDK_DATA, tests[i].sample), DDS_RETCODE_OK);
+    struct dds_cdr_header hdr = tests[i].hdr;
+    ddsrt_iovec_t iov[] = {
+      { .iov_base = &hdr, .iov_len = sizeof (hdr) },
+      { .iov_base = tests[i].key, .iov_len = (ddsrt_iov_len_t) tests[i].size }
+    };
+    CU_ASSERT_EQ_FATAL (ddsi_serdata_from_ser_iov_err (&key, type, SDK_KEY, 2, iov, sizeof (hdr) + tests[i].size), DDS_RETCODE_OK);
+    CU_ASSERT (ddsi_serdata_eqkey (key, data));
+    CU_ASSERT_EQ (key->hash, data->hash);
+    ddsi_serdata_unref (key);
+    ddsi_serdata_unref (data);
+    CU_ASSERT_EQ (dds_delete (topic), DDS_RETCODE_OK);
+  }
+  CU_ASSERT_EQ (dds_delete (DDS_CYCLONEDDS_HANDLE), DDS_RETCODE_OK);
+}
+
 CU_Test(ddsc_serdata, key_serialization)
 {
   struct expected_key {
