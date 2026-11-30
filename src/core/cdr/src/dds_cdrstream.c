@@ -173,6 +173,7 @@ struct key_props {
   bool is_array_nonprim;
   bool is_union;
   bool stripped_union_header;
+  bool has_key_leaf;
 };
 
 /* A selected union is a value reached from a keyed member, an element, or
@@ -4102,8 +4103,11 @@ static const uint32_t *dds_stream_read_delimited (dds_istream_t *is, char * rest
     switch (DDS_OP (insn))
     {
       case DDS_SOP_ADR: {
-        /* skip fields that are not in serialized data for appendable type */
-        ops = (is->m_index - delimited_offs < delimited_sz) ? dds_stream_read_adr (insn, is, data, allocator, mid_table, ops, scope, cdr_kind, sample_state) : dds_stream_skip_adr_insns_default (insn, data, allocator, mid_table, ops, sample_state);
+        /* A serialized key contains every selected field. An external key
+           with zero wire width still needs storage at the end of a DHEADER. */
+        ops = (cdr_kind != CDR_KIND_DATA || is->m_index - delimited_offs < delimited_sz)
+          ? dds_stream_read_adr (insn, is, data, allocator, mid_table, ops, scope, cdr_kind, sample_state)
+          : dds_stream_skip_adr_insns_default (insn, data, allocator, mid_table, ops, sample_state);
         break;
       }
       case DDS_SOP_JSR: {
@@ -6073,7 +6077,7 @@ static enum dds_stream_normalize_result stream_normalize_delimited_impl (struct 
   /* Matching checks the declared types. The shared prefix allows ordinary data
      to omit trailing fields, so stopping there on the key path would accept an
      incomplete key. Check that the payload contains its implicit key fields. */
-  while ((insn = **ops) != DDS_OP_RTS && (*off < st1.size || *ops < required_end ||
+  while ((insn = **ops) != DDS_OP_RTS && (st->cdr_kind != CDR_KIND_DATA || *off < st1.size || *ops < required_end ||
          (!st->outside_key && DDS_OP (insn) == DDS_OP_ADR && (insn & DDS_OP_FLAG_KEY))))
   {
     const uint32_t *ops0 = *ops;
@@ -7590,7 +7594,7 @@ static void dds_stream_read_key_impl (dds_istream_t *is, char *sample, const str
 
 void dds_stream_read_key (dds_istream_t *is, char *sample, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc *desc)
 {
-  if (desc->flagset & DDS_TOPIC_KEY_USE_REGULAR)
+  if ((desc->flagset & DDS_TOPIC_KEY_USE_REGULAR) || desc->member_ids.has_empty_key_external)
   {
     /* For key fields that need key-mode traversal, use the regular read
        functions. */
@@ -7619,6 +7623,45 @@ void dds_stream_read_key (dds_istream_t *is, char *sample, const struct dds_cdrs
           abort ();
           break;
       }
+    }
+  }
+}
+
+/* A KOF names a leaf. Required external structs without a leaf still need
+   native storage, including when several such structs are nested. Keys inside
+   collection elements and union arms are already handled by their value reader. */
+static void materialize_key_externals (const uint32_t *ops, char *sample, const struct dds_cdrstream_allocator *allocator)
+{
+  while (*ops != DDS_OP_RTS)
+  {
+    switch (DDS_OP (*ops))
+    {
+      case DDS_SOP_DLC: case DDS_SOP_PLC:
+        ops++;
+        break;
+      case DDS_SOP_PLM:
+        materialize_key_externals (ops + DDS_OP_ADR_PLM (*ops), sample, allocator);
+        ops += 2;
+        break;
+      case DDS_SOP_JSR:
+        materialize_key_externals (ops + DDS_OP_JUMP (*ops), sample, allocator);
+        ops++;
+        break;
+      case DDS_SOP_ADR:
+        if ((*ops & DDS_OP_FLAG_KEY) && DDS_OP_TYPE (*ops) == DDS_SOP_VAL_EXT)
+        {
+          void *addr = sample + ops[1];
+          if (op_type_external (*ops))
+          {
+            enum sample_data_state state = SAMPLE_DATA_INITIALIZED;
+            dds_stream_alloc_external (ops, *ops, &addr, allocator, CDR_KIND_KEY, &state);
+          }
+          materialize_key_externals (ops + DDS_OP_ADR_JSR (ops[2]), addr, allocator);
+        }
+        ops = dds_stream_skip_adr_insns (*ops, ops);
+        break;
+      default:
+        abort ();
     }
   }
 }
@@ -7704,7 +7747,16 @@ bool dds_stream_read_keyhash (const unsigned char keyhash[DDS_FIXED_KEY_MAX_SIZE
   const bool valid = dds_stream_write_keyBE (&os, DDS_CDR_KEY_SERIALIZATION_KEYHASH, allocator, sample, desc)
                      && os.x.m_index == off && memcmp (keyhash, os.x.m_buffer, sizeof (buf.data)) == 0;
   dds_ostreamBE_fini (&os, allocator);
+  if (valid && desc->member_ids.has_empty_key_external)
+    materialize_key_externals (desc->ops.ops, sample, allocator);
   return valid;
+}
+
+/* With no key offsets, the only possible key bytes are the headers of
+   appendable or mutable aggregates on the key path. */
+static bool key_sample_is_empty (const struct dds_cdrstream_desc *desc)
+{
+  return desc->keys.nkeys == 0 && !(desc->flagset & DDS_TOPIC_KEY_USE_REGULAR);
 }
 
 // Native endianness
@@ -8510,7 +8562,7 @@ size_t dds_stream_print_key (dds_istream_t *is, const struct dds_cdrstream_desc 
 {
   DDSRT_WARNING_GNUC_OFF (unused-result)
   (void) prtf (&buf, &size, ":k:{");
-  if (desc->keys.nkeys)
+  if (!key_sample_is_empty (desc))
     (void) dds_stream_print_sample1 (&buf, &size, is, desc->ops.ops, true, CDR_FIELDS, CDR_KIND_KEY);
   else
     (void) prtf (&buf, &size, "{}");
@@ -8815,6 +8867,9 @@ static const uint32_t *dds_stream_key_size_adr (const uint32_t *ops, uint32_t in
   if (!member_is_selected_key (insn, scope))
     return dds_stream_skip_adr_insns (insn, ops);
 
+  if (DDS_OP_TYPE (insn) != DDS_SOP_VAL_EXT)
+    k->has_key_leaf = true;
+
   switch (DDS_OP_TYPE (insn))
   {
     case DDS_SOP_VAL_BLN: case DDS_SOP_VAL_1BY: case DDS_SOP_VAL_2BY: case DDS_SOP_VAL_4BY: case DDS_SOP_VAL_8BY: case DDS_SOP_VAL_WCHAR: case DDS_SOP_VAL_16BY: {
@@ -8892,7 +8947,12 @@ static const uint32_t *dds_stream_key_size_adr (const uint32_t *ops, uint32_t in
       if (op_type_base (insn) && op_is_dlc (jsr_ops[0]))
         jsr_ops++;
 
+      const bool prev_has_key_leaf = k->has_key_leaf;
+      k->has_key_leaf = false;
       (void) dds_stream_key_size (jsr_ops, k, key_scope_for_value (CDR_KIND_KEY, jsr_ops));
+      if (!k->has_key_leaf && op_type_external (insn) && k->builder && k->path == NULL)
+        k->builder->table->has_empty_key_external = true;
+      k->has_key_leaf |= prev_has_key_leaf;
       ops += jmp ? jmp : 3;
       break;
     }
@@ -9127,7 +9187,7 @@ static uint32_t dds_stream_descriptor_flags_impl (struct dds_cdrstream_desc *des
   uint32_t descriptor_flags = flagset & DDS_CDR_DESCRIPTOR_PRESERVED_FLAGS;
   descriptor_flags |= ops_info->descriptor_flags & DDS_TOPIC_FIXED_SIZE;
 
-  if (desc->keys.nkeys > 0)
+  if (desc->keys.nkeys > 0 || (ops_info->data_types & DDS_DATA_TYPE_CONTAINS_KEY))
   {
     /* Collect all canonical layouts while visiting the sample representation.
        The same struct may appear before its union arm in member-ID order. */
@@ -9542,6 +9602,7 @@ dds_return_t dds_cdrstream_desc_init_with_nops (struct dds_cdrstream_desc *desc,
   desc->member_ids.keyhash_needs_projection = false;
   desc->member_ids.has_keyholder_layouts = false;
   desc->member_ids.keyhash_order_unknown = false;
+  desc->member_ids.has_empty_key_external = false;
   if (counted_ops < nops)
   {
     const uint32_t *aop = desc->ops.ops + counted_ops;

@@ -142,7 +142,7 @@ static const unsigned char *serdata_default_keybuf(const struct dds_serdata_defa
 
 static struct ddsi_serdata *fix_serdata_default(struct dds_serdata_default *d, uint32_t basehash)
 {
-  assert (d->key.keysize > 0); // we use a different function for implementing the keyless case
+  assert (d->c.type->has_key);
   d->c.hash = ddsrt_mh3 (serdata_default_keybuf(d), d->key.keysize, basehash); // FIXME: or the full buffer, regardless of actual size?
   return &d->c;
 }
@@ -255,7 +255,7 @@ static bool gen_serdata_key (const struct dds_sertype_default *type, struct dds_
   const struct dds_cdrstream_desc *desc = &type->type;
   struct dds_istream *is = NULL;
   kh->buftype = KEYBUFTYPE_UNSET;
-  if (desc->keys.nkeys == 0)
+  if (!type->c.has_key)
   {
     kh->buftype = KEYBUFTYPE_STATIC;
     kh->keysize = 0;

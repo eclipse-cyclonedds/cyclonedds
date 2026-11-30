@@ -332,4 +332,24 @@ enum en_seq {
     @key sequence<sequence<en_seq>, 6> s;
 };
 
+@final @nested struct SerdataEmptyMarker {};
+@final @nested struct SerdataEmptyExternalLeaf {
+    @key SerdataEmptyMarker marker;
+    @external long payload;
+};
+@final @nested struct SerdataEmptyExternalKey {
+    @key @external SerdataEmptyExternalLeaf leaf;
+};
+@final struct SerdataEmptyExternalFinal {
+    @key octet id;
+    @key @external SerdataEmptyExternalKey metadata;
+};
+@appendable struct SerdataEmptyExternalAppendable {
+    @key octet id;
+    @key @external SerdataEmptyExternalKey metadata;
+};
+@appendable struct SerdataOnlyEmptyExternal {
+    @key @external SerdataEmptyExternalKey metadata;
+};
+
 

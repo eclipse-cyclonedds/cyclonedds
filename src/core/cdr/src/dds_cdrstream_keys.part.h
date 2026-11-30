@@ -90,7 +90,7 @@ static bool dds_stream_write_keyBO_impl (RESTRICT_OSTREAM_T *os, const struct dd
 ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
 static bool dds_stream_write_keyBO_restrict (RESTRICT_OSTREAM_T *os, enum dds_cdr_key_serialization_kind ser_kind, const struct dds_cdrstream_allocator *allocator, const char *sample, const struct dds_cdrstream_desc *desc)
 {
-  if (desc->keys.nkeys == 0)
+  if (key_sample_is_empty (desc))
     return true;
   const bool use_regular_sample_key_writer =
     (desc->flagset & DDS_TOPIC_KEY_USE_REGULAR) ||
@@ -206,7 +206,7 @@ static bool dds_stream_extract_keyBO_from_data_restrict (dds_istream_t *is, REST
 {
   bool ret = true;
   uint32_t keys_remaining = desc->keys.nkeys;
-  if (keys_remaining == 0)
+  if (key_sample_is_empty (desc))
     return ret;
 
   const bool use_regular_key_extraction =
@@ -299,7 +299,7 @@ static void dds_stream_extract_keyBO_from_key_optimized (dds_istream_t *is, REST
 void dds_stream_extract_keyBO_from_key (dds_istream_t *is, DDS_OSTREAM_T *os, enum dds_cdr_key_serialization_kind ser_kind, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc *desc)
 {
   assert (ser_kind == DDS_CDR_KEY_SERIALIZATION_SAMPLE || ser_kind == DDS_CDR_KEY_SERIALIZATION_KEYHASH);
-  if (desc->keys.nkeys == 0)
+  if (key_sample_is_empty (desc))
     return;
 
   /* This assumes that the key fields in the input CDR are in definition order.
