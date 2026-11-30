@@ -76,6 +76,19 @@ module CdrStreamAppendable {
   };
 
   @appendable
+  struct padded_narrow {
+    long m1;
+    octet m2;
+  };
+
+  @appendable
+  struct padded_wide {
+    long m1;
+    octet m2;
+    long m3;
+  };
+
+  @appendable
   struct key_tail {
     long m1;
     @key long m2;
