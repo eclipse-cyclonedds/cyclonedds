@@ -143,19 +143,34 @@ static bool ddsrt_cond_waituntil_impl (CONDITION_VARIABLE *cond, SRWLOCK *mutex,
   }
 }
 
+// SleepConditionVariableSRW can report a timeout before the requested number of
+// milliseconds has elapsed (measured with QueryPerformanceCounter: by up to a
+// few milliseconds), and hence before "abstimeout" has been reached on the clock
+// the caller used to compute it.  Returning false in that case would make the
+// caller observe a timeout before its deadline.  The functions below therefore
+// only report a timeout if the deadline really passed, and report a spurious
+// wakeup otherwise: callers are required to deal with those anyway and will
+// call again with the same deadline to wait out the remainder.
+
 bool ddsrt_cond_wctime_waituntil (ddsrt_cond_wctime_t *cond, ddsrt_mutex_t *mutex, ddsrt_wctime_t abstimeout)
 {
-  return ddsrt_cond_waituntil_impl (&cond->cond, &mutex->lock, ddsrt_time_wallclock().v, abstimeout.v);
+  if (ddsrt_cond_waituntil_impl (&cond->cond, &mutex->lock, ddsrt_time_wallclock().v, abstimeout.v))
+    return true;
+  return ddsrt_time_wallclock().v < abstimeout.v;
 }
 
 bool ddsrt_cond_mtime_waituntil (ddsrt_cond_mtime_t *cond, ddsrt_mutex_t *mutex, ddsrt_mtime_t abstimeout)
 {
-  return ddsrt_cond_waituntil_impl (&cond->cond, &mutex->lock, ddsrt_time_monotonic().v, abstimeout.v);
+  if (ddsrt_cond_waituntil_impl (&cond->cond, &mutex->lock, ddsrt_time_monotonic().v, abstimeout.v))
+    return true;
+  return ddsrt_time_monotonic().v < abstimeout.v;
 }
 
 bool ddsrt_cond_etime_waituntil (ddsrt_cond_etime_t *cond, ddsrt_mutex_t *mutex, ddsrt_etime_t abstimeout)
 {
-  return ddsrt_cond_waituntil_impl (&cond->cond, &mutex->lock, ddsrt_time_elapsed().v, abstimeout.v);
+  if (ddsrt_cond_waituntil_impl (&cond->cond, &mutex->lock, ddsrt_time_elapsed().v, abstimeout.v))
+    return true;
+  return ddsrt_time_elapsed().v < abstimeout.v;
 }
 
 void ddsrt_cond_signal (ddsrt_cond_t *cond)
