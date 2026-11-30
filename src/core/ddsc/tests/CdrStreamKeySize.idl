@@ -73,6 +73,10 @@ module CdrStreamKeySize {
   @topic @final struct empty_key_final { @key empty_key_element metadata; };
   @topic @appendable struct empty_key_appendable { @key empty_key_element metadata; };
   @topic @mutable struct empty_key_mutable { @key empty_key_element metadata; };
+  @topic @mutable struct two_empty_keys_mutable {
+    @id(2) @key empty_key_element first;
+    @id(7) @key empty_key_element second;
+  };
   @topic @final struct empty_key_array { @key empty_key_element elements[17]; };
   @topic @final struct empty_key_bseq { @key sequence<empty_key_element, 17> elements; };
   @topic @final struct empty_key_seq { @key sequence<empty_key_element> elements; };

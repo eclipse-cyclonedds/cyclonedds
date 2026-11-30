@@ -4392,6 +4392,9 @@ static bool check_align_prim (struct normalize_state const * const st, uint32_t 
   assert (*off <= off1 && off1 <= CDR_SIZE_MAX);
   if (st->size < off1 + c)
     return false;
+  /* Received key-only samples can serve directly as the instance-map key. */
+  if (off1 != *off && st->cdr_kind == CDR_KIND_KEY)
+    memset (st->data + *off, 0, off1 - *off);
   *off = off1;
   return true;
 }

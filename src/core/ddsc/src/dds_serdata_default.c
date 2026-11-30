@@ -253,7 +253,6 @@ enum gen_serdata_key_input_kind {
 static bool gen_serdata_key (const struct dds_sertype_default *type, struct dds_serdata_default_key *kh, enum gen_serdata_key_input_kind input_kind, void *input)
 {
   const struct dds_cdrstream_desc *desc = &type->type;
-  struct dds_istream *is = NULL;
   kh->buftype = KEYBUFTYPE_UNSET;
   if (!type->c.has_key)
   {
@@ -262,8 +261,10 @@ static bool gen_serdata_key (const struct dds_sertype_default *type, struct dds_
   }
   else if (input_kind == GSKIK_CDRKEY)
   {
-    is = input;
-    if (is->m_xcdr_version == DDSI_RTPS_CDR_ENC_VERSION_2)
+    const dds_istream_t *is = input;
+    /* Mutable key members can arrive in any order. Reserialize them in local
+       declaration order so equal keys have identical bytes in the instance map. */
+    if (is->m_xcdr_version == DDSI_RTPS_CDR_ENC_VERSION_2 && !(desc->flagset & DDS_TOPIC_KEY_MUTABLE))
     {
       kh->buftype = KEYBUFTYPE_DYNALIAS;
       assert (is->m_size < (1u << 30));
@@ -295,9 +296,7 @@ static bool gen_serdata_key (const struct dds_sertype_default *type, struct dds_
           return false;
         break;
       case GSKIK_CDRKEY:
-        assert (is);
-        assert (is->m_xcdr_version == DDSI_RTPS_CDR_ENC_VERSION_1);
-        dds_stream_extract_key_from_key (is, &os, DDS_CDR_KEY_SERIALIZATION_SAMPLE, &dds_cdrstream_default_allocator, &type->type);
+        dds_stream_extract_key_from_key (input, &os, DDS_CDR_KEY_SERIALIZATION_SAMPLE, &dds_cdrstream_default_allocator, &type->type);
         break;
     }
     assert (os.m_index < (1u << 30));
