@@ -217,6 +217,13 @@ struct typebuilder_aggregated_type
   } detail;
 };
 
+/* Empty structs have no inline storage, but a top-level sample or a present
+   external member needs an addressable object. */
+static uint32_t allocated_aggregate_size (const struct typebuilder_aggregated_type *type)
+{
+  return type->size ? type->size : 1;
+}
+
 typedef enum key_path_part_kind {
   KEY_PATH_PART_REGULAR,
   KEY_PATH_PART_INHERIT,
@@ -1394,7 +1401,7 @@ static dds_return_t get_ops_type (struct typebuilder_type *tb_type, uint32_t fla
       tb_type->args.external_type_args.external_type.ref_insn = ops->index;
       PUSH_ARG ((3 + (ext ? 1u : 0u)) << 16u);  // set next_insn, elem_insn is set after emitting external type
       if (ext)
-        PUSH_ARG (tb_type->args.external_type_args.external_type.type->size);
+        PUSH_ARG (allocated_aggregate_size (tb_type->args.external_type_args.external_type.type));
       break;
     }
     case DDS_OP_VAL_ARR: {
@@ -1557,7 +1564,8 @@ static dds_return_t get_ops_union_case (struct typebuilder_type *tb_type, uint32
       PUSH_OP ((uint32_t) DDS_OP_JEQ4 | type_code_to_op_type (tb_type->type_code) | flags);
       PUSH_ARG (disc_value);
       PUSH_ARG (offset);
-      PUSH_ARG ((flags & DDS_OP_FLAG_EXT) || key_includes_cases ? tb_type->args.external_type_args.external_type.type->size : 0);
+      const struct typebuilder_aggregated_type *aggrtype = tb_type->args.external_type_args.external_type.type;
+      PUSH_ARG ((flags & DDS_OP_FLAG_EXT) ? allocated_aggregate_size (aggrtype) : (key_includes_cases ? aggrtype->size : 0));
       break;
     }
     case DDS_OP_VAL_BMK:
@@ -2649,10 +2657,7 @@ static dds_return_t get_topic_descriptor (dds_topic_descriptor_t *desc, struct t
 
   const dds_topic_descriptor_t d =
   {
-    /* C has no zero-sized object, so a top-level empty aggregate needs a
-       one-byte in-memory placeholder. Nested empty aggregates remain
-       zero-sized and therefore don't affect enclosing layouts. */
-    .m_size = tbd->toplevel_type.size == 0 ? 1 : (uint32_t) tbd->toplevel_type.size,
+    .m_size = allocated_aggregate_size (&tbd->toplevel_type),
     .m_align = (uint32_t) tbd->toplevel_type.align,
     .m_flagset = tbd->flags,
     .m_typename = ddsrt_strdup (tbd->toplevel_type.type_name),

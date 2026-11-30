@@ -288,6 +288,14 @@ stash_base_members_offset(
 }
 
 static idl_retcode_t
+stash_single(
+  const idl_pstate_t *pstate, struct instructions *instructions, uint32_t index, uint32_t single)
+{
+  struct instruction inst = { SINGLE, { .single = single } };
+  return stash_instruction(pstate, instructions, index, &inst);
+}
+
+static idl_retcode_t
 stash_member_size(
   const idl_pstate_t *pstate, struct instructions *instructions, uint32_t index, const void *node, bool ext)
 {
@@ -296,6 +304,11 @@ stash_member_size(
 
   if (idl_is_sequence(node) || ext) {
     type_spec = idl_type_spec(node);
+
+    /* An external empty struct is opaque in C, but its pointer must refer to
+       an allocated object when the member is present. */
+    if (ext && idl_is_empty(type_spec))
+      return stash_single(pstate, instructions, index, 1);
 
     if (idl_is_bounded_string(type_spec)) {
       uint32_t dims = ((const idl_string_t *)type_spec)->maximum;
@@ -532,14 +545,6 @@ stash_couple(
   const idl_pstate_t *pstate, struct instructions *instructions, uint32_t index, uint16_t high, uint16_t low)
 {
   struct instruction inst = { COUPLE, { .couple = { high, low } } };
-  return stash_instruction(pstate, instructions, index, &inst);
-}
-
-static idl_retcode_t
-stash_single(
-  const idl_pstate_t *pstate, struct instructions *instructions, uint32_t index, uint32_t single)
-{
-  struct instruction inst = { SINGLE, { .single = single } };
   return stash_instruction(pstate, instructions, index, &inst);
 }
 
@@ -1391,10 +1396,9 @@ emit_case(
       /* generate union case discriminator, use 0 for default case */
       if ((ret = stash_case_label32(pstate, &ctype->instructions, off++, disc_type, is_default_label ? 0 : label->const_expr)))
         return ret;
-      /* generate union case member (address) offset; use offset 0 for empty types,
-         as these members are not generated and no offset can be calculated */
+      /* An inline empty arm has no C member. An external arm has a pointer. */
       const uint32_t case_member_off = off;
-      if ((ret = stash_offset(pstate, &ctype->instructions, off++, stype->fields, idl_is_empty(type_spec))))
+      if ((ret = stash_offset(pstate, &ctype->instructions, off++, stype->fields, idl_is_empty(type_spec) && !idl_is_external(node))))
         return ret;
       ctype->instructions.table[case_member_off].data.offset.member_id = _case->declarator->id.value;
       /* For @external union members include the size of the member to allow the
@@ -2202,9 +2206,8 @@ emit_declarator(
     /* generate data field opcode */
     if ((ret = stash_opcode(pstate, &ctype->instructions, nop, opcode, order)))
       return ret;
-    /* generate data field offset; for empty types the offset cannot be used
-       because the member is commented-out, so set to 0 in that case */
-    if ((ret = stash_offset(pstate, &ctype->instructions, nop, field, idl_is_empty(type_spec))))
+    /* Only inline empty fields are omitted from the C struct. */
+    if ((ret = stash_offset(pstate, &ctype->instructions, nop, field, idl_is_empty(type_spec) && !(opcode & DDS_OP_FLAG_EXT))))
       return ret;
     /* generate data field bound */
     if (idl_is_bounded_xstring(type_spec)) {

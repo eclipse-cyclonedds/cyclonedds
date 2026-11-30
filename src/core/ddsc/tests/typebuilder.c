@@ -150,7 +150,7 @@ CU_TheoryDataPoints (ddsc_typebuilder, topic_desc) = {
                  &D(t56), &D(t57), &D(t58), &D(t59), &D(t60), &D(t61), &D(t62),
                  &D(t63), &D(t64), &D(t65), &D(t66), &D(t67), &D(t68), &D(t69),
                  &D(t70), &D(t71), &D(t72), &D(t73), &D(t74), &D(t83), &D(t84), &D(t85_reader), &D(t86), &D(t88_enums),
-                 &SerdataKeyStringBounded_desc, &SerdataEmptyExternalFinal_desc, &SerdataOnlyEmptyExternal_desc,
+                 &D(EmptyExternal), &SerdataKeyStringBounded_desc, &SerdataEmptyExternalFinal_desc, &SerdataOnlyEmptyExternal_desc,
                  &CdrStreamKeySize_shared_union_key_desc, &CdrStreamKeySize_shared_union_key_offsets_desc,
                  &CdrStreamMutable_newer_desc, &CdrStreamMutable_declared_desc,
                  &TypeBuilderKeylist_selected_first_desc, &TypeBuilderKeylist_ordinary_first_desc ),
@@ -290,6 +290,55 @@ CU_Theory((const dds_topic_descriptor_t *desc), ddsc_typebuilder, topic_desc, .i
   ddsrt_free (generated_desc);
   topic_type_unref (topic, type);
   tprintf ("\n");
+}
+
+CU_Test (ddsc_typebuilder, empty_external)
+{
+  const struct dds_cdrstream_allocator *a = &dds_cdrstream_default_allocator;
+  const dds_topic_descriptor_t *topic = &TypeBuilderTypes_EmptyExternal_desc;
+  struct dds_cdrstream_desc desc;
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&desc, topic), DDS_RETCODE_OK);
+  TypeBuilderTypes_EmptyExternal src = {
+    .id = 73, .marker = TypeBuilderTypes_EmptyPointee__alloc (),
+    .nested = { .value = TypeBuilderTypes_EmptyAlias__alloc () },
+    .choice = { ._d = 'e', ._u.value = TypeBuilderTypes_EmptyPointee__alloc () }, .payload = 42
+  };
+  /* In XCDR1 a zero-length optional member of a final struct denotes absence.
+     XCDR2 has a separate presence flag for the empty value. */
+  for (int present = 0; present <= 1; present++)
+  {
+    if (present)
+      src.extra = TypeBuilderTypes_EmptyPointee__alloc ();
+    dds_ostream_t os;
+    dds_ostream_init (&os, a, 0, DDSI_RTPS_CDR_ENC_VERSION_2);
+    CU_ASSERT_FATAL (dds_stream_write_sample (&os, a, &src, &desc));
+
+    TypeBuilderTypes_EmptyExternal dst = { 0 };
+    dds_istream_t is;
+    dds_istream_init_well_formed (&is, os.m_index, os.m_buffer, os.m_xcdr_version);
+    dds_stream_read_sample (&is, &dst, a, &desc);
+    CU_ASSERT_EQ (dst.id, 73);
+    CU_ASSERT_NEQ (dst.marker, NULL);
+    CU_ASSERT_NEQ (dst.nested.value, NULL);
+    CU_ASSERT_EQ (dst.extra != NULL, present);
+    CU_ASSERT_EQ (dst.choice._d, 'e');
+    CU_ASSERT_NEQ (dst.choice._u.value, NULL);
+    CU_ASSERT_EQ (dst.payload, 42);
+    dds_sample_free (&dst, topic, DDS_FREE_CONTENTS);
+    dds_ostream_fini (&os, a);
+  }
+  dds_sample_free (&src, topic, DDS_FREE_CONTENTS);
+
+  const unsigned char hash[DDS_FIXED_KEY_MAX_SIZE] = { 73 };
+  TypeBuilderTypes_EmptyExternal key = { 0 };
+  CU_ASSERT_FATAL (dds_stream_read_keyhash (hash, &key, a, &desc, DDS_STREAM_NORMALIZE_FLAG_NONE));
+  CU_ASSERT_EQ (key.id, 73);
+  CU_ASSERT_NEQ (key.marker, NULL);
+  CU_ASSERT_NEQ (key.nested.value, NULL);
+  dds_sample_free (&key, topic, DDS_FREE_KEY);
+  CU_ASSERT_EQ (key.marker, NULL);
+  CU_ASSERT_EQ (key.nested.value, NULL);
+  dds_cdrstream_desc_fini (&desc, a);
 }
 
 CU_Test(ddsc_typebuilder, invalid_toplevel, .init = typebuilder_init, .fini = typebuilder_fini)

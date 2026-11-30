@@ -1826,14 +1826,16 @@ err_node:
 
 bool idl_is_empty(const void *node)
 {
-  if(!idl_is_struct(node))
+  node = idl_strip(node, IDL_STRIP_ALIASES | IDL_STRIP_FORWARD);
+  if (!idl_is_struct(node))
     return false;
   const idl_struct_t *s = (const idl_struct_t *)node;
   if (!s->members && !s->inherit_spec)
     return true;
   bool empty = true;
   for (idl_member_t *m = s->members; empty && m; m = idl_next(m)) {
-    if (m->type_spec == node)
+    /* An indirect member always occupies a pointer, even to an empty type. */
+    if (m->external.value || m->optional.value || m->type_spec == node)
       empty = false;
     else if (!idl_is_empty(m->type_spec))
       empty = false;
