@@ -3084,6 +3084,59 @@ CU_Test (ddsc_cdrstream, union_discriminator_key_cdr)
   assert_union_key_cdr (&CdrStreamKeySize_t48_desc, &t48, t48_key, sizeof (t48_key), t48_keyhash, sizeof (t48_keyhash), check_t48_key_sample);
 }
 
+CU_TheoryDataPoints (ddsc_cdrstream, reused_discriminator_only_key) = {
+  CU_DataPoints (uint32_t, XCDR1, XCDR2)
+};
+
+CU_Theory ((uint32_t version), ddsc_cdrstream, reused_discriminator_only_key)
+{
+  const struct dds_cdrstream_allocator *a = &dds_cdrstream_default_allocator;
+  struct dds_cdrstream_desc desc;
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&desc, &CdrStreamSkipDefault_reused_key_choices_desc), DDS_RETCODE_OK);
+  CdrStreamSkipDefault_reused_key_choices src = { .first._d = 1, .second._d = 1 };
+  CdrStreamSkipDefault_reused_key_choices dst = { .first._u.number = 37, .untouched = 91 };
+  memset (dst.second._u.bytes, 37, sizeof (dst.second._u.bytes));
+  dds_ostream_t os;
+  dds_ostream_init (&os, a, 0, version);
+  CU_ASSERT_FATAL (dds_stream_write_key (&os, DDS_CDR_KEY_SERIALIZATION_SAMPLE, a, (const char *) &src, &desc));
+
+  dds_istream_t is;
+  dds_istream_init_well_formed (&is, os.m_index, os.m_buffer, version);
+  dds_stream_read_key (&is, (char *) &dst, a, &desc);
+  CU_ASSERT_EQ_FATAL (is.m_index, os.m_index);
+  CU_ASSERT_EQ_FATAL (dst.first._d, 1);
+  CU_ASSERT_EQ_FATAL (dst.second._d, 1);
+  CU_ASSERT_FATAL (dst.first._u.label == NULL);
+  CU_ASSERT_FATAL (dst.second._u.fields.s2 == NULL);
+  CU_ASSERT_FATAL (dst.second._u.fields.s4 == NULL);
+  CU_ASSERT_EQ (dst.untouched, 91);
+
+  /* Reading the same discriminator again preserves the non-key arm. */
+  char *label = dds_string_dup ("label"), *field = dds_string_dup ("field");
+  dst.first._u.label = label;
+  dst.second._u.fields.s2 = field;
+  is.m_index = 0;
+  dds_stream_read_key (&is, (char *) &dst, a, &desc);
+  CU_ASSERT_FATAL (dst.first._u.label == label);
+  CU_ASSERT_FATAL (dst.second._u.fields.s2 == field);
+
+  /* Switching back releases the old arms and initializes the new ones. */
+  src.first._d = src.second._d = 0;
+  os.m_index = 0;
+  CU_ASSERT_FATAL (dds_stream_write_key (&os, DDS_CDR_KEY_SERIALIZATION_SAMPLE, a, (const char *) &src, &desc));
+  dds_istream_init_well_formed (&is, os.m_index, os.m_buffer, version);
+  dds_stream_read_key (&is, (char *) &dst, a, &desc);
+  CU_ASSERT_EQ_FATAL (is.m_index, os.m_index);
+  CU_ASSERT_EQ_FATAL (dst.first._d, 0);
+  CU_ASSERT_EQ_FATAL (dst.second._d, 0);
+  CU_ASSERT_EQ (dst.first._u.number, 0u);
+  CU_ASSERT_EQ (dst.second._u.bytes[sizeof (dst.second._u.bytes) - 1], 0);
+  CU_ASSERT_EQ (dst.untouched, 91);
+  dds_stream_free_sample (&dst, a, desc.ops.ops);
+  dds_ostream_fini (&os, a);
+  dds_cdrstream_desc_fini (&desc, a);
+}
+
 CU_Test (ddsc_cdrstream, bitmask_union_key_byte_order)
 {
   const CdrStreamKeyFlags_narrow_discriminators sample = {

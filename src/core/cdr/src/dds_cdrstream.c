@@ -203,7 +203,9 @@ enum cdr_data_kind {
  */
 enum sample_data_state {
   SAMPLE_DATA_INITIALIZED,
-  SAMPLE_DATA_UNINITIALIZED
+  SAMPLE_DATA_UNINITIALIZED,
+  /* Default an omitted union arm without allocating any non-key storage. */
+  SAMPLE_DATA_KEY_DEFAULT
 };
 
 struct dds_cdrstream_ops_info {
@@ -1531,18 +1533,22 @@ static char *dds_stream_reuse_string (dds_istream_t *is, char * restrict str, co
   return str;
 }
 
-ddsrt_nonnull ((2))
-static char *dds_stream_reuse_string_empty (char * restrict str, const struct dds_cdrstream_allocator *allocator, enum sample_data_state sample_state)
+ddsrt_nonnull_all
+static void dds_stream_default_string (char **slot, const struct dds_cdrstream_allocator *allocator, enum sample_data_state sample_state)
 {
-  if (sample_state == SAMPLE_DATA_INITIALIZED && str != NULL)
+  if (sample_state == SAMPLE_DATA_KEY_DEFAULT)
   {
-    if (str[0] == '\0')
-      return str;
-    allocator->free (str);
+    *slot = NULL;
+    return;
   }
-  str = allocator->malloc (1);
-  str[0] = '\0';
-  return str;
+  if (sample_state == SAMPLE_DATA_INITIALIZED && *slot != NULL)
+  {
+    if ((*slot)[0] == '\0')
+      return;
+    allocator->free (*slot);
+  }
+  *slot = allocator->malloc (sizeof (**slot));
+  (*slot)[0] = '\0';
 }
 
 ddsrt_nonnull_all
@@ -1628,18 +1634,22 @@ static wchar_t *dds_stream_reuse_wstring (dds_istream_t *is, wchar_t * restrict 
   return str;
 }
 
-ddsrt_attribute_warn_unused_result ddsrt_nonnull ((2))
-static wchar_t *dds_stream_reuse_wstring_empty (wchar_t * restrict str, const struct dds_cdrstream_allocator *allocator, enum sample_data_state sample_state)
+ddsrt_nonnull_all
+static void dds_stream_default_wstring (wchar_t **slot, const struct dds_cdrstream_allocator *allocator, enum sample_data_state sample_state)
 {
-  if (sample_state == SAMPLE_DATA_INITIALIZED && str != NULL)
+  if (sample_state == SAMPLE_DATA_KEY_DEFAULT)
   {
-    if (str[0] == L'\0')
-      return str;
-    allocator->free (str);
+    *slot = NULL;
+    return;
   }
-  str = allocator->malloc (sizeof (wchar_t));
-  str[0] = L'\0';
-  return str;
+  if (sample_state == SAMPLE_DATA_INITIALIZED && *slot != NULL)
+  {
+    if ((*slot)[0] == L'\0')
+      return;
+    allocator->free (*slot);
+  }
+  *slot = allocator->malloc (sizeof (**slot));
+  (*slot)[0] = L'\0';
 }
 
 ddsrt_nonnull_all
@@ -1880,13 +1890,13 @@ static const uint32_t *skip_array_insns_default (uint32_t insn, char * restrict 
     case DDS_SOP_VAL_STR: {
       char **ptr = (char **) data;
       for (uint32_t i = 0; i < num; i++)
-        ptr[i] = dds_stream_reuse_string_empty (ptr[i], allocator, sample_state);
+        dds_stream_default_string (&ptr[i], allocator, sample_state);
       return ops + 3;
     }
     case DDS_SOP_VAL_WSTR: {
       wchar_t **ptr = (wchar_t **) data;
       for (uint32_t i = 0; i < num; i++)
-        ptr[i] = dds_stream_reuse_wstring_empty (ptr[i], allocator, sample_state);
+        dds_stream_default_wstring (&ptr[i], allocator, sample_state);
       return ops + 3;
     }
     case DDS_SOP_VAL_BST: {
@@ -1917,6 +1927,27 @@ static const uint32_t *skip_array_insns_default (uint32_t insn, char * restrict 
     }
   }
   return NULL;
+}
+
+static uint64_t load_union_discriminant (const char *discaddr, uint32_t insn)
+{
+  switch (DDS_OP_SUBTYPE (insn))
+  {
+    case DDS_SOP_VAL_BLN: case DDS_SOP_VAL_1BY: return *((const uint8_t *) discaddr);
+    case DDS_SOP_VAL_2BY: return *((const uint16_t *) discaddr);
+    case DDS_SOP_VAL_4BY: return *((const uint32_t *) discaddr);
+    case DDS_SOP_VAL_8BY: return *((const uint64_t *) discaddr);
+    case DDS_SOP_VAL_ENU: return dds_stream_enum_value_image (&insn, *((const uint32_t *) discaddr));
+    case DDS_SOP_VAL_BMK:
+      switch (DDS_OP_TYPE_SZ (insn))
+      {
+        case 1: return *((const uint8_t *) discaddr);
+        case 2: return *((const uint16_t *) discaddr);
+        case 4: return *((const uint32_t *) discaddr);
+        default: /* case 8: */ return *((const uint64_t *) discaddr);
+      }
+    default: abort ();
+  }
 }
 
 ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
@@ -1986,7 +2017,14 @@ static void dds_stream_default_union_case (char * restrict baseaddr, const struc
   void *valaddr = baseaddr + jeq_op[2];
 
   if (op_type_external (jeq_op[0]))
+  {
+    if (sample_state == SAMPLE_DATA_KEY_DEFAULT)
+    {
+      *(void **) valaddr = NULL;
+      return;
+    }
     dds_stream_union_member_alloc_external (jeq_op, valtype, &valaddr, allocator, &sample_state);
+  }
 
   switch (valtype)
   {
@@ -1996,8 +2034,8 @@ static void dds_stream_default_union_case (char * restrict baseaddr, const struc
     case DDS_SOP_VAL_ENU: *((uint32_t *) valaddr) = dds_stream_enum_default_value (mid_table, jeq_op, jeq_op[3]); break;
     case DDS_SOP_VAL_8BY: *((uint64_t *) valaddr) = 0; break;
     case DDS_SOP_VAL_16BY: memset (valaddr, 0, 16); break;
-    case DDS_SOP_VAL_STR: *(char **) valaddr = dds_stream_reuse_string_empty (*((char **) valaddr), allocator, sample_state); break;
-    case DDS_SOP_VAL_WSTR: *(wchar_t **) valaddr = dds_stream_reuse_wstring_empty (*((wchar_t **) valaddr), allocator, sample_state); break;
+    case DDS_SOP_VAL_STR: dds_stream_default_string (valaddr, allocator, sample_state); break;
+    case DDS_SOP_VAL_WSTR: dds_stream_default_wstring (valaddr, allocator, sample_state); break;
     case DDS_SOP_VAL_WCHAR: *((wchar_t *) valaddr) = L'\0'; break;
     case DDS_SOP_VAL_BST: case DDS_SOP_VAL_BWSTR: case DDS_SOP_VAL_SEQ: case DDS_SOP_VAL_BSQ: case DDS_SOP_VAL_ARR: case DDS_SOP_VAL_UNI: case DDS_SOP_VAL_STU: case DDS_SOP_VAL_BMK:
       (void) dds_stream_skip_insns_default (valaddr, allocator, mid_table, jeq_op + DDS_OP_ADR_JSR (jeq_op[0]), sample_state);
@@ -3364,7 +3402,7 @@ static bool stream_is_member_present (dds_istream_t *is, uint32_t *param_len)
 ddsrt_nonnull_all
 static void initialize_sequence (dds_sequence_t *seq, enum sample_data_state sample_state)
 {
-  if (sample_state == SAMPLE_DATA_UNINITIALIZED)
+  if (sample_state != SAMPLE_DATA_INITIALIZED)
   {
     seq->_buffer = NULL;
     seq->_maximum = 0;
@@ -3722,6 +3760,20 @@ static bool stream_read_xcdr2_mmember_header (dds_istream_t *is, uint32_t *m_id,
   return *next_off <= is->m_size;
 }
 
+static const uint32_t *dds_stream_read_union_discriminant (dds_istream_t *is, char *discaddr, char *baseaddr, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc_mid_table *mid_table, const uint32_t *ops, enum cdr_data_kind cdr_kind, enum sample_data_state *sample_state)
+{
+  const uint32_t insn = *ops;
+  const uint64_t disc = read_union_discriminant (is, insn);
+  const bool discriminator_only = !union_has_serialized_case (insn, cdr_kind);
+  if (discriminator_only && *sample_state == SAMPLE_DATA_INITIALIZED && disc == load_union_discriminant (discaddr, insn))
+    return NULL; /* The active non-key arm belongs to the caller. */
+
+  const uint32_t *jeq_op = stream_union_switch_case (insn, disc, discaddr, baseaddr, allocator, ops, sample_state);
+  if (discriminator_only && jeq_op)
+    dds_stream_default_union_case (baseaddr, allocator, mid_table, jeq_op, SAMPLE_DATA_KEY_DEFAULT);
+  return jeq_op;
+}
+
 static const uint32_t *dds_stream_read_mutable_uni_xcdr2 (dds_istream_t *is, char * restrict discaddr, char * restrict baseaddr, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc_mid_table *mid_table, const uint32_t *ops, uint32_t insn, enum cdr_data_kind cdr_kind, enum sample_data_state sample_state)
 {
   uint32_t pl_sz = dds_is_get4 (is);
@@ -3733,8 +3785,7 @@ static const uint32_t *dds_stream_read_mutable_uni_xcdr2 (dds_istream_t *is, cha
   (void) stream_read_xcdr2_mmember_header (&is1, &m_id, &next_off);
   dds_istream_t disc_is = is1;
   disc_is.m_size = next_off;
-  const uint64_t disc = read_union_discriminant (&disc_is, insn);
-  uint32_t const * const jeq_op = stream_union_switch_case (insn, disc, discaddr, baseaddr, allocator, ops, &sample_state);
+  const uint32_t *jeq_op = dds_stream_read_union_discriminant (&disc_is, discaddr, baseaddr, allocator, mid_table, ops, cdr_kind, &sample_state);
   is1.m_index = next_off;
   ops += DDS_OP_ADR_JMP (ops[3]);
 
@@ -3765,8 +3816,7 @@ static const uint32_t *dds_stream_read_mutable_uni_xcdr1 (dds_istream_t *is, cha
   disc_is.m_buffer += disc_is.m_index;
   disc_is.m_index = 0;
   disc_is.m_size = param_len;
-  const uint64_t disc = read_union_discriminant (&disc_is, insn);
-  uint32_t const * const jeq_op = stream_union_switch_case (insn, disc, discaddr, baseaddr, allocator, ops, &sample_state);
+  const uint32_t *jeq_op = dds_stream_read_union_discriminant (&disc_is, discaddr, baseaddr, allocator, mid_table, ops, cdr_kind, &sample_state);
   is->m_index += param_len;
   ops += DDS_OP_ADR_JMP (ops[3]);
 
@@ -3799,8 +3849,7 @@ static const uint32_t *dds_stream_read_uni (dds_istream_t *is, char * restrict d
       return dds_stream_read_mutable_uni_xcdr1 (is, discaddr, baseaddr, allocator, mid_table, ops, insn, cdr_kind, sample_state);
   }
 
-  const uint64_t disc = read_union_discriminant (is, insn);
-  uint32_t const * const jeq_op = stream_union_switch_case (insn, disc, discaddr, baseaddr, allocator, ops, &sample_state);
+  const uint32_t *jeq_op = dds_stream_read_union_discriminant (is, discaddr, baseaddr, allocator, mid_table, ops, cdr_kind, &sample_state);
   ops += DDS_OP_ADR_JMP (ops[3]);
   if (!union_has_serialized_case (insn, cdr_kind))
     return ops;
@@ -3980,7 +4029,7 @@ static const uint32_t *dds_stream_skip_adr_insns_default (uint32_t insn, char * 
      using default values that are specified in the type definition */
 
   /* Free memory in sample and set pointer to null in case of optional member. */
-  if (op_type_optional (insn))
+  if (op_type_optional (insn) || (op_type_external (insn) && sample_state == SAMPLE_DATA_KEY_DEFAULT))
     return stream_skip_member_insns (insn, data, addr, allocator, ops, sample_state);
 
   if (op_type_external (insn))
@@ -3994,8 +4043,8 @@ static const uint32_t *dds_stream_skip_adr_insns_default (uint32_t insn, char * 
     case DDS_SOP_VAL_8BY: *(uint64_t *) addr = 0; return ops + 2;
     case DDS_SOP_VAL_16BY: memset (addr, 0, 16); return ops + 2;
     case DDS_SOP_VAL_WCHAR: *(wchar_t *) addr = L'\0'; return ops + 2;
-    case DDS_SOP_VAL_STR: *(char **) addr = dds_stream_reuse_string_empty (*(char **) addr, allocator, sample_state); return ops + 2;
-    case DDS_SOP_VAL_WSTR: *(wchar_t **) addr = dds_stream_reuse_wstring_empty (*(wchar_t **) addr, allocator, sample_state); return ops + 2;
+    case DDS_SOP_VAL_STR: dds_stream_default_string (addr, allocator, sample_state); return ops + 2;
+    case DDS_SOP_VAL_WSTR: dds_stream_default_wstring (addr, allocator, sample_state); return ops + 2;
     case DDS_SOP_VAL_BST: ((char *) addr)[0] = '\0'; return ops + 3;
     case DDS_SOP_VAL_BWSTR: ((wchar_t *) addr)[0] = L'\0'; return ops + 3;
     case DDS_SOP_VAL_ENU: *(uint32_t *) addr = dds_stream_enum_default_value (mid_table, ops, ops[2]); return ops + 3;
@@ -6881,35 +6930,7 @@ static const uint32_t *dds_stream_free_sample_uni (char * restrict discaddr, cha
   if (!union_has_serialized_case (insn, cdr_kind))
     return ops + DDS_OP_ADR_JMP (ops[3]);
 
-  uint64_t disc;
-  switch (DDS_OP_SUBTYPE (insn))
-  {
-    case DDS_SOP_VAL_BLN: case DDS_SOP_VAL_1BY:
-      disc = *((uint8_t *) discaddr);
-      break;
-    case DDS_SOP_VAL_2BY:
-      disc = *((uint16_t *) discaddr);
-      break;
-    case DDS_SOP_VAL_4BY:
-      disc = *((uint32_t *) discaddr);
-      break;
-    case DDS_SOP_VAL_8BY:
-      disc = *((uint64_t *) discaddr);
-      break;
-    case DDS_SOP_VAL_ENU:
-      disc = dds_stream_enum_value_image (&insn, *((uint32_t *) discaddr));
-      break;
-    case DDS_SOP_VAL_BMK:
-      switch (DDS_OP_TYPE_SZ (insn))
-      {
-        case 1u: disc = *((uint8_t *) discaddr); break;
-        case 2u: disc = *((uint16_t *) discaddr); break;
-        case 4u: disc = *((uint32_t *) discaddr); break;
-        default: /* case 8u: */ disc = *((uint64_t *) discaddr); break;
-      }
-      break;
-    default: abort(); break;
-  }
+  const uint64_t disc = load_union_discriminant (discaddr, insn);
   uint32_t const * const jeq_op = find_union_case (ops, disc);
   ops += DDS_OP_ADR_JMP (ops[3]);
   if (jeq_op)
