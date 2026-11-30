@@ -1363,6 +1363,7 @@ static void dds_stream_get_ops_info1 (const uint32_t *ops, bool top_level_key_sc
   uint32_t insn;
   while ((insn = *ops) != DDS_OP_RTS)
   {
+    const uint32_t * const prev_ops = ops;
     switch (DDS_OP (insn))
     {
       case DDS_SOP_ADR: {
@@ -1458,6 +1459,9 @@ static void dds_stream_get_ops_info1 (const uint32_t *ops, bool top_level_key_sc
         break;
       }
     }
+    /* An unknown opcode or type code can fall through the switches above. */
+    if (ops == prev_ops)
+      abort ();
   }
   ++ops; /* skip RTS op */
   if (ops > info->ops_end)
