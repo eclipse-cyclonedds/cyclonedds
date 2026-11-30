@@ -27,6 +27,7 @@
 #include "dds/ddsc/dds_public_impl.h"
 #include "dds/ddsc/dds_internal_api.h"
 #include "dds/cdr/dds_cdrstream.h"
+#include "dds__serdata_default.h"
 #include "dds__topic.h"
 #include "test_util.h"
 #include "MinXcdrVersion.h"
@@ -1159,6 +1160,102 @@ CU_Test (ddsc_cdrstream, appendable_mutable, .init = cdrstream_init, .fini = cdr
       } // wr/rd topic
     } // xcdr1/2
   } // iterate over tests
+}
+
+#ifndef DDS_HAS_TYPE_DISCOVERY
+static dds_topic_descriptor_t topic_descriptor_without_type_information (const dds_topic_descriptor_t *src)
+{
+  return (dds_topic_descriptor_t) {
+    .m_size = src->m_size,
+    .m_align = src->m_align,
+    .m_flagset = src->m_flagset & ~DDS_TOPIC_XTYPES_METADATA,
+    .m_nkeys = src->m_nkeys,
+    .m_typename = src->m_typename,
+    .m_keys = src->m_keys,
+    .m_nops = src->m_nops,
+    .m_ops = src->m_ops,
+    .m_meta = src->m_meta,
+    .restrict_data_representation = src->restrict_data_representation
+  };
+}
+#endif
+
+CU_TheoryDataPoints (ddsc_cdrstream, appendable_omitted_member) = {
+  CU_DataPoints (dds_data_representation_id_t, DDS_DATA_REPRESENTATION_XCDR1, DDS_DATA_REPRESENTATION_XCDR1,
+    DDS_DATA_REPRESENTATION_XCDR2, DDS_DATA_REPRESENTATION_XCDR2),
+  CU_DataPoints (bool, false, true, false, true)
+};
+
+CU_Theory ((dds_data_representation_id_t representation, bool padded), ddsc_cdrstream, appendable_omitted_member,
+  .init = cdrstream_init, .fini = cdrstream_fini)
+{
+  /* Separate domains force the sample through serialization and reception. */
+  char topicname[100];
+  create_unique_topic_name ("appendable_omitted_member", topicname, sizeof (topicname));
+  const dds_topic_descriptor_t *wrdesc_src = padded ? &CdrStreamAppendable_padded_narrow_desc : &CdrStreamAppendable_narrow_desc;
+#ifdef DDS_HAS_TYPE_DISCOVERY
+  dds_topic_descriptor_t wrdesc = *wrdesc_src;
+  dds_topic_descriptor_t rddesc = padded ? CdrStreamAppendable_padded_wide_desc : CdrStreamAppendable_wide_desc;
+#else
+  /* Each domain knows only its own type. Without type discovery, omit the
+     metadata so matching uses the common type name instead of unresolved IDs. */
+  dds_topic_descriptor_t wrdesc = topic_descriptor_without_type_information (wrdesc_src);
+  dds_topic_descriptor_t rddesc = topic_descriptor_without_type_information (
+    padded ? &CdrStreamAppendable_padded_wide_desc : &CdrStreamAppendable_wide_desc);
+#endif
+  rddesc.m_typename = wrdesc.m_typename;
+  tp1 = dds_create_topic (dp1, &wrdesc, topicname, NULL, NULL);
+  CU_ASSERT_GT_FATAL (tp1, 0);
+  tp2 = dds_create_topic (dp2, &rddesc, topicname, NULL, NULL);
+  CU_ASSERT_GT_FATAL (tp2, 0);
+  dds_qos_t *qos = dds_create_qos ();
+  dds_qset_reliability (qos, DDS_RELIABILITY_RELIABLE, DDS_SECS (5));
+  dds_qset_data_representation (qos, 1, &representation);
+  rd = dds_create_reader (dp2, tp2, qos, NULL);
+  CU_ASSERT_GT_FATAL (rd, 0);
+  wr = dds_create_writer (dp1, tp1, qos, NULL);
+  CU_ASSERT_GT_FATAL (wr, 0);
+  dds_delete_qos (qos);
+  sync_reader_writer (dp2, rd, dp1, wr);
+
+  dds_entity_t cond = dds_create_readcondition (rd, DDS_ANY_STATE);
+  CU_ASSERT_GT_FATAL (cond, 0);
+  dds_entity_t ws = dds_create_waitset (dp2);
+  CU_ASSERT_GT_FATAL (ws, 0);
+  CU_ASSERT_EQ_FATAL (dds_waitset_attach (ws, cond, 1), DDS_RETCODE_OK);
+  const CdrStreamAppendable_narrow sample = { .m1 = 0x12345678 };
+  const CdrStreamAppendable_padded_narrow padded_sample = { .m1 = 0x12345678, .m2 = 0x5a };
+  CU_ASSERT_EQ_FATAL (dds_write (wr, padded ? (const void *) &padded_sample : (const void *) &sample), DDS_RETCODE_OK);
+  dds_attach_t triggered;
+  CU_ASSERT_EQ_FATAL (dds_waitset_wait (ws, &triggered, 1, DDS_SECS (5)), 1);
+
+  struct ddsi_serdata *serdata;
+  dds_sample_info_t info;
+  CU_ASSERT_EQ_FATAL (dds_readcdr (rd, &serdata, 1, &info, DDS_ANY_STATE), 1);
+  CU_ASSERT_FATAL (info.valid_data);
+  struct dds_serdata_default *data = (struct dds_serdata_default *) serdata;
+  CU_ASSERT_EQ_FATAL (ddsrt_fromBE2u (data->hdr.options) & DDS_CDR_HDR_PADDING_MASK, padded ? 3 : 0);
+  /* Give any unused capacity a non-default value, independently of allocator
+     contents. Leave the payload and its encapsulation padding unchanged. */
+  memset (data->data + data->pos, 0x5a, data->size - data->pos);
+  ddsi_serdata_unref (serdata);
+
+  CdrStreamAppendable_wide received = { .m1 = -1, .m2 = -1 };
+  CdrStreamAppendable_padded_wide padded_received = { .m1 = -1, .m2 = 0xff, .m3 = -1 };
+  void *samples[] = { padded ? (void *) &padded_received : (void *) &received };
+  CU_ASSERT_EQ_FATAL (dds_take (rd, samples, &info, 1, 1), 1);
+  CU_ASSERT_FATAL (info.valid_data);
+  if (padded)
+  {
+    CU_ASSERT_EQ (padded_received.m1, padded_sample.m1);
+    CU_ASSERT_EQ (padded_received.m2, padded_sample.m2);
+    CU_ASSERT_EQ (padded_received.m3, 0);
+  }
+  else
+  {
+    CU_ASSERT_EQ (received.m1, sample.m1);
+    CU_ASSERT_EQ (received.m2, 0);
+  }
 }
 
 #undef D

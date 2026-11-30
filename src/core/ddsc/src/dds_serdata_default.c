@@ -587,8 +587,13 @@ static void istream_from_serdata_default (dds_istream_t *s, const struct dds_ser
   {
     s->m_buffer = (const unsigned char *) d;
     s->m_index = (uint32_t) offsetof (struct dds_serdata_default, data);
-    s->m_size = d->size + s->m_index;
+    s->m_size = d->pos + s->m_index;
   }
+  /* XCDR1 appendable readers use the input limit to detect omitted members.
+     Neither unused buffer capacity nor encapsulation padding is sample data. */
+  const uint32_t pad = ddsrt_fromBE2u (d->hdr.options) & DDS_CDR_HDR_PADDING_MASK;
+  assert (pad <= s->m_size - s->m_index);
+  s->m_size -= pad;
 #if DDSRT_ENDIAN == DDSRT_LITTLE_ENDIAN
   assert (DDSI_RTPS_CDR_ENC_LE (d->hdr.identifier));
 #elif DDSRT_ENDIAN == DDSRT_BIG_ENDIAN
