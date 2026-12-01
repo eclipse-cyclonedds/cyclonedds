@@ -185,6 +185,12 @@ typedef struct dds_type_consistency_enforcement_qospolicy {
   bool force_type_validation;
 } dds_type_consistency_enforcement_qospolicy_t;
 
+/**
+ * @brief Apply the coercion options prescribed by the policy kind (DDS-XTypes 7.6.3.4.1).
+ * @component qos_handling
+ */
+void ddsi_apply_type_consistency_kind (dds_type_consistency_enforcement_qospolicy_t *tce);
+
 typedef uint32_t dds_locator_mask_t;
 
 typedef struct dds_data_representation_id_seq {
