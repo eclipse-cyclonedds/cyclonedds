@@ -577,6 +577,10 @@ dds_qunset_bprop (
  * @component qos_obj
  * @brief Set the type consistency enforcement policy of a qos structure
  *
+ * With DDS_TYPE_CONSISTENCY_DISALLOW_TYPE_COERCION, only force_type_validation
+ * affects the policy. The QoS getter preserves the four other option values
+ * supplied by the application.
+ *
  * @param[in,out] qos - Pointer to a dds_qos_t structure that will store the policy
  * @param[in] kind - Type consistency policy kind
  * @param[in] ignore_sequence_bounds - Ignore sequence bounds in type assignability checking

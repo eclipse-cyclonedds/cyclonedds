@@ -513,6 +513,17 @@ static bool print_locator (char * restrict *buf, size_t * restrict bufsize, cons
   return prtf (buf, bufsize, "}");
 }
 
+void ddsi_apply_type_consistency_kind (dds_type_consistency_enforcement_qospolicy_t *tce)
+{
+  if (tce->kind == DDS_TYPE_CONSISTENCY_DISALLOW_TYPE_COERCION)
+  {
+    tce->ignore_sequence_bounds = false;
+    tce->ignore_string_bounds = false;
+    tce->ignore_member_names = false;
+    tce->prevent_type_widening = true;
+  }
+}
+
 static dds_return_t deser_type_consistency (void * restrict dst, struct flagset *flagset, uint64_t flag, const struct dd *dd, struct ddsi_domaingv const * const gv)
 {
   DDSRT_STATIC_ASSERT (DDS_TYPE_CONSISTENCY_DISALLOW_TYPE_COERCION == 0 && DDS_TYPE_CONSISTENCY_ALLOW_TYPE_COERCION == 1);
@@ -529,10 +540,10 @@ static dds_return_t deser_type_consistency (void * restrict dst, struct flagset 
   if (dd->bufsz - srcoff < option_count)
   {
     /* set defaults as described in clause 7.6.3.4.1 of the xtypes spec */
-    x->ignore_sequence_bounds = x->kind != DDS_TYPE_CONSISTENCY_DISALLOW_TYPE_COERCION;
-    x->ignore_string_bounds = x->kind != DDS_TYPE_CONSISTENCY_DISALLOW_TYPE_COERCION;
+    x->ignore_sequence_bounds = true;
+    x->ignore_string_bounds = true;
     x->ignore_member_names = false;
-    x->prevent_type_widening = x->kind == DDS_TYPE_CONSISTENCY_DISALLOW_TYPE_COERCION;
+    x->prevent_type_widening = false;
     x->force_type_validation = false;
   }
   else
@@ -540,23 +551,13 @@ static dds_return_t deser_type_consistency (void * restrict dst, struct flagset 
     for (uint32_t i = 0; i < option_count; i++)
       if (dd->buf[srcoff + i] > 1)
         return DDS_RETCODE_BAD_PARAMETER;
+    x->ignore_sequence_bounds = (bool) dd->buf[srcoff + 0];
+    x->ignore_string_bounds = (bool) dd->buf[srcoff + 1];
+    x->ignore_member_names = (bool) dd->buf[srcoff + 2];
+    x->prevent_type_widening = (bool) dd->buf[srcoff + 3];
     x->force_type_validation = (bool) dd->buf[srcoff + 4];
-    if (x->kind == DDS_TYPE_CONSISTENCY_DISALLOW_TYPE_COERCION)
-    {
-      /* set values for options that do not apply (xtypes spec 7.6.3.4.1) */
-      x->ignore_sequence_bounds = false;
-      x->ignore_string_bounds = false;
-      x->ignore_member_names = false;
-      x->prevent_type_widening = true;
-    }
-    else
-    {
-      x->ignore_sequence_bounds = (bool) dd->buf[srcoff + 0];
-      x->ignore_string_bounds = (bool) dd->buf[srcoff + 1];
-      x->ignore_member_names = (bool) dd->buf[srcoff + 2];
-      x->prevent_type_widening = (bool) dd->buf[srcoff + 3];
-    }
   }
+  ddsi_apply_type_consistency_kind (x);
   *flagset->present |= flag;
   return 0;
 }
@@ -591,11 +592,12 @@ static bool equal_type_consistency (const void *srcx, const void *srcy, size_t s
   dds_type_consistency_enforcement_qospolicy_t const * const x = deser_generic_src (srcx, &srcoff, plist_alignof (dds_type_consistency_enforcement_qospolicy_t));
   dds_type_consistency_enforcement_qospolicy_t const * const y = deser_generic_src (srcy, &srcoff, plist_alignof (dds_type_consistency_enforcement_qospolicy_t));
   return x->kind == y->kind
-    && x->ignore_sequence_bounds == y->ignore_sequence_bounds
-    && x->ignore_string_bounds== y->ignore_string_bounds
-    && x->ignore_member_names == y->ignore_member_names
-    && x->prevent_type_widening == y->prevent_type_widening
-    && x->force_type_validation == y->force_type_validation;
+    && x->force_type_validation == y->force_type_validation
+    && (x->kind == DDS_TYPE_CONSISTENCY_DISALLOW_TYPE_COERCION
+        || (x->ignore_sequence_bounds == y->ignore_sequence_bounds
+            && x->ignore_string_bounds == y->ignore_string_bounds
+            && x->ignore_member_names == y->ignore_member_names
+            && x->prevent_type_widening == y->prevent_type_widening));
 }
 
 static bool print_type_consistency (char * restrict *buf, size_t * restrict bufsize, const void *src, size_t srcoff)

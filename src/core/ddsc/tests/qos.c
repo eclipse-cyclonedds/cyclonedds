@@ -16,6 +16,7 @@
 #include "dds/ddsi/ddsi_plist.h"
 #include "dds/ddsi/ddsi_serdata.h"
 #include "dds__entity.h"
+#include "dds__serdata_default.h"
 #include "ddsi__participant.h"
 #include "ddsi__plist.h"
 #include "ddsi__whc.h"
@@ -995,6 +996,56 @@ CU_Test(ddsc_qos, type_consistency, .init=qos_init, .fini=qos_fini)
     CU_ASSERT_EQ_FATAL (p.ignore_member_names, g_pol_type_consistency_enforcement.ignore_member_names);
     CU_ASSERT_EQ_FATAL (p.prevent_type_widening, g_pol_type_consistency_enforcement.prevent_type_widening);
     CU_ASSERT_EQ_FATAL (p.force_type_validation, g_pol_type_consistency_enforcement.force_type_validation);
+}
+
+CU_Test (ddsc_qos, type_consistency_equal)
+{
+  dds_qos_t *a = dds_create_qos (), *b = dds_create_qos ();
+  const dds_type_consistency_kind_t kinds[] = {
+    DDS_TYPE_CONSISTENCY_ALLOW_TYPE_COERCION, DDS_TYPE_CONSISTENCY_DISALLOW_TYPE_COERCION
+  };
+  for (size_t i = 0; i < sizeof (kinds) / sizeof (kinds[0]); i++)
+  {
+    dds_qset_type_consistency (a, kinds[i], false, false, false, false, false);
+    dds_qset_type_consistency (b, kinds[i], false, false, false, false, false);
+    CU_ASSERT (dds_qos_equal (a, b));
+    for (unsigned option = 0; option < 5; option++)
+    {
+      dds_qset_type_consistency (b, kinds[i], option == 0, option == 1, option == 2, option == 3, option == 4);
+      CU_ASSERT_EQ (dds_qos_equal (a, b), kinds[i] == DDS_TYPE_CONSISTENCY_DISALLOW_TYPE_COERCION && option != 4);
+    }
+  }
+  dds_qset_type_consistency (b, DDS_TYPE_CONSISTENCY_ALLOW_TYPE_COERCION, false, false, false, false, false);
+  CU_ASSERT (!dds_qos_equal (a, b));
+  dds_delete_qos (b);
+  dds_delete_qos (a);
+}
+
+CU_Test (ddsc_qos, reader_type_consistency_normalization)
+{
+  const dds_entity_t pp = dds_create_participant (DDS_DOMAIN_DEFAULT, NULL, NULL);
+  CU_ASSERT_GT_FATAL (pp, 0);
+  char topicname[100];
+  create_unique_topic_name ("reader_type_consistency_normalization", topicname, sizeof (topicname));
+  const dds_entity_t topic = dds_create_topic (pp, &Space_Type1_desc, topicname, NULL, NULL);
+  CU_ASSERT_GT_FATAL (topic, 0);
+  dds_qos_t *qos = dds_create_qos ();
+  dds_qset_type_consistency (qos, DDS_TYPE_CONSISTENCY_DISALLOW_TYPE_COERCION, true, true, true, false, true);
+  const dds_entity_t reader = dds_create_reader (pp, topic, qos, NULL);
+  CU_ASSERT_GT_FATAL (reader, 0);
+
+  /* The normalizer uses the effective setting. The reader reports the requested QoS. */
+  const struct ddsi_sertype *sertype;
+  CU_ASSERT_EQ_FATAL (dds_get_entity_sertype (reader, &sertype), DDS_RETCODE_OK);
+  const struct dds_sertype_default *type = (const struct dds_sertype_default *) sertype;
+  CU_ASSERT_EQ (type->normalize_flags, DDS_STREAM_NORMALIZE_FLAG_PREVENT_TYPE_WIDENING | DDS_STREAM_NORMALIZE_FLAG_REQUIRE_FULL_CONSUMPTION);
+  CU_ASSERT_EQ_FATAL (dds_get_qos (reader, qos), DDS_RETCODE_OK);
+  bool prevent_type_widening = true;
+  CU_ASSERT_FATAL (dds_qget_type_consistency (qos, NULL, NULL, NULL, NULL, &prevent_type_widening, NULL));
+  CU_ASSERT (!prevent_type_widening);
+
+  dds_delete_qos (qos);
+  CU_ASSERT_EQ (dds_delete (pp), DDS_RETCODE_OK);
 }
 
 static bool reader_discovery_type_consistency (dds_entity_t reader, dds_type_consistency_enforcement_qospolicy_t *tce)
