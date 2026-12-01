@@ -30,6 +30,7 @@
 #include "dds/ddsrt/xmlparser.h"
 #include "dds/ddsrt/io.h"
 #include "dds/ddsi/ddsi_log.h"
+#include "dds/ddsi/ddsi_xqos.h"
 #include "dds/ddsi/ddsi_unused.h"
 #include "ddsi__config_impl.h"
 #include "ddsi__misc.h"
@@ -152,6 +153,7 @@ DUPF(networkAddress);
 DUPF(networkAddresses);
 DU(ipv4);
 DUPF(allow_multicast);
+DUPF(explicit_qos);
 DUPF(boolean);
 DUPF(protocol_version);
 DUPF(vendorid_list);
@@ -249,6 +251,7 @@ DI(if_omg_security);
 #define RANGE(...) /* drop */
 #define UNIT(...) /* drop */
 #define VALUES(...) /* drop */
+#define BOOLEAN_OR_LIST(...) /* drop */
 #define MAXIMUM(...) /* drop */
 #define MINIMUM(...) /* drop */
 
@@ -294,6 +297,7 @@ static const struct cfgelem root_cfgelem = {
 #undef RANGE
 #undef UNIT
 #undef VALUES
+#undef BOOLEAN_OR_LIST
 #undef MAXIMUM
 #undef MINIMUM
 #undef NOMEMBER
@@ -781,19 +785,30 @@ static void pf_nop (UNUSED_ARG (struct ddsi_cfgst *cfgst), UNUSED_ARG (void *par
 {
 }
 
-static enum update_result do_uint32_bitset (struct ddsi_cfgst *cfgst, uint32_t *cats, const char **names, const uint32_t *codes, const char *value)
+static enum update_result do_uint64_bitset (struct ddsi_cfgst *cfgst, uint64_t *cats, const char **names, const uint64_t *codes, const char *value, bool allow_removals)
 {
   char *copy = ddsrt_strdup (value), *cursor = copy, *tok;
+  if (copy == NULL)
+    return cfg_error (cfgst, "out of memory");
   while ((tok = ddsrt_strsep (&cursor, ",")) != NULL)
   {
-    const int idx = list_index (names, tok[0] == '-' ? tok+1 : tok);
+    if (!allow_removals)
+    {
+      while (isspace ((unsigned char) *tok))
+        tok++;
+      char *end = tok + strlen (tok);
+      while (end > tok && isspace ((unsigned char) end[-1]))
+        *--end = 0;
+    }
+    const bool clear = allow_removals && tok[0] == '-';
+    const int idx = list_index (names, clear ? tok+1 : tok);
     if (idx < 0)
     {
       const enum update_result ret = cfg_error (cfgst, "'%s' in '%s' undefined", tok, value);
       ddsrt_free (copy);
       return ret;
     }
-    if (tok[0] == '-')
+    if (clear)
       *cats &= ~codes[idx];
     else
       *cats |= codes[idx];
@@ -802,7 +817,15 @@ static enum update_result do_uint32_bitset (struct ddsi_cfgst *cfgst, uint32_t *
   return URES_SUCCESS;
 }
 
-static unsigned uint32_popcnt (uint32_t x)
+static enum update_result do_uint32_bitset (struct ddsi_cfgst *cfgst, uint32_t *cats, const char **names, const uint64_t *codes, const char *value)
+{
+  uint64_t mask = *cats;
+  enum update_result ret = do_uint64_bitset (cfgst, &mask, names, codes, value, true);
+  *cats = (uint32_t) mask;
+  return ret;
+}
+
+static unsigned uint64_popcnt (uint64_t x)
 {
   unsigned n = 0;
   while (x != 0)
@@ -813,7 +836,7 @@ static unsigned uint32_popcnt (uint32_t x)
   return n;
 }
 
-static void do_print_uint32_bitset (struct ddsi_cfgst *cfgst, uint32_t mask, size_t ncodes, const char **names, const uint32_t *codes, uint32_t sources, const char *suffix)
+static void do_print_bitset (struct ddsi_cfgst *cfgst, uint64_t mask, size_t ncodes, const char **names, const uint64_t *codes, uint32_t sources, const char *suffix)
 {
   char res[256] = "";
   size_t res_offset = 0;
@@ -823,7 +846,7 @@ static void do_print_uint32_bitset (struct ddsi_cfgst *cfgst, uint32_t mask, siz
     size_t max = 0;
     for (size_t i = 0; i < ncodes; i++)
       max += 1 + strlen (names[i]);
-    max += 11; /* ,0x%x */
+    max += 19; /* comma, 0x and up to 16 hexadecimal digits */
     max += 1; /* \0 */
     assert (max <= sizeof (res));
   }
@@ -834,10 +857,10 @@ static void do_print_uint32_bitset (struct ddsi_cfgst *cfgst, uint32_t mask, siz
     unsigned pc_best = 0;
     for (size_t i = 0; i < ncodes; i++)
     {
-      uint32_t m = mask & codes[i];
+      uint64_t m = mask & codes[i];
       if (m == codes[i])
       {
-        unsigned pc = uint32_popcnt (m);
+        unsigned pc = uint64_popcnt (m);
         if (pc > pc_best)
         {
           i_best = i;
@@ -855,7 +878,7 @@ static void do_print_uint32_bitset (struct ddsi_cfgst *cfgst, uint32_t mask, siz
     }
     else
     {
-      int characters_written = snprintf (res + res_offset, sizeof(res) - res_offset, "%s0x%x", prefix, (unsigned) mask);
+      int characters_written = snprintf (res + res_offset, sizeof(res) - res_offset, "%s0x%"PRIx64, prefix, mask);
       assert(characters_written >= 0);
       res_offset += (size_t) characters_written;
       mask = 0;
@@ -1116,9 +1139,43 @@ GENERIC_ENUM_CTYPE (shm_loglevel, enum ddsi_shm_loglevel)
 static const char *tracemask_names[] = {
   "fatal", "error", "warning", "info", "config", "discovery", "data", "radmin", "timing", "traffic", "topic", "tcp", "plist", "whc", "throttle", "rhc", "content", "malformed", "typelib", "user1", "user2", "user3", "user", "trace", NULL
 };
-static const uint32_t tracemask_codes[] = {
+static const uint64_t tracemask_codes[] = {
   DDS_LC_FATAL, DDS_LC_ERROR, DDS_LC_WARNING, DDS_LC_INFO, DDS_LC_CONFIG, DDS_LC_DISCOVERY, DDS_LC_DATA, DDS_LC_RADMIN, DDS_LC_TIMING, DDS_LC_TRAFFIC, DDS_LC_TOPIC, DDS_LC_TCP, DDS_LC_PLIST, DDS_LC_WHC, DDS_LC_THROTTLE, DDS_LC_RHC, DDS_LC_CONTENT, DDS_LC_MALFORMED, DDS_LC_TYPELIB, DDS_LC_USER1, DDS_LC_USER2, DDS_LC_USER3, DDS_LC_USER, DDS_LC_ALL
 };
+
+#define EXPLICIT_QOS_CODE(name_, flag_, desc_) DDSI_QP_##flag_,
+static const uint64_t explicit_qos_codes[] = {
+  EXPLICIT_QOS_POLICIES(EXPLICIT_QOS_CODE)
+};
+#undef EXPLICIT_QOS_CODE
+
+static enum update_result uf_explicit_qos (struct ddsi_cfgst *cfgst, void *parent, struct cfgelem const * const cfgelem, UNUSED_ARG (int first), const char *value)
+{
+  uint64_t * const mask = cfg_address (cfgst, parent, cfgelem);
+  const int idx = list_index (en_boolean_vs, value);
+  if (idx >= 0)
+  {
+    *mask = en_boolean_ms[idx] ? ~DDSI_QP_UNRECOGNIZED_INCOMPATIBLE_MASK : 0;
+    return URES_SUCCESS;
+  }
+  /* ddsrt_strsep omits the final empty token. */
+  const size_t len = strlen (value);
+  if (len == 0 || value[len - 1] == ',')
+    return cfg_error (cfgst, "missing QoS policy in '%s'", value);
+  *mask = 0;
+  return do_uint64_bitset (cfgst, mask, explicit_qos_names, explicit_qos_codes, value, false);
+}
+
+static void pf_explicit_qos (struct ddsi_cfgst *cfgst, void *parent, struct cfgelem const * const cfgelem, uint32_t sources)
+{
+  const uint64_t * const mask = cfg_address (cfgst, parent, cfgelem);
+  if (*mask == ~DDSI_QP_UNRECOGNIZED_INCOMPATIBLE_MASK)
+    cfg_logelem (cfgst, sources, "true");
+  else if (*mask == 0)
+    cfg_logelem (cfgst, sources, "false");
+  else
+    do_print_bitset (cfgst, *mask, sizeof (explicit_qos_codes) / sizeof (*explicit_qos_codes), explicit_qos_names, explicit_qos_codes, sources, "");
+}
 
 static const char *en_interface_filtering_vs[] = { "off", "normal", "strict", NULL };
 static const enum ddsi_interface_filtering en_interface_filtering_ms[] = { DDSI_INTERFACE_FILTERING_OFF, DDSI_INTERFACE_FILTERING_NORMAL, DDSI_INTERFACE_FILTERING_STRICT, 0 };
@@ -1157,13 +1214,13 @@ static void pf_tracemask (struct ddsi_cfgst *cfgst, UNUSED_ARG (void *parent), U
   assert (key.e != NULL);
   if ((n = ddsrt_avl_lookup_succ_eq (&cfgst_found_treedef, &cfgst->found, &key)) != NULL && n->key.e == key.e)
     sources |= n->sources;
-  do_print_uint32_bitset (cfgst, cfgst->cfg->tracemask, sizeof (tracemask_codes) / sizeof (*tracemask_codes), tracemask_names, tracemask_codes, sources, "");
+  do_print_bitset (cfgst, cfgst->cfg->tracemask, sizeof (tracemask_codes) / sizeof (*tracemask_codes), tracemask_names, tracemask_codes, sources, "");
 }
 
 static const char *xcheck_names[] = {
   "whc", "rhc", "xevent", "all", NULL
 };
-static const uint32_t xcheck_codes[] = {
+static const uint64_t xcheck_codes[] = {
   DDSI_XCHECK_WHC, DDSI_XCHECK_RHC, DDSI_XCHECK_XEV, ~(uint32_t) 0
 };
 
@@ -1181,7 +1238,7 @@ static void pf_xcheck (struct ddsi_cfgst *cfgst, void *parent, struct cfgelem co
 #else
   const char *suffix = " [ignored]";
 #endif
-  do_print_uint32_bitset (cfgst, *p, sizeof (xcheck_codes) / sizeof (*xcheck_codes), xcheck_names, xcheck_codes, sources, suffix);
+  do_print_bitset (cfgst, *p, sizeof (xcheck_codes) / sizeof (*xcheck_codes), xcheck_names, xcheck_codes, sources, suffix);
 }
 
 #ifdef DDS_HAS_TCP_TLS
@@ -1460,10 +1517,10 @@ static void ff_networkAddresses (struct ddsi_cfgst *cfgst, void *parent, struct 
 
 #ifdef DDSRT_HAVE_SSM
 static const char *allow_multicast_names[] = { "false", "spdp", "asm", "ssm", "true", NULL };
-static const uint32_t allow_multicast_codes[] = { DDSI_AMC_FALSE, DDSI_AMC_SPDP, DDSI_AMC_ASM, DDSI_AMC_SSM, DDSI_AMC_TRUE };
+static const uint64_t allow_multicast_codes[] = { DDSI_AMC_FALSE, DDSI_AMC_SPDP, DDSI_AMC_ASM, DDSI_AMC_SSM, DDSI_AMC_TRUE };
 #else
 static const char *allow_multicast_names[] = { "false", "spdp", "asm", "true", NULL };
-static const uint32_t allow_multicast_codes[] = { DDSI_AMC_FALSE, DDSI_AMC_SPDP, DDSI_AMC_ASM, DDSI_AMC_TRUE };
+static const uint64_t allow_multicast_codes[] = { DDSI_AMC_FALSE, DDSI_AMC_SPDP, DDSI_AMC_ASM, DDSI_AMC_TRUE };
 #endif
 
 static enum update_result uf_allow_multicast (struct ddsi_cfgst *cfgst, void *parent, struct cfgelem const * const cfgelem, UNUSED_ARG(int first), const char *value)
@@ -1490,7 +1547,7 @@ static void pf_allow_multicast(struct ddsi_cfgst *cfgst, void *parent, struct cf
     cfg_logelem (cfgst, sources, "false");
   else
   {
-    do_print_uint32_bitset (cfgst, *p, sizeof (allow_multicast_codes) / sizeof (*allow_multicast_codes), allow_multicast_names, allow_multicast_codes, sources, "");
+    do_print_bitset (cfgst, *p, sizeof (allow_multicast_codes) / sizeof (*allow_multicast_codes), allow_multicast_names, allow_multicast_codes, sources, "");
   }
 }
 

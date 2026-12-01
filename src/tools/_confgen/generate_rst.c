@@ -101,7 +101,9 @@ static void printtype(
   } else if (islist(elem)) {
     assert(elem->meta.values);
     fputs("One of:\n", out);
-    if (elem->value && strlen(elem->value))
+    if (elem->meta.boolean_alternative)
+      fputs("* Boolean: true or false\n", out);
+    else if (elem->value && strlen(elem->value))
       fprintf(out, "* Keyword: %s\n", elem->value);
     fputs("* Comma-separated list of: ", out);
     for (const char **v = elem->meta.values; *v; v++) {

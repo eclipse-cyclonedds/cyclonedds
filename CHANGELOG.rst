@@ -9,6 +9,20 @@ Changelog for Eclipse Cyclone DDS
 Limitations on backwards compatibility:
 .......................................
 
+* Local readers still default to ``ALLOW_TYPE_COERCION``. Cyclone now
+  interprets an omitted type consistency policy from a discovered reader
+  as ``DISALLOW_TYPE_COERCION``, except for older Cyclone participants
+  that used omission to mean ``ALLOW_TYPE_COERCION``.
+  By default Cyclone publishes the policy explicitly for both kinds, so
+  older writers also see the reader's intended setting.
+  ``Compatibility/ExplicitlyPublishQosSetToDefault`` now accepts a
+  comma-separated list of QoS policies and defaults to ``tce`` (type
+  consistency enforcement). Existing XML ``true`` and ``false`` settings retain
+  their meanings. With ``false``, an older Cyclone writer can interpret
+  an omitted ``DISALLOW_TYPE_COERCION`` policy as allowing coercion.
+  Users of ``dds_create_domain_with_rawconfig`` can set
+  ``explicitly_publish_qos_mask`` to zero, ``UINT64_MAX``, or a mask of
+  ``DDSI_QP_*`` values.
 * The numeric value of ``DDS_DYNAMIC_MEMBER_ID_AUTO`` and
   ``DDS_DYNAMIC_MEMBER_ID_INVALID`` has changed from ``0x0f000000`` to
   ``0xf0000000``. The old value was a valid XTypes member id, contrary to the

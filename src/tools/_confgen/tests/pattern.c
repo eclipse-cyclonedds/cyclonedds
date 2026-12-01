@@ -47,3 +47,16 @@ CU_Test (confgen, list_pattern)
   check_pattern ("list", two, NULL, "((a|bb)(,(a|bb))*)|");
   check_pattern ("list", two, "default", "default|((a|bb)(,(a|bb))*)");
 }
+
+CU_Test (confgen, boolean_or_list_pattern)
+{
+  const char *names[] = { "r", "tce", NULL };
+  struct cfgelem elem = {
+    .value = "tce",
+    .meta = { .type = "list", .values = names, .boolean_alternative = true }
+  };
+  CU_ASSERT_EQ_FATAL (makepattern (&elem, NULL), 0);
+  CU_ASSERT_STREQ (elem.meta.pattern,
+                   "[tT][rR][uU][eE]|[fF][aA][lL][sS][eE]|(([rR]|[tT][cC][eE])( *, *([rR]|[tT][cC][eE]))*)");
+  free (elem.meta.pattern);
+}

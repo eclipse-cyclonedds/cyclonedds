@@ -46,8 +46,7 @@ static int ddsi_sedp_write_topic_impl (struct ddsi_writer *wr, int alive, const 
   ps.vendorid = DDSI_VENDORID_ECLIPSE;
 
   uint64_t qosdiff = ddsi_xqos_delta (xqos, defqos, ~(uint64_t)0);
-  if (gv->config.explicitly_publish_qos_set_to_default)
-    qosdiff |= ~DDSI_QP_UNRECOGNIZED_INCOMPATIBLE_MASK;
+  qosdiff |= gv->config.explicitly_publish_qos_mask & ~DDSI_QP_UNRECOGNIZED_INCOMPATIBLE_MASK;
   if (xqos)
     ddsi_xqos_mergein_missing (&ps.qos, xqos, qosdiff);
   return ddsi_write_and_fini_plist (wr, &ps, alive);

@@ -66,13 +66,66 @@ The default value is: `false`
 
 
 #### //CycloneDDS/Domain/Compatibility/ExplicitlyPublishQosSetToDefault
-Boolean
+One of:
+* Boolean: true or false
+* Comma-separated list of: ad, d, dl, do, dr, ds, ef, gd, h, lb, ll, ls, o, os, p, part, prop, r, rdl, rl, rls, tbf, tce, td, tp, ud
 
-This element specifies whether QoS settings set to default values are explicitly published in the discovery protocol. Implementations are to use the default value for QoS settings not published, which allows a significant reduction of the amount of data that needs to be exchanged for the discovery protocol, but this requires all implementations to adhere to the default values specified by the specifications.
+Selects the QoS policies to publish in discovery even when they have their default values. Use true for all policies, false for none, or a comma-separated list of policy names. The default tce explicitly advertises reader type consistency so peers with different discovery defaults use the reader's policy.
 
-When interoperability is required with an implementation that does not follow the specifications in this regard, setting this option to true will help.
+ * ad (writer data lifecycle (autodispose))
 
-The default value is: `false`
+ * d (durability)
+
+ * dl (deadline)
+
+ * do (destination order)
+
+ * dr (data representation)
+
+ * ds (durability service)
+
+ * ef (entity factory)
+
+ * gd (group data)
+
+ * h (history)
+
+ * lb (latency budget)
+
+ * ll (liveliness)
+
+ * ls (lifespan)
+
+ * o (ownership)
+
+ * os (ownership strength)
+
+ * p (presentation)
+
+ * part (partition)
+
+ * prop (property list)
+
+ * r (reliability)
+
+ * rdl (reader data lifecycle)
+
+ * rl (resource limits)
+
+ * rls (reader lifespan)
+
+ * tbf (time-based filter)
+
+ * tce (type consistency enforcement)
+
+ * td (topic data)
+
+ * tp (transport priority)
+
+ * ud (user data)
+
+
+The default value is: `tce`
 
 
 #### //CycloneDDS/Domain/Compatibility/IgnoreTypeInformation
@@ -2113,14 +2166,14 @@ While none prevents any message from being written to a DDSI2 log file.
 The categorisation of tracing output is incomplete and hence most of the verbosity levels and categories are not of much use in the current release. This is an ongoing process and here we describe the target situation rather than the current situation. Currently, the most useful verbosity levels are config, fine and finest.
 
 The default value is: `none`
-<!--- generated from ddsi_config.h[158c45a21ff482bdf9363c12efc5e5e96d0c9827] -->
-<!--- generated from ddsi_config.c[7966a1299fb24d205f99f242ee09bf48824daadb] -->
-<!--- generated from ddsi__cfgelems.h[3383bfd0af910c73f41bed190f7d377c98cc125c] -->
+<!--- generated from ddsi_config.h[a4ddbd10351819055243b76225db4045efaf6971] -->
+<!--- generated from ddsi_config.c[a225dc7d8f3108dac476b4fa75d6c39983ccb172] -->
+<!--- generated from ddsi__cfgelems.h[d3532591e404b69ad12716aed595795c7eb73bc6] -->
 <!--- generated from cfgunits.h[05f093223fce107d24dd157ebaafa351dc9df752] -->
-<!--- generated from _confgen.h[e0b7a072621df43c0e7419d52359ddf4b98b202f] -->
-<!--- generated from _confgen.c[c08a605e3ac6161fd675369a295e7637e6d653ac] -->
+<!--- generated from _confgen.h[6ce9b333d9f9482b592e5c3ee8363dcb8aa96978] -->
+<!--- generated from _confgen.c[f0cb14b75abca03c52b29273a2ef42ec1cf6f46d] -->
 <!--- generated from generate_rnc.c[b50e4b7ab1d04b2bc1d361a0811247c337b74934] -->
-<!--- generated from generate_md.c[789b92e422631684352909cfb8bf43f6ceb16a01] -->
-<!--- generated from generate_rst.c[3c4b523fbb57c8e4a7e247379d06a8021ccc21c4] -->
+<!--- generated from generate_md.c[a5a9b085954eb5494de92569b6a50d6bab1e1aa1] -->
+<!--- generated from generate_rst.c[ef97dd2990615226928076cef32e5bfd5581ee50] -->
 <!--- generated from generate_xsd.c[9bb91084fff7495aee9c025db3108549a0141957] -->
-<!--- generated from generate_defconfig.c[ab6586fcd43cc01814507db687575914686943dc] -->
+<!--- generated from generate_defconfig.c[1bb44008be066c7e0dc46457266639f9ad663ff0] -->
