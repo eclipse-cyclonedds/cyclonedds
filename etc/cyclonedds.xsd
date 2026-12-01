@@ -95,13 +95,45 @@ CycloneDDS configuration</xs:documentation>
 &lt;p&gt;The default value is: &lt;code&gt;false&lt;/code&gt;&lt;/p&gt;</xs:documentation>
     </xs:annotation>
   </xs:element>
-  <xs:element name="ExplicitlyPublishQosSetToDefault" type="xs:boolean">
+  <xs:element name="ExplicitlyPublishQosSetToDefault">
     <xs:annotation>
       <xs:documentation>
-&lt;p&gt;This element specifies whether QoS settings set to default values are explicitly published in the discovery protocol. Implementations are to use the default value for QoS settings not published, which allows a significant reduction of the amount of data that needs to be exchanged for the discovery protocol, but this requires all implementations to adhere to the default values specified by the specifications.&lt;/p&gt;
-&lt;p&gt;When interoperability is required with an implementation that does not follow the specifications in this regard, setting this option to true will help.&lt;/p&gt;
-&lt;p&gt;The default value is: &lt;code&gt;false&lt;/code&gt;&lt;/p&gt;</xs:documentation>
+&lt;p&gt;Selects the QoS policies to publish in discovery even when they have their default values. Use &lt;i&gt;true&lt;/i&gt; for all policies, &lt;i&gt;false&lt;/i&gt; for none, or a comma-separated list of policy names. The default &lt;i&gt;tce&lt;/i&gt; explicitly advertises reader type consistency so peers with different discovery defaults use the reader's policy.&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;i&gt;ad&lt;/i&gt; (writer data lifecycle (autodispose))&lt;/li&gt;
+&lt;li&gt;&lt;i&gt;d&lt;/i&gt; (durability)&lt;/li&gt;
+&lt;li&gt;&lt;i&gt;dl&lt;/i&gt; (deadline)&lt;/li&gt;
+&lt;li&gt;&lt;i&gt;do&lt;/i&gt; (destination order)&lt;/li&gt;
+&lt;li&gt;&lt;i&gt;dr&lt;/i&gt; (data representation)&lt;/li&gt;
+&lt;li&gt;&lt;i&gt;ds&lt;/i&gt; (durability service)&lt;/li&gt;
+&lt;li&gt;&lt;i&gt;ef&lt;/i&gt; (entity factory)&lt;/li&gt;
+&lt;li&gt;&lt;i&gt;gd&lt;/i&gt; (group data)&lt;/li&gt;
+&lt;li&gt;&lt;i&gt;h&lt;/i&gt; (history)&lt;/li&gt;
+&lt;li&gt;&lt;i&gt;lb&lt;/i&gt; (latency budget)&lt;/li&gt;
+&lt;li&gt;&lt;i&gt;ll&lt;/i&gt; (liveliness)&lt;/li&gt;
+&lt;li&gt;&lt;i&gt;ls&lt;/i&gt; (lifespan)&lt;/li&gt;
+&lt;li&gt;&lt;i&gt;o&lt;/i&gt; (ownership)&lt;/li&gt;
+&lt;li&gt;&lt;i&gt;os&lt;/i&gt; (ownership strength)&lt;/li&gt;
+&lt;li&gt;&lt;i&gt;p&lt;/i&gt; (presentation)&lt;/li&gt;
+&lt;li&gt;&lt;i&gt;part&lt;/i&gt; (partition)&lt;/li&gt;
+&lt;li&gt;&lt;i&gt;prop&lt;/i&gt; (property list)&lt;/li&gt;
+&lt;li&gt;&lt;i&gt;r&lt;/i&gt; (reliability)&lt;/li&gt;
+&lt;li&gt;&lt;i&gt;rdl&lt;/i&gt; (reader data lifecycle)&lt;/li&gt;
+&lt;li&gt;&lt;i&gt;rl&lt;/i&gt; (resource limits)&lt;/li&gt;
+&lt;li&gt;&lt;i&gt;rls&lt;/i&gt; (reader lifespan)&lt;/li&gt;
+&lt;li&gt;&lt;i&gt;tbf&lt;/i&gt; (time-based filter)&lt;/li&gt;
+&lt;li&gt;&lt;i&gt;tce&lt;/i&gt; (type consistency enforcement)&lt;/li&gt;
+&lt;li&gt;&lt;i&gt;td&lt;/i&gt; (topic data)&lt;/li&gt;
+&lt;li&gt;&lt;i&gt;tp&lt;/i&gt; (transport priority)&lt;/li&gt;
+&lt;li&gt;&lt;i&gt;ud&lt;/i&gt; (user data)&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;The default value is: &lt;code&gt;tce&lt;/code&gt;&lt;/p&gt;</xs:documentation>
     </xs:annotation>
+    <xs:simpleType>
+      <xs:restriction base="xs:token">
+        <xs:pattern value="[tT][rR][uU][eE]|[fF][aA][lL][sS][eE]|(([aA][dD]|[dD]|[dD][lL]|[dD][oO]|[dD][rR]|[dD][sS]|[eE][fF]|[gG][dD]|[hH]|[lL][bB]|[lL][lL]|[lL][sS]|[oO]|[oO][sS]|[pP]|[pP][aA][rR][tT]|[pP][rR][oO][pP]|[rR]|[rR][dD][lL]|[rR][lL]|[rR][lL][sS]|[tT][bB][fF]|[tT][cC][eE]|[tT][dD]|[tT][pP]|[uU][dD])( *, *([aA][dD]|[dD]|[dD][lL]|[dD][oO]|[dD][rR]|[dD][sS]|[eE][fF]|[gG][dD]|[hH]|[lL][bB]|[lL][lL]|[lL][sS]|[oO]|[oO][sS]|[pP]|[pP][aA][rR][tT]|[pP][rR][oO][pP]|[rR]|[rR][dD][lL]|[rR][lL]|[rR][lL][sS]|[tT][bB][fF]|[tT][cC][eE]|[tT][dD]|[tT][pP]|[uU][dD]))*)"/>
+      </xs:restriction>
+    </xs:simpleType>
   </xs:element>
   <xs:element name="IgnoreTypeInformation" type="xs:boolean">
     <xs:annotation>
@@ -2158,14 +2190,14 @@ MIIEpAIBAAKCAQEA3HIh...AOBaaqSV37XBUJg==&lt;br&gt;
     </xs:restriction>
   </xs:simpleType>
 </xs:schema>
-<!--- generated from ddsi_config.h[158c45a21ff482bdf9363c12efc5e5e96d0c9827] -->
-<!--- generated from ddsi_config.c[7966a1299fb24d205f99f242ee09bf48824daadb] -->
-<!--- generated from ddsi__cfgelems.h[3383bfd0af910c73f41bed190f7d377c98cc125c] -->
+<!--- generated from ddsi_config.h[a4ddbd10351819055243b76225db4045efaf6971] -->
+<!--- generated from ddsi_config.c[a225dc7d8f3108dac476b4fa75d6c39983ccb172] -->
+<!--- generated from ddsi__cfgelems.h[d3532591e404b69ad12716aed595795c7eb73bc6] -->
 <!--- generated from cfgunits.h[05f093223fce107d24dd157ebaafa351dc9df752] -->
-<!--- generated from _confgen.h[e0b7a072621df43c0e7419d52359ddf4b98b202f] -->
-<!--- generated from _confgen.c[c08a605e3ac6161fd675369a295e7637e6d653ac] -->
+<!--- generated from _confgen.h[6ce9b333d9f9482b592e5c3ee8363dcb8aa96978] -->
+<!--- generated from _confgen.c[f0cb14b75abca03c52b29273a2ef42ec1cf6f46d] -->
 <!--- generated from generate_rnc.c[b50e4b7ab1d04b2bc1d361a0811247c337b74934] -->
-<!--- generated from generate_md.c[789b92e422631684352909cfb8bf43f6ceb16a01] -->
-<!--- generated from generate_rst.c[3c4b523fbb57c8e4a7e247379d06a8021ccc21c4] -->
+<!--- generated from generate_md.c[a5a9b085954eb5494de92569b6a50d6bab1e1aa1] -->
+<!--- generated from generate_rst.c[ef97dd2990615226928076cef32e5bfd5581ee50] -->
 <!--- generated from generate_xsd.c[9bb91084fff7495aee9c025db3108549a0141957] -->
-<!--- generated from generate_defconfig.c[ab6586fcd43cc01814507db687575914686943dc] -->
+<!--- generated from generate_defconfig.c[1bb44008be066c7e0dc46457266639f9ad663ff0] -->

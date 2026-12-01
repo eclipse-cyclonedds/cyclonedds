@@ -197,8 +197,7 @@ static int sedp_write_endpoint_impl
 #endif
 
     qosdiff = ddsi_xqos_delta (xqos, defqos, ~(uint64_t)0);
-    if (gv->config.explicitly_publish_qos_set_to_default)
-      qosdiff |= ~DDSI_QP_UNRECOGNIZED_INCOMPATIBLE_MASK;
+    qosdiff |= gv->config.explicitly_publish_qos_mask & ~DDSI_QP_UNRECOGNIZED_INCOMPATIBLE_MASK;
 
     struct add_locator_to_ps_arg arg;
     arg.gv = gv;

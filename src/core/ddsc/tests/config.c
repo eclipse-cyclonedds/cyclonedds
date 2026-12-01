@@ -77,6 +77,43 @@ CU_Test (ddsc_config, simple_udp, .init = ddsrt_init, .fini = ddsrt_fini)
   CU_ASSERT_GT_FATAL (participant, 0);
 }
 
+CU_Test (ddsc_config, explicit_qos)
+{
+  static const struct {
+    const char *value;
+    uint64_t expected;
+  } cases[] = {
+    { "true", ~DDSI_QP_UNRECOGNIZED_INCOMPATIBLE_MASK },
+    { "FALSE", 0 },
+    { "tce", DDSI_QP_TYPE_CONSISTENCY_ENFORCEMENT },
+    { "d ,  DL,\tdr", DDSI_QP_DURABILITY | DDSI_QP_DEADLINE | DDSI_QP_DATA_REPRESENTATION }
+  };
+  struct ddsi_config defaults;
+  ddsi_config_init_default (&defaults);
+  CU_ASSERT_EQ (defaults.explicitly_publish_qos_mask, DDSI_QP_TYPE_CONSISTENCY_ENFORCEMENT);
+  for (size_t i = 0; i < sizeof (cases) / sizeof (cases[0]); i++)
+  {
+    char config[256];
+    snprintf (config, sizeof (config), "<General><Transport>none</Transport></General>"
+              "<Compatibility><ExplicitlyPublishQosSetToDefault>%s</ExplicitlyPublishQosSetToDefault></Compatibility>", cases[i].value);
+    dds_entity_t domain = dds_create_domain (0, config);
+    CU_ASSERT_GT_FATAL (domain, 0);
+    CU_ASSERT_EQ (get_domaingv (domain)->config.explicitly_publish_qos_mask, cases[i].expected);
+    CU_ASSERT_EQ_FATAL (dds_delete (domain), DDS_RETCODE_OK);
+  }
+  const char *invalid[] = { "tce,unknown", "true,tce", "tce,false", "-tce", ",tce", "tce,", "r,,dl" };
+  for (size_t i = 0; i < sizeof (invalid) / sizeof (invalid[0]); i++)
+  {
+    char config[256];
+    snprintf (config, sizeof (config), "<General><Transport>none</Transport></General>"
+              "<Compatibility><ExplicitlyPublishQosSetToDefault>%s</ExplicitlyPublishQosSetToDefault></Compatibility>", invalid[i]);
+    dds_entity_t domain = dds_create_domain (0, config);
+    CU_ASSERT_LT (domain, 0);
+    if (domain > 0)
+      CU_ASSERT_EQ_FATAL (dds_delete (domain), DDS_RETCODE_OK);
+  }
+}
+
 CU_Test (ddsc_config, fakeudp_alternate_interface_names, .init = ddsrt_init, .fini = ddsrt_fini)
 {
 #ifndef DDS_HAS_FAKEUDP

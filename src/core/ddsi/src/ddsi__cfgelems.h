@@ -1072,6 +1072,39 @@ static struct cfgelem threads_cfgelems[] = {
   END_MARKER
 };
 
+/* Discovery QoS policy names shared by the parser, schema and manual. */
+#define EXPLICIT_QOS_POLICIES(F) \
+  F("ad", ADLINK_WRITER_DATA_LIFECYCLE, "writer data lifecycle (autodispose)") \
+  F("d", DURABILITY, "durability") \
+  F("dl", DEADLINE, "deadline") \
+  F("do", DESTINATION_ORDER, "destination order") \
+  F("dr", DATA_REPRESENTATION, "data representation") \
+  F("ds", DURABILITY_SERVICE, "durability service") \
+  F("ef", ADLINK_ENTITY_FACTORY, "entity factory") \
+  F("gd", GROUP_DATA, "group data") \
+  F("h", HISTORY, "history") \
+  F("lb", LATENCY_BUDGET, "latency budget") \
+  F("ll", LIVELINESS, "liveliness") \
+  F("ls", LIFESPAN, "lifespan") \
+  F("o", OWNERSHIP, "ownership") \
+  F("os", OWNERSHIP_STRENGTH, "ownership strength") \
+  F("p", PRESENTATION, "presentation") \
+  F("part", PARTITION, "partition") \
+  F("prop", PROPERTY_LIST, "property list") \
+  F("r", RELIABILITY, "reliability") \
+  F("rdl", ADLINK_READER_DATA_LIFECYCLE, "reader data lifecycle") \
+  F("rl", RESOURCE_LIMITS, "resource limits") \
+  F("rls", ADLINK_READER_LIFESPAN, "reader lifespan") \
+  F("tbf", TIME_BASED_FILTER, "time-based filter") \
+  F("tce", TYPE_CONSISTENCY_ENFORCEMENT, "type consistency enforcement") \
+  F("td", TOPIC_DATA, "topic data") \
+  F("tp", TRANSPORT_PRIORITY, "transport priority") \
+  F("ud", USER_DATA, "user data")
+#define EXPLICIT_QOS_NAME(name_, flag_, desc_) name_,
+#define EXPLICIT_QOS_DESCRIPTION(name_, flag_, desc_) "<li><i>" name_ "</i> (" desc_ ")</li>\n"
+
+static const char *explicit_qos_names[] = { EXPLICIT_QOS_POLICIES(EXPLICIT_QOS_NAME) NULL };
+
 static struct cfgelem compatibility_cfgelems[] = {
   ENUM("StandardsConformance", NULL, 1, "lax",
     MEMBER(standards_conformance),
@@ -1095,21 +1128,17 @@ static struct cfgelem compatibility_cfgelems[] = {
       "standard in areas that other implementations do not adhere to, even "
       "though there is no good reason not to.</li></ul>"),
     VALUES("lax","strict","pedantic")),
-  BOOL("ExplicitlyPublishQosSetToDefault", NULL, 1, "false",
-    MEMBER(explicitly_publish_qos_set_to_default),
-    FUNCTIONS(0, uf_boolean, 0, pf_boolean),
+  LIST("ExplicitlyPublishQosSetToDefault", NULL, 1, "tce",
+    MEMBER(explicitly_publish_qos_mask),
+    FUNCTIONS(0, uf_explicit_qos, 0, pf_explicit_qos),
     DESCRIPTION(
-      "<p>This element specifies whether QoS settings set to default values "
-      "are explicitly published in the discovery protocol. Implementations "
-      "are to use the default value for QoS settings not published, which "
-      "allows a significant reduction of the amount of data that needs to be "
-      "exchanged for the discovery protocol, but this requires all "
-      "implementations to adhere to the default values specified by the "
-      "specifications.</p>\n"
-      "<p>When interoperability is required with an implementation that does "
-      "not follow the specifications in this regard, setting this option to "
-      "true will help.</p>"
-    )),
+      "<p>Selects the QoS policies to publish in discovery even when they "
+      "have their default values. Use <i>true</i> for all policies, "
+      "<i>false</i> for none, or a comma-separated list of policy names. "
+      "The default <i>tce</i> explicitly advertises reader type consistency "
+      "so peers with different discovery defaults use the reader's policy.</p>\n"
+      "<ul>\n" EXPLICIT_QOS_POLICIES(EXPLICIT_QOS_DESCRIPTION) "</ul>"),
+    BOOLEAN_OR_LIST(explicit_qos_names)),
   ENUM("ManySocketsMode", NULL, 1, "single",
     MEMBER(many_sockets_mode),
     FUNCTIONS(0, uf_many_sockets_mode, 0, pf_many_sockets_mode),

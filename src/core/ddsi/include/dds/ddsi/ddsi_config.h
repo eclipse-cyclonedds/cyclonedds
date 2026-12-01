@@ -447,7 +447,7 @@ struct ddsi_config
 
   /* compability options */
   enum ddsi_standards_conformance standards_conformance;
-  int explicitly_publish_qos_set_to_default;
+  uint64_t explicitly_publish_qos_mask; /* DDSI_QP_* mask, 0 for none, UINT64_MAX for all */
   enum ddsi_many_sockets_mode many_sockets_mode;
   int assume_rti_has_pmd_endpoints;
   ddsi_protocol_version_t protocol_version;

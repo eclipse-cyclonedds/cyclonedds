@@ -187,10 +187,9 @@ void ddsi_get_participant_builtin_topic_data (const struct ddsi_participant *pp,
   }
 #endif
 
-  /* Participant QoS's insofar as they are set, different from the default, and mapped to the SPDP data, rather than to the Adlink-specific CMParticipant endpoint. */
+  /* Liveliness is handled separately in SPDP and is never forced by the mask. */
   qosdiff = ddsi_xqos_delta (&pp->plist->qos, &ddsi_default_qos_participant, DDSI_QP_USER_DATA | DDSI_QP_ENTITY_NAME | DDSI_QP_PROPERTY_LIST | DDSI_QP_LIVELINESS);
-  if (gv->config.explicitly_publish_qos_set_to_default)
-    qosdiff |= ~(DDSI_QP_UNRECOGNIZED_INCOMPATIBLE_MASK | DDSI_QP_LIVELINESS);
+  qosdiff |= gv->config.explicitly_publish_qos_mask & ~(DDSI_QP_UNRECOGNIZED_INCOMPATIBLE_MASK | DDSI_QP_LIVELINESS);
 
   assert (dst->qos.present == 0);
   ddsi_plist_mergein_missing (dst, pp->plist, 0, qosdiff);

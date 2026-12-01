@@ -102,6 +102,13 @@ void gendef_pf_networkAddresses (FILE *out, void *parent, struct cfgelem const *
   }
 }
 
+void gendef_pf_explicit_qos (FILE *out, void *parent, struct cfgelem const * const cfgelem)
+{
+  const uint64_t *p = cfg_address (parent, cfgelem);
+  if (*p != 0)
+    fprintf (out, "  cfg->%s = UINT64_C (%"PRIu64");\n", cfgelem->membername, *p);
+}
+
 void gendef_pf_tracemask (FILE *out, void *parent, struct cfgelem const * const cfgelem)
 {
   /* tracemask is a bit bizarre: it has no member name ... all that has to do with Verbosity and Category
