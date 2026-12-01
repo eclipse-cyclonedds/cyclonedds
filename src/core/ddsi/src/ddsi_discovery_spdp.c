@@ -153,7 +153,7 @@ void ddsi_get_participant_builtin_topic_data (const struct ddsi_participant *pp,
     dst->present |= PP_ADLINK_PARTICIPANT_VERSION_INFO;
     memset (&dst->adlink_participant_version_info, 0, sizeof (dst->adlink_participant_version_info));
     dst->adlink_participant_version_info.version = 0;
-    dst->adlink_participant_version_info.flags = 0;
+    dst->adlink_participant_version_info.flags = DDSI_CYCLONE_FL_DISCOVERY_TCE_DISALLOW;
 #if DDSRT_HAVE_GETHOSTNAME
     if (ddsrt_gethostname(node, sizeof(node)-1) < 0)
 #endif

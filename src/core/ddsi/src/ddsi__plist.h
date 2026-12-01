@@ -89,6 +89,8 @@ struct ddsi_xmsg;
 /* SUPPORTS_STATUSINFOX: when set, also means any combination of
    write/unregister/dispose supported */
 
+/* Cyclone uses the DDS-XTypes DISALLOW default for an omitted reader TCE policy. */
+#define DDSI_CYCLONE_FL_DISCOVERY_TCE_DISALLOW    (1u << 6)
 
 #ifdef DDS_HAS_SECURITY
 
