@@ -31,7 +31,12 @@
 #define DDS_DOMAINID2 1
 #define DDS_DOMAINID3 2
 
-#define DDS_CONFIG_NO_PORT_GAIN "${CYCLONEDDS_URI}${CYCLONEDDS_URI:+,}<Discovery><ExternalDomainId>0</ExternalDomainId><EnableTopicDiscoveryEndpoints>true</EnableTopicDiscoveryEndpoints></Discovery>"
+/* Keep the fixture's domains together without sharing discovery with parallel tests. */
+#define DDS_CONFIG_NO_PORT_GAIN \
+  "${CYCLONEDDS_URI}${CYCLONEDDS_URI:+,}<Discovery>" \
+  "<ExternalDomainId>0</ExternalDomainId>" \
+  "<Tag>topic_find_global_${CYCLONEDDS_PID}</Tag>" \
+  "<EnableTopicDiscoveryEndpoints>true</EnableTopicDiscoveryEndpoints></Discovery>"
 
 static dds_entity_t g_domain1 = 0;
 static dds_entity_t g_participant1 = 0;
