@@ -445,7 +445,13 @@ void ddsi_handle_sedp_alive_endpoint (const struct ddsi_receiver_state *rst, dds
 
   xqos = &datap->qos;
   if (sedp_kind == SEDP_KIND_READER)
-    ddsi_xqos_mergein_missing (xqos, &ddsi_default_qos_reader_discovery, ~(uint64_t)0);
+  {
+    /* Older Cyclone readers omitted ALLOW_TYPE_COERCION from discovery. */
+    const bool legacy_cyclone = ddsi_vendor_is_eclipse (proxypp->vendor) &&
+      (!(proxypp->plist->present & PP_ADLINK_PARTICIPANT_VERSION_INFO) ||
+       !(proxypp->plist->adlink_participant_version_info.flags & DDSI_CYCLONE_FL_DISCOVERY_TCE_DISALLOW));
+    ddsi_xqos_mergein_missing (xqos, legacy_cyclone ? &ddsi_default_qos_reader : &ddsi_default_qos_reader_discovery, ~(uint64_t)0);
+  }
   else if (sedp_kind == SEDP_KIND_WRITER)
   {
     ddsi_xqos_mergein_missing (xqos, &ddsi_default_qos_writer, ~(uint64_t)0);
