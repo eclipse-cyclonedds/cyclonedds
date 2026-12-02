@@ -323,9 +323,10 @@ static void respond_to_spdp (const struct ddsi_domaingv *gv, const ddsi_guid_t *
   ddsi_entidx_enum_participant_fini (&est);
 }
 
-static void handle_spdp_dead (const struct ddsi_receiver_state *rst, ddsi_entityid_t pwr_entityid, ddsrt_wctime_t timestamp, const ddsi_plist_t *datap, unsigned statusinfo)
+static void handle_spdp_dead (const struct ddsi_receiver_state *rst, const struct ddsi_proxy_writer *pwr, ddsi_entityid_t pwr_entityid, ddsrt_wctime_t timestamp, const ddsi_plist_t *datap, unsigned statusinfo)
 {
   struct ddsi_domaingv * const gv = rst->gv;
+  const ddsi_guid_t pwr_guid = { .prefix = rst->src_guid_prefix, .entityid = pwr_entityid };
   ddsi_guid_t guid;
 
   GVLOGDISC ("SPDP ST%x", statusinfo);
@@ -335,7 +336,7 @@ static void handle_spdp_dead (const struct ddsi_receiver_state *rst, ddsi_entity
     guid = datap->participant_guid;
     GVLOGDISC (" %"PRIx32":%"PRIx32":%"PRIx32":%"PRIx32, PGUID (guid));
     assert (guid.entityid.u == DDSI_ENTITYID_PARTICIPANT);
-    if (ddsi_is_proxy_participant_deletion_allowed(gv, &guid, pwr_entityid))
+    if (ddsi_is_proxy_participant_deletion_allowed (gv, &guid, &pwr_guid, pwr))
     {
       if (ddsi_delete_proxy_participant_by_guid (gv, &guid, timestamp, false) < 0)
       {
@@ -658,7 +659,7 @@ static enum handle_spdp_result handle_spdp_alive (const struct ddsi_receiver_sta
   }
 }
 
-void ddsi_handle_spdp (const struct ddsi_receiver_state *rst, ddsi_entityid_t pwr_entityid, ddsi_seqno_t seq, const struct ddsi_serdata *serdata)
+void ddsi_handle_spdp (const struct ddsi_receiver_state *rst, const struct ddsi_proxy_writer *pwr, ddsi_entityid_t pwr_entityid, ddsi_seqno_t seq, const struct ddsi_serdata *serdata)
 {
   struct ddsi_domaingv * const gv = rst->gv;
   ddsi_plist_t decoded_data;
@@ -680,7 +681,7 @@ void ddsi_handle_spdp (const struct ddsi_receiver_state *rst, ddsi_entityid_t pw
         case DDSI_STATUSINFO_DISPOSE:
         case DDSI_STATUSINFO_UNREGISTER:
         case (DDSI_STATUSINFO_DISPOSE | DDSI_STATUSINFO_UNREGISTER):
-          handle_spdp_dead (rst, pwr_entityid, serdata->timestamp, &decoded_data, serdata->statusinfo);
+          handle_spdp_dead (rst, pwr, pwr_entityid, serdata->timestamp, &decoded_data, serdata->statusinfo);
           interesting = HSR_INTERESTING;
           break;
       }

@@ -2055,23 +2055,39 @@ void ddsi_omg_security_deregister_remote_participant (struct ddsi_proxy_particip
   }
 }
 
-bool ddsi_is_proxy_participant_deletion_allowed (struct ddsi_domaingv * const gv, const struct ddsi_guid *guid, const ddsi_entityid_t pwr_entityid)
+static bool proxy_writer_requires_protection (const struct ddsi_proxy_writer *pwr)
+{
+  /* Same conditions as ddsi_security_validate_msg_decoding uses to reject
+     unprotected messages from this proxy writer */
+  return (pwr->c.security_info.security_attributes & DDSI_ENDPOINT_SECURITY_ATTRIBUTES_FLAG_IS_SUBMESSAGE_PROTECTED) ||
+         ddsi_omg_security_is_remote_rtps_protected (pwr->c.proxypp, pwr->e.guid.entityid);
+}
+
+bool ddsi_is_proxy_participant_deletion_allowed (struct ddsi_domaingv * const gv, const struct ddsi_guid *ppguid, const struct ddsi_guid *pwr_guid, const struct ddsi_proxy_writer *pwr)
 {
   struct ddsi_proxy_participant *proxypp;
 
-  assert (gv);
-  assert (guid);
+  assert (pwr == NULL || memcmp (&pwr->e.guid, pwr_guid, sizeof (*pwr_guid)) == 0);
 
-  /* TODO: Check if the proxy writer guid prefix matches that of the proxy
-   *       participant. Deletion is not allowed when they're not equal. */
+  /* Only the participant itself can dispose itself */
+  if (memcmp (&pwr_guid->prefix, &ppguid->prefix, sizeof (ppguid->prefix)) != 0)
+  {
+    GVLOGDISC (" foreign writer");
+    return false;
+  }
 
-  /* Always allow deletion from a secure proxy writer. */
-  if (pwr_entityid.u == DDSI_ENTITYID_SPDP_RELIABLE_BUILTIN_PARTICIPANT_SECURE_WRITER)
+  /* A dispose from the secure SPDP writer is trusted, but only if it was
+     received through the proxy writer and that proxy writer requires
+     protection: only then has the receive path verified that the message
+     was protected. The writer id by itself proves nothing, it can be set
+     to anything in a plain RTPS message. */
+  if (pwr_guid->entityid.u == DDSI_ENTITYID_SPDP_RELIABLE_BUILTIN_PARTICIPANT_SECURE_WRITER &&
+      pwr != NULL && proxy_writer_requires_protection (pwr))
     return true;
 
-  /* Not from a secure proxy writer.
+  /* Not from a protected secure SPDP writer.
    * Only allow deletion when proxy participant is not authenticated. */
-  proxypp = ddsi_entidx_lookup_proxy_participant_guid (gv->entity_index, guid);
+  proxypp = ddsi_entidx_lookup_proxy_participant_guid (gv->entity_index, ppguid);
   if (!proxypp)
   {
     GVLOGDISC (" unknown");
@@ -3979,7 +3995,7 @@ extern inline unsigned ddsi_determine_publication_writer(UNUSED_ARG(const struct
 extern inline unsigned ddsi_determine_topic_writer(UNUSED_ARG(const struct ddsi_topic *tp));
 #endif
 
-extern inline bool ddsi_is_proxy_participant_deletion_allowed(UNUSED_ARG(struct ddsi_domaingv * const gv), UNUSED_ARG(const struct ddsi_guid *guid), UNUSED_ARG(const ddsi_entityid_t pwr_entityid));
+extern inline bool ddsi_is_proxy_participant_deletion_allowed(UNUSED_ARG(struct ddsi_domaingv * const gv), UNUSED_ARG(const struct ddsi_guid *ppguid), UNUSED_ARG(const struct ddsi_guid *pwr_guid), UNUSED_ARG(const struct ddsi_proxy_writer *pwr));
 
 extern inline bool ddsi_omg_is_similar_participant_security_info (UNUSED_ARG(struct ddsi_participant *pp), UNUSED_ARG(struct ddsi_proxy_participant *proxypp));
 

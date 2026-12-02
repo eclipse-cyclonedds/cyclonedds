@@ -391,7 +391,7 @@ int ddsi_builtins_dqueue_handler (const struct ddsi_rsample_info *sampleinfo, co
   {
     case DDSI_ENTITYID_SPDP_BUILTIN_PARTICIPANT_WRITER:
     case DDSI_ENTITYID_SPDP_RELIABLE_BUILTIN_PARTICIPANT_SECURE_WRITER:
-      ddsi_handle_spdp (sampleinfo->rst, srcguid.entityid, sampleinfo->seq, d);
+      ddsi_handle_spdp (sampleinfo->rst, pwr, srcguid.entityid, sampleinfo->seq, d);
       break;
     case DDSI_ENTITYID_SEDP_BUILTIN_PUBLICATIONS_WRITER:
     case DDSI_ENTITYID_SEDP_BUILTIN_PUBLICATIONS_SECURE_WRITER:
