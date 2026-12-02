@@ -31,6 +31,7 @@ struct ddsi_domaingv;
 
 struct ddsi_receiver_state;
 struct ddsi_serdata;
+struct ddsi_proxy_writer;
 
 struct ddsi_participant_builtin_topic_data_locators {
   struct ddsi_locators_one def_uni[MAX_XMIT_CONNS], meta_uni[MAX_XMIT_CONNS];
@@ -42,7 +43,7 @@ void ddsi_get_participant_builtin_topic_data (const struct ddsi_participant *pp,
   ddsrt_nonnull_all;
 
 /** @component discovery */
-void ddsi_handle_spdp (const struct ddsi_receiver_state *rst, ddsi_entityid_t pwr_entityid, ddsi_seqno_t seq, const struct ddsi_serdata *serdata);
+void ddsi_handle_spdp (const struct ddsi_receiver_state *rst, const struct ddsi_proxy_writer *pwr, ddsi_entityid_t pwr_entityid, ddsi_seqno_t seq, const struct ddsi_serdata *serdata);
 
 #if defined (__cplusplus)
 }

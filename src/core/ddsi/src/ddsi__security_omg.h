@@ -435,19 +435,24 @@ void ddsi_omg_security_deregister_reader (struct ddsi_reader *rd);
  * @brief Determine if the proxy participant is allowed to be deleted by the given writer.
  * @component security_entity
  *
- * If an proxy participant is authenticated, it is only allowed to
- * to deleted when a dispose is received from the proper protected
- * discovery writer.
+ * A proxy participant can only be deleted by a dispose from one of its own
+ * SPDP writers. If the proxy participant is authenticated, it is only
+ * allowed to be deleted when the dispose was received from the protected
+ * secure SPDP writer.
  *
- * @param[in] gv           Used for tracing.
- * @param[in] guid         Guid of the proxy participant to be deleted.
- * @param[in] pwr_entityid Writer that send the dispose.
+ * @param[in] gv        Used for tracing.
+ * @param[in] ppguid    Guid of the proxy participant to be deleted.
+ * @param[in] pwr_guid  Guid of the writer that sent the dispose (the source
+ *                      GUID prefix of the RTPS message and the writer id).
+ * @param[in] pwr       Proxy writer through which the dispose was received
+ *                      (and against which the receive path validated it), or
+ *                      NULL if there was none.
  *
  * @returns bool
  * @retval true   The proxy participant may be deleted.
  * @retval false  The proxy participant may not be deleted by this writer.
  */
-bool ddsi_is_proxy_participant_deletion_allowed(struct ddsi_domaingv * const gv, const struct ddsi_guid *guid, const ddsi_entityid_t pwr_entityid);
+bool ddsi_is_proxy_participant_deletion_allowed(struct ddsi_domaingv * const gv, const struct ddsi_guid *ppguid, const struct ddsi_guid *pwr_guid, const struct ddsi_proxy_writer *pwr);
 
 /**
  * @brief Determine if the messages, related to the given remote entity, are RTPS protected or not.
@@ -1157,7 +1162,7 @@ inline unsigned ddsi_determine_topic_writer(UNUSED_ARG(const struct ddsi_topic *
 }
 #endif
 
-inline bool ddsi_is_proxy_participant_deletion_allowed(UNUSED_ARG(struct ddsi_domaingv * const gv), UNUSED_ARG(const struct ddsi_guid *guid), UNUSED_ARG(const ddsi_entityid_t pwr_entityid))
+inline bool ddsi_is_proxy_participant_deletion_allowed(UNUSED_ARG(struct ddsi_domaingv * const gv), UNUSED_ARG(const struct ddsi_guid *ppguid), UNUSED_ARG(const struct ddsi_guid *pwr_guid), UNUSED_ARG(const struct ddsi_proxy_writer *pwr))
 {
   return true;
 }
