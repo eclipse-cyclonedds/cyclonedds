@@ -26,8 +26,19 @@
 #define MODE_SELECT 2
 #define MODE_WFMEVS 3
 #define MODE_EPOLL  4
+#define MODE_POLL   5
 
-#if defined __APPLE__
+/* MODE_SEL may be predefined to force a particular backend, which is used in
+   the test suite to exercise backends that are otherwise only selected on
+   platforms that are not part of the regular CI */
+#ifndef MODE_SEL
+
+#if defined __QNXNTO__
+/* QNX permits a process to have up to 1000 file descriptors by default, which
+   exceeds the default FD_SETSIZE.  select() cannot handle descriptors with a
+   value >= FD_SETSIZE, so use poll() instead, which has no such restriction. */
+#define MODE_SEL MODE_POLL
+#elif defined __APPLE__
 #define MODE_SEL MODE_KQUEUE
 #elif defined __linux
 #define MODE_SEL MODE_EPOLL
@@ -36,6 +47,8 @@
 #else
 #define MODE_SEL MODE_SELECT
 #endif
+
+#endif /* MODE_SEL */
 
 #if MODE_SEL == MODE_KQUEUE
 
@@ -766,6 +779,235 @@ int ddsi_sock_waitset_next_event (struct ddsi_sock_waitset_ctx * ctx, struct dds
     *conn = ctx->conns[idx];
     return idx - 1;
   }
+}
+
+#elif MODE_SEL == MODE_POLL
+
+#include <unistd.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+
+struct entry
+{
+  int fd;                         /* -1 if free */
+  struct ddsi_tran_conn * conn;   /* NULL for the trigger pipe */
+};
+
+struct ddsi_sock_waitset_ctx
+{
+  struct pollfd * pfds;           /* compacted copy of the descriptors to wait on */
+  struct entry * evs;             /* matching entries, in the same order as pfds */
+  uint32_t n;                     /* number of descriptors in pfds/evs */
+  uint32_t sz;                    /* allocated size of pfds/evs */
+  uint32_t index;                 /* cursor for enumerating */
+};
+
+struct ddsi_sock_waitset
+{
+  int pipe[2];                    /* pipe used for triggering */
+  ddsrt_atomic_uint32_t sz;       /* allocated size of entries */
+  struct entry * entries;         /* entries[0] is the trigger pipe */
+  struct ddsi_sock_waitset_ctx ctx; /* set of descriptors being handled */
+  ddsrt_mutex_t lock;             /* for add/delete */
+};
+
+static int add_entry_locked (struct ddsi_sock_waitset * ws, struct ddsi_tran_conn * conn, int fd)
+{
+  uint32_t idx, sz;
+  assert (fd >= 0);
+  sz = ddsrt_atomic_ld32 (&ws->sz);
+  for (idx = 0; idx < sz; idx++)
+  {
+    if (ws->entries[idx].fd >= 0 && ws->entries[idx].conn == conn)
+      return 0;
+  }
+  for (idx = 0; idx < sz; idx++)
+    if (ws->entries[idx].fd < 0)
+      break;
+  if (idx == sz)
+  {
+    const uint32_t newsz = sz + WAITSET_DELTA;
+    ws->entries = ddsrt_realloc (ws->entries, newsz * sizeof (*ws->entries));
+    for (uint32_t i = sz; i < newsz; i++)
+    {
+      ws->entries[i].fd = -1;
+      ws->entries[i].conn = NULL;
+    }
+    ddsrt_atomic_st32 (&ws->sz, newsz);
+  }
+  ws->entries[idx].fd = fd;
+  ws->entries[idx].conn = conn;
+  return 1;
+}
+
+struct ddsi_sock_waitset * ddsi_sock_waitset_new (void)
+{
+  const uint32_t sz = WAITSET_DELTA;
+  struct ddsi_sock_waitset * ws;
+  uint32_t i;
+  if ((ws = ddsrt_malloc (sizeof (*ws))) == NULL)
+    return NULL;
+  ddsrt_atomic_st32 (&ws->sz, sz);
+  if ((ws->entries = ddsrt_malloc (sz * sizeof (*ws->entries))) == NULL)
+  {
+    ddsrt_free (ws);
+    return NULL;
+  }
+  for (i = 0; i < sz; i++)
+  {
+    ws->entries[i].fd = -1;
+    ws->entries[i].conn = NULL;
+  }
+  ws->ctx.pfds = NULL;
+  ws->ctx.evs = NULL;
+  ws->ctx.n = 0;
+  ws->ctx.sz = 0;
+  ws->ctx.index = 0;
+  if (pipe (ws->pipe) == -1)
+    goto fail_pipe;
+  if (add_entry_locked (ws, NULL, ws->pipe[0]) < 0)
+    goto fail_add;
+  assert (ws->entries[0].fd == ws->pipe[0]);
+  for (i = 0; i < 2; i++)
+    (void) fcntl (ws->pipe[i], F_SETFD, fcntl (ws->pipe[i], F_GETFD) | FD_CLOEXEC);
+  ddsrt_mutex_init (&ws->lock);
+  return ws;
+
+fail_add:
+  close (ws->pipe[0]);
+  close (ws->pipe[1]);
+fail_pipe:
+  ddsrt_free (ws->entries);
+  ddsrt_free (ws);
+  return NULL;
+}
+
+void ddsi_sock_waitset_free (struct ddsi_sock_waitset * ws)
+{
+  ddsrt_mutex_destroy (&ws->lock);
+  close (ws->pipe[0]);
+  close (ws->pipe[1]);
+  ddsrt_free (ws->entries);
+  ddsrt_free (ws->ctx.pfds);
+  ddsrt_free (ws->ctx.evs);
+  ddsrt_free (ws);
+}
+
+void ddsi_sock_waitset_trigger (struct ddsi_sock_waitset * ws)
+{
+  char buf = 0;
+  const int n = (int) write (ws->pipe[1], &buf, 1);
+  if (n != 1)
+    DDS_WARNING ("ddsi_sock_waitset_trigger: write failed on trigger pipe, errno = %d\n", errno);
+}
+
+int ddsi_sock_waitset_add (struct ddsi_sock_waitset * ws, struct ddsi_tran_conn * conn)
+{
+  int ret;
+  ddsrt_mutex_lock (&ws->lock);
+  ret = add_entry_locked (ws, conn, ddsi_conn_handle (conn));
+  ddsrt_mutex_unlock (&ws->lock);
+  return ret;
+}
+
+void ddsi_sock_waitset_purge (struct ddsi_sock_waitset * ws, unsigned index)
+{
+  uint32_t sz;
+  ddsrt_mutex_lock (&ws->lock);
+  sz = ddsrt_atomic_ld32 (&ws->sz);
+  for (uint32_t i = (uint32_t) index + 1; i < sz; i++)
+  {
+    ws->entries[i].fd = -1;
+    ws->entries[i].conn = NULL;
+  }
+  ddsrt_mutex_unlock (&ws->lock);
+}
+
+void ddsi_sock_waitset_remove (struct ddsi_sock_waitset * ws, struct ddsi_tran_conn * conn)
+{
+  uint32_t sz;
+  ddsrt_mutex_lock (&ws->lock);
+  sz = ddsrt_atomic_ld32 (&ws->sz);
+  for (uint32_t i = 1; i < sz; i++)
+  {
+    if (ws->entries[i].conn == conn)
+    {
+      ws->entries[i].fd = -1;
+      ws->entries[i].conn = NULL;
+      break;
+    }
+  }
+  ddsrt_mutex_unlock (&ws->lock);
+}
+
+static void ctx_grow (struct ddsi_sock_waitset_ctx * ctx, uint32_t sz)
+{
+  ctx->pfds = ddsrt_realloc (ctx->pfds, sz * sizeof (*ctx->pfds));
+  ctx->evs = ddsrt_realloc (ctx->evs, sz * sizeof (*ctx->evs));
+  ctx->sz = sz;
+}
+
+struct ddsi_sock_waitset_ctx * ddsi_sock_waitset_wait (struct ddsi_sock_waitset * ws)
+{
+  struct ddsi_sock_waitset_ctx * const ctx = &ws->ctx;
+  uint32_t sz, n = 0;
+  int rc;
+
+  ddsrt_mutex_lock (&ws->lock);
+  sz = ddsrt_atomic_ld32 (&ws->sz);
+  if (ctx->sz < sz)
+    ctx_grow (ctx, sz);
+  /* Copy the descriptors into a compacted poll set, so that the waiting does
+     not depend on the layout of the entries array and a concurrent add cannot
+     invalidate what we are waiting on */
+  for (uint32_t i = 0; i < sz; i++)
+  {
+    if (ws->entries[i].fd < 0)
+      continue;
+    ctx->pfds[n].fd = ws->entries[i].fd;
+    ctx->pfds[n].events = POLLIN;
+    ctx->pfds[n].revents = 0;
+    ctx->evs[n] = ws->entries[i];
+    n++;
+  }
+  ddsrt_mutex_unlock (&ws->lock);
+
+  ctx->n = n;
+  ctx->index = 0;
+  if (n == 0)
+    return NULL;
+  do {
+    rc = poll (ctx->pfds, (nfds_t) n, -1);
+  } while (rc < 0 && errno == EINTR);
+  if (rc < 0)
+  {
+    DDS_WARNING ("ddsi_sock_waitset_wait: poll failed, errno = %d\n", errno);
+    return NULL;
+  }
+  return ctx;
+}
+
+int ddsi_sock_waitset_next_event (struct ddsi_sock_waitset_ctx * ctx, struct ddsi_tran_conn ** conn)
+{
+  while (ctx->index < ctx->n)
+  {
+    const uint32_t idx = ctx->index++;
+    if (ctx->pfds[idx].revents == 0)
+      continue;
+    if (ctx->evs[idx].conn == NULL)
+    {
+      /* trigger pipe, read & try again */
+      char dummy;
+      const int n1 = (int) read (ctx->pfds[idx].fd, &dummy, 1);
+      if (n1 != 1 && errno != EAGAIN && errno != EWOULDBLOCK)
+        DDS_WARNING ("ddsi_sock_waitset_next_event: read failed on trigger pipe, errno = %d\n", errno);
+      continue;
+    }
+    *conn = ctx->evs[idx].conn;
+    return (int) (idx - 1);
+  }
+  return -1;
 }
 
 #elif MODE_SEL == MODE_SELECT

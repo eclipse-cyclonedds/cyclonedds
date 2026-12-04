@@ -11,6 +11,13 @@
 #include <stdio.h>
 #include <ctype.h>
 
+/* Define DDS_TEST_QNX_HIGH_FD when exercising the QNX backends on Linux. */
+#if defined(__QNXNTO__) || defined(DDS_TEST_QNX_HIGH_FD)
+#include <fcntl.h>
+#include <unistd.h>
+#include <sys/select.h>
+#endif
+
 #include "dds/ddsi/ddsi_protocol.h"
 #include "dds/ddsi/ddsi_thread.h"
 #include "dds/ddsrt/time.h"
@@ -27,13 +34,21 @@
 #include "ddsi__addrset.h"
 
 static ddsrt_atomic_uint32_t framing_errors;
+static ddsrt_atomic_uint32_t blocked_read_fds[2]; /* socket number plus one, indexed by domain */
 
-static void scan_for_framing_error (void *ptr, const dds_log_data_t *data)
+static void scan_tcp_log (void *ptr, const dds_log_data_t *data)
 {
   (void) ptr;
-  //tprintf ("[%"PRIu32"] %s", data->domid, data->message);
+  if (data->domid >= sizeof (blocked_read_fds) / sizeof (blocked_read_fds[0]))
+    return;
+
   if (strstr (data->message, "framing error, dropping connection") != NULL)
     ddsrt_atomic_or32 (&framing_errors, 1u << data->domid);
+
+  const char *blocked_read = strstr (data->message, "tcp blocked read: sock ");
+  int fd;
+  if (blocked_read && sscanf (blocked_read, "tcp blocked read: sock %d", &fd) == 1)
+    ddsrt_atomic_st32 (&blocked_read_fds[data->domid], (uint32_t) fd + 1);
 }
 
 static void do_tcp (void (*action) (dds_entity_t rd, dds_entity_t wr, void *arg), void *arg)
@@ -58,8 +73,8 @@ static void do_tcp (void (*action) (dds_entity_t rd, dds_entity_t wr, void *arg)
     "<Tracing><Category>trace,tcp</Category><OutputFile>stdout</OutputFile></Tracing>";
 
   ddsrt_atomic_st32 (&framing_errors, 0);
-  dds_set_log_sink (scan_for_framing_error, NULL);
-  dds_set_trace_sink (scan_for_framing_error, NULL);
+  dds_set_log_sink (scan_tcp_log, NULL);
+  dds_set_trace_sink (scan_tcp_log, NULL);
 
   // Start up a new domain listening to an ephemeral TCP port
   char *configs = NULL;
@@ -113,8 +128,8 @@ static void do_tcp (void (*action) (dds_entity_t rd, dds_entity_t wr, void *arg)
   CU_ASSERT_LT_FATAL (doms, 0);
 #endif // DDS_HAS_TCP
 
-  dds_set_log_sink (scan_for_framing_error, NULL);
-  dds_set_trace_sink (scan_for_framing_error, NULL);
+  dds_set_log_sink (scan_tcp_log, NULL);
+  dds_set_trace_sink (scan_tcp_log, NULL);
 }
 
 static void do_basic_write (dds_entity_t rd, dds_entity_t wr, void *varg)
@@ -152,11 +167,25 @@ CU_Test (ddsc_tcp, basic)
 
 struct inject_arg {
   ddsrt_iovec_t data;
+  ddsrt_iov_len_t split; /* if non-zero, number of bytes to send in the first write */
+  uint32_t min_read_fd;
 };
+
+static uint32_t wait_for_tcp_log (const ddsrt_atomic_uint32_t *flag)
+{
+  const ddsrt_mtime_t deadline = ddsrt_mtime_add_duration (ddsrt_time_monotonic (), DDS_SECS (2));
+  uint32_t value;
+  while ((value = ddsrt_atomic_ld32 (flag)) == 0 && ddsrt_time_monotonic ().v < deadline.v)
+    dds_sleepfor (DDS_MSECS (1));
+  return value;
+}
 
 static void do_inject (dds_entity_t rd, dds_entity_t wr, void *varg)
 {
   const struct inject_arg *arg = varg;
+  if (arg->min_read_fd > 0)
+    do_basic_write (rd, wr, NULL);
+
   struct ddsi_domaingv * const gvwr = get_domaingv (wr);
 
   // Find reader's proxy participant in writer's domain
@@ -176,22 +205,34 @@ static void do_inject (dds_entity_t rd, dds_entity_t wr, void *varg)
   // interfering with RTPS messages being sent in the background
   dds_domain_set_deafmute (wr, false, true, DDS_INFINITY);
 
+  dds_domainid_t rd_domain_id;
+  CU_ASSERT_EQ_FATAL (dds_get_domainid (rd, &rd_domain_id), DDS_RETCODE_OK);
+  CU_ASSERT_LT_FATAL (rd_domain_id, sizeof (blocked_read_fds) / sizeof (blocked_read_fds[0]));
+
   DDSI_DECL_TRAN_WRITE_MSGFRAGS_PTR(mf, 1);
   mf->niov = 1;
   mf->iov[0] = arg->data;
-  ddsi_conn_write (xloc.conn, &xloc.c, mf, 0, NULL);
+  if (arg->split > 0 && arg->split < arg->data.iov_len)
+  {
+    // Send the remainder only after the receiver has reached its TCP read wait.
+    ddsrt_atomic_st32 (&blocked_read_fds[rd_domain_id], 0);
+    mf->iov[0].iov_len = arg->split;
+    CU_ASSERT_EQ (ddsi_conn_write (xloc.conn, &xloc.c, mf, 0, NULL), DDS_RETCODE_OK);
+    const uint32_t fd_plus_one = wait_for_tcp_log (&blocked_read_fds[rd_domain_id]);
+    CU_ASSERT_GT (fd_plus_one, arg->min_read_fd);
+    mf->iov[0].iov_base = (char *) arg->data.iov_base + arg->split;
+    mf->iov[0].iov_len = arg->data.iov_len - arg->split;
+    ddsi_conn_write (xloc.conn, &xloc.c, mf, 0, NULL);
+  }
+  else
+  {
+    ddsi_conn_write (xloc.conn, &xloc.c, mf, 0, NULL);
+  }
 
-  // logger should
-  dds_domainid_t rd_domain_id;
-  dds_return_t rc;
-  rc = dds_get_domainid (rd, &rd_domain_id);
-  CU_ASSERT_EQ_FATAL (rc, 0);
-  while (ddsrt_atomic_ld32 (&framing_errors) == 0)
-    dds_sleepfor (DDS_MSECS (10));
-  CU_ASSERT_EQ_FATAL (ddsrt_atomic_ld32 (&framing_errors), (1u << rd_domain_id));
+  CU_ASSERT_EQ (wait_for_tcp_log (&framing_errors), 1u << rd_domain_id);
 }
 
-CU_Test (ddsc_tcp, inject_wrong_smid)
+static void inject_wrong_smid (ddsrt_iov_len_t split, uint32_t min_read_fd)
 {
   unsigned char msg[] = {
     'R', 'T', 'P', 'S', /* version (don't care): */ 2,5,
@@ -202,11 +243,45 @@ CU_Test (ddsc_tcp, inject_wrong_smid)
   };
   struct inject_arg arg = {
     .data = {
-      .iov_len = 28,
+      .iov_len = sizeof (msg),
       .iov_base = msg
-    }
+    },
+    .split = split,
+    .min_read_fd = min_read_fd
   };
   do_tcp (do_inject, &arg);
+}
+
+CU_Test (ddsc_tcp, inject_wrong_smid)
+{
+  inject_wrong_smid (0, 0);
+}
+
+CU_Test (ddsc_tcp, inject_split_message)
+{
+#if defined(DDS_HAS_TCP) && (defined(__QNXNTO__) || defined(DDS_TEST_QNX_HIGH_FD))
+  // Reserve the lower descriptors so that the receiver must wait on a high socket FD.
+  const int source = open ("/dev/null", O_RDONLY);
+  CU_ASSERT_FATAL (source >= 0);
+
+  int reserved[FD_SETSIZE];
+  size_t n = 0;
+  int fd = source;
+  while (fd < FD_SETSIZE && n < sizeof (reserved) / sizeof (reserved[0]))
+  {
+    if ((fd = fcntl (source, F_DUPFD, 0)) < 0)
+      break;
+    reserved[n++] = fd;
+  }
+  if (fd >= FD_SETSIZE)
+    inject_wrong_smid (8, FD_SETSIZE);
+  while (n > 0)
+    (void) close (reserved[--n]);
+  (void) close (source);
+  CU_ASSERT (fd >= FD_SETSIZE);
+#else
+  inject_wrong_smid (8, 0);
+#endif
 }
 
 CU_Test (ddsc_tcp, inject_short_length)
