@@ -581,6 +581,12 @@ module TypeBuilderTypes {
     @try_construct(TRIM) sequence<@try_construct(USE_DEFAULT) t51_1, 1> f9;
   };
 
+  typedef sequence<long, 2> t52_seq_array[2];
+  @nested @final union t52_choice switch (long) {
+    case 0: @try_construct(TRIM) t52_seq_array trimmed;
+    case 1: @try_construct(USE_DEFAULT) t52_seq_array defaulted;
+  };
+
   struct t52 {
     @try_construct(TRIM) sequence<sequence<t51_1, 1>, 1> f1[2][2];
     sequence<@try_construct(TRIM) sequence<t51_1, 1>, 1> f2[2][2];
@@ -590,6 +596,9 @@ module TypeBuilderTypes {
     sequence<@try_construct(TRIM) sequence<@try_construct(TRIM) t51_1, 1>, 1> f6[2][2];
     @try_construct(TRIM) sequence<sequence<@try_construct(TRIM) t51_1, 1>, 1> f7[2][2];
     @try_construct(TRIM) sequence<@try_construct(TRIM) sequence<@try_construct(TRIM) t51_1, 1>, 1> f8[2][2];
+    @try_construct(TRIM) t52_seq_array trimmed;
+    @try_construct(USE_DEFAULT) t52_seq_array defaulted;
+    t52_choice choice;
   };
 
   // unions with 64-bit and bitmask discriminants (FIXME: only half-heartedly supported)
@@ -789,10 +798,24 @@ module TypeBuilderTypes {
     case 2: short u2;
   };
 
+  @nested @appendable struct t64_base {
+    @id(4) long a;
+  };
+  @nested @appendable struct t64_arm : t64_base {
+    @id(2) long b;
+  };
+  @nested @final struct t64_element {
+    @id(7) @key long a;
+    @id(1) @key long b;
+  };
+  typedef t64_element t64_elements[2];
+
   @nested @final
   union t64_u switch (long) {
     case 1: long u1;
     case 2: short u2;
+    case 3: sequence<t64_elements, 3> u3;
+    case 4: t64_arm u4;
   };
 
   @final
@@ -1013,5 +1036,161 @@ module TypeBuilderTypes {
     octet before;
     t81 choice;
     unsigned short after;
+  };
+
+  @nested @final struct t83_fields {
+    @id(2) long late;
+    @id(1) long early;
+  };
+  @nested @mutable struct t83_base {
+    t83_fields fields;
+  };
+  @nested @mutable struct t83_derived : t83_base {
+    long extra;
+  };
+  @nested @final union t83_choice switch (long) {
+    case 1: t83_derived value;
+  };
+  @final struct t83 {
+    @key t83_choice choice;
+  };
+
+  @nested @final struct t84_empty {};
+  @nested @final struct t84_fields {
+    @id(7) t84_empty empty_value;
+    @id(1) long value;
+  };
+  @nested @final union t84_choice switch (long) {
+    case 1: t84_fields fields;
+  };
+  @final struct t84 {
+    @key t84_choice choice;
+  };
+
+  @nested @appendable struct t85_short { long first; };
+  @nested @appendable struct t85_long { long first; long added; };
+  @mutable struct t85_plain_writer {
+    t85_short ordinary;
+    @key t85_long key_fields;
+  };
+  @mutable struct t85_plain_reader {
+    t85_long ordinary;
+    @key t85_long key_fields;
+  };
+  @nested @final union t85_choice switch (long) {
+    case 1: t85_long fields;
+  };
+  @mutable struct t85_writer {
+    t85_short ordinary;
+    @key t85_choice choice;
+  };
+  @mutable struct t85_reader {
+    t85_long ordinary;
+    @key t85_choice choice;
+  };
+  @nested @final union t85_short_choice switch (long) {
+    case 1: t85_short fields;
+  };
+  @mutable struct t85_short_key {
+    t85_long ordinary;
+    @key t85_short_choice choice;
+  };
+
+  @nested @final union t86_choice switch (char) {
+    case 'a': case 'c': default: octet four[4];
+    case 'b': octet two[2];
+  };
+  @final struct t86 {
+    @key t86_choice choice;
+  };
+
+  @final struct t87 {
+    @key t47 mutable_key;
+    @key t46 appendable_key;
+  };
+  @appendable struct t88 {
+    t47_n2 ordinary_base;
+    @key t47 mutable_key;
+    @key t45 final_key;
+  };
+  @nested @mutable struct t88_enum_base { @key en61 id; };
+  @nested @mutable struct t88_enum_derived : t88_enum_base { en62 value; en61 last; };
+  @final struct t88_enums {
+    t88_enum_base ordinary;
+    @key t88_enum_derived selected;
+    @optional octet extra;
+  };
+
+  @nested @mutable struct t89_base {
+    @id(30) octet late;
+    @id(5) octet early;
+  };
+  @nested @mutable struct t89_derived : t89_base {
+    @id(15) octet middle;
+  };
+  @final struct t89 {
+    @key @id(10) t89_derived value;
+    @key @id(1) octet lead;
+  };
+
+  @nested @final struct t90_final_base {
+    @id(30) octet late;
+    @id(5) octet early;
+  };
+  @nested @final struct t90_final_derived : t90_final_base {
+    @id(15) octet middle;
+    @id(0) octet first;
+  };
+  @nested @appendable struct t90_appendable_base {
+    @id(30) octet late;
+    @id(5) octet early;
+  };
+  @nested @appendable struct t90_appendable_derived : t90_appendable_base {
+    @id(15) octet middle;
+    @id(0) octet first;
+  };
+  @final struct t90 {
+    @key @id(2) t90_final_derived f;
+    @key @id(1) t90_appendable_derived a;
+  };
+
+  @nested @final struct EmptyPointee {};
+  typedef EmptyPointee EmptyAlias;
+  @nested @final struct EmptyRef { @key @external EmptyAlias value; };
+  @nested @final union EmptyCase switch (char) {
+    case 'e': @external EmptyPointee value;
+    default: long number;
+  };
+  @final struct EmptyExternal {
+    @key octet id;
+    @key @external EmptyPointee marker;
+    @key EmptyRef nested;
+    @optional EmptyPointee extra;
+    EmptyCase choice;
+    long payload;
+  };
+
+  /* Both derived types embed the complete, padded BaseSample (#2510). */
+  @mutable @data_representation(XCDR2)
+  struct BaseBaseSample {
+    int32 deepBase;
+  };
+
+  @mutable @data_representation(XCDR2)
+  struct BaseSample : BaseBaseSample {
+    int64 valueA;
+    int32 valueB;
+  };
+
+  @mutable @data_representation(XCDR2)
+  struct AnotherInheritanceSample : BaseSample {
+    int8 valueD;
+  };
+
+  @mutable @data_representation(XCDR2)
+  struct InheritanceSample : BaseSample {
+    int64 valueC;
+    AnotherInheritanceSample sub;
+    uint16 valueE;
   };
 };

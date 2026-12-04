@@ -125,7 +125,7 @@ static int sedp_write_endpoint_impl
   if (ddsi_is_writer_entityid (guid->entityid))
     defqos = &ddsi_default_qos_writer;
   else if (ddsi_is_reader_entityid (guid->entityid))
-    defqos = &ddsi_default_qos_reader;
+    defqos = &ddsi_default_qos_reader_discovery;
   else
     assert (false);
 
@@ -197,8 +197,7 @@ static int sedp_write_endpoint_impl
 #endif
 
     qosdiff = ddsi_xqos_delta (xqos, defqos, ~(uint64_t)0);
-    if (gv->config.explicitly_publish_qos_set_to_default)
-      qosdiff |= ~DDSI_QP_UNRECOGNIZED_INCOMPATIBLE_MASK;
+    qosdiff |= gv->config.explicitly_publish_qos_mask & ~DDSI_QP_UNRECOGNIZED_INCOMPATIBLE_MASK;
 
     struct add_locator_to_ps_arg arg;
     arg.gv = gv;
@@ -445,7 +444,13 @@ void ddsi_handle_sedp_alive_endpoint (const struct ddsi_receiver_state *rst, dds
 
   xqos = &datap->qos;
   if (sedp_kind == SEDP_KIND_READER)
-    ddsi_xqos_mergein_missing (xqos, &ddsi_default_qos_reader, ~(uint64_t)0);
+  {
+    /* Older Cyclone readers omitted ALLOW_TYPE_COERCION from discovery. */
+    const bool legacy_cyclone = ddsi_vendor_is_eclipse (proxypp->vendor) &&
+      (!(proxypp->plist->present & PP_ADLINK_PARTICIPANT_VERSION_INFO) ||
+       !(proxypp->plist->adlink_participant_version_info.flags & DDSI_CYCLONE_FL_DISCOVERY_TCE_DISALLOW));
+    ddsi_xqos_mergein_missing (xqos, legacy_cyclone ? &ddsi_default_qos_reader : &ddsi_default_qos_reader_discovery, ~(uint64_t)0);
+  }
   else if (sedp_kind == SEDP_KIND_WRITER)
   {
     ddsi_xqos_mergein_missing (xqos, &ddsi_default_qos_writer, ~(uint64_t)0);

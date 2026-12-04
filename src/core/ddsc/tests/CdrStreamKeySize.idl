@@ -63,6 +63,27 @@ module CdrStreamKeySize {
   @topic @final struct t44 { @key octet a[9999999]; };
   @topic @final struct t45 { @key string<9999> a[9999]; };
   @topic @final struct t46 { @key wstring<9999> a[9999]; };
+  @topic @final struct seq_size_17 { @key sequence<octet, 13> a; };
+  @topic @final struct seq_size_add_overflow { @key sequence<octet, 0xfffffffc> a; };
+  @topic @final struct seq_size_mul_overflow { @key sequence<uint32, 0x40000000> a; };
+
+  // Each element has payload, but its key serializes to zero bytes.
+  @nested @final struct empty_key_marker {};
+  @nested @final struct empty_key_element { @key empty_key_marker marker; long payload; };
+  @topic @final struct empty_key_final { @key empty_key_element metadata; };
+  @topic @appendable struct empty_key_appendable { @key empty_key_element metadata; };
+  @topic @mutable struct empty_key_mutable { @key empty_key_element metadata; };
+  @topic @mutable struct two_empty_keys_mutable {
+    @id(2) @key empty_key_element first;
+    @id(7) @key empty_key_element second;
+  };
+  @topic @final struct empty_key_array { @key empty_key_element elements[17]; };
+  @topic @final struct empty_key_bseq { @key sequence<empty_key_element, 17> elements; };
+  @topic @final struct empty_key_seq { @key sequence<empty_key_element> elements; };
+  @nested @final struct empty_external_leaf { @key empty_key_marker marker; octet payload[512]; };
+  @nested @final struct empty_external_middle { @key @external empty_external_leaf leaf; };
+  @nested @final struct empty_external_element { @key @external empty_external_middle middle; };
+  @topic @final struct empty_external_seq { @key sequence<empty_external_element> elements; };
 
   // unions
   @final union t47 switch (@key long) {
@@ -79,4 +100,12 @@ module CdrStreamKeySize {
   @topic @final struct t48 {
     @key nested48 t1;
   };
+
+  @nested @final struct shared_leaf { @id(2) octet a; @id(1) octet b; };
+  @nested @final union shared1 switch (char) { case 'a': case 'b': case 'c': shared_leaf v; };
+  @nested @final union shared2 switch (char) { case 'a': case 'b': case 'c': shared1 v; };
+  @nested @final union shared3 switch (char) { case 'a': case 'b': case 'c': shared2 v; };
+  @nested @final union shared4 switch (char) { case 'a': case 'b': case 'c': shared3 v; };
+  @topic @final struct shared_union_key { @key shared4 value; };
+  @topic @final struct shared_union_key_offsets { @key shared4 first; @key octet gap; @key shared4 last; };
 };

@@ -25,6 +25,8 @@
 #ifndef DDS_OPCODES_H
 #define DDS_OPCODES_H
 
+#include <stdbool.h>
+
 #include "dds/ddsrt/align.h"
 #include "dds/ddsrt/static_assert.h"
 
@@ -179,7 +181,7 @@ extern "C" {
  *
  * For DLC instructions, this is an unsigned offset from the DLC instruction to
  * the first instruction past the required prefix in the delimited scope. This
- * prefix covers the first member, if any, and all key or non-optional
+ * prefix covers the first member, if any, and all declared key or non-optional
  * must-understand members. A value of 0 means there is no required prefix.
  */
 #define DDS_OP_DLC_REQUIRED_PREFIX(o) ((uint16_t) ((o) & DDS_OP_JMP_MASK))
@@ -224,6 +226,12 @@ extern "C" {
  */
 #define DDS_PLM_FLAGS(o)      ((enum dds_stream_typecode) (((o) & DDS_PLM_FLAGS_MASK) >> 16))
 
+/**
+ * @ingroup serialization
+ * @brief The mutable member's ADR key flag comes from an enclosing key.
+ * Descriptors without this flag retain the declared-key presence check.
+ */
+#define DDS_PLM_FLAG_IMPLICIT_KEY (1u << 0)
 
 #define DDS_OP_RTS  (0x00 << 24)
 #define DDS_OP_ADR  (0x01 << 24)
@@ -365,7 +373,7 @@ enum dds_stream_opcode {
      [JEQ4, e | STR, 0] [disc] [offset] 0
      [JEQ4, e | ENU, f] [disc] [offset] [max]
      [JEQ4, EXT, 0] *** not supported, use STU/UNI for external defined types
-     [JEQ4, e | s, i] [disc] [offset] [elem-size iff "external" flag e is set, else 0]
+     [JEQ4, e | s, i] [disc] [offset] [elem-size for external data or an aggregate arm of a whole-union key, else 0]
    where
      e  = external: stored as external data (pointer) (DDS_OP_FLAG_EXT)
      s  = subtype other than {nBY,STR} for JEQ and {nBY,STR,ENU,EXT} for JEQ4 (note
@@ -388,7 +396,7 @@ enum dds_stream_opcode {
      where
        e = (unsigned 16 bits) offset to first instruction past the required
            prefix in the delimited scope, from the start of the DLC instruction.
-           The prefix covers the first member, if any, and all key or
+           The prefix covers the first member, if any, and all declared key or
            non-optional must-understand members. A value of 0 means there is no
            required prefix.
   */
@@ -408,6 +416,7 @@ enum dds_stream_opcode {
        where
          f           = flags:
                        - jump to base type (DDS_OP_FLAG_BASE)
+                       - member is a key only within an enclosing key (DDS_PLM_FLAG_IMPLICIT_KEY)
          [elem-insn] = (signed 16 bits) offset to instruction for element, from start of insn
                         when FLAG_BASE is set, this is the offset of the PLM list of the base type
          [member id] = id for this member (0 in case FLAG_BASE is set)
@@ -418,9 +427,10 @@ enum dds_stream_opcode {
      [KOF, 0, n] [offset-1] ... [offset-n]
        where
         n      = number of key offsets in following ops
-        offset = Offset of the key field relative to the previous offset, repeated n times when key is
-                 in a nested struct. In case of inheritance of mutable structs, a single offset of
-                 the key member relative to the first op of the top-level type (index 0).
+        offset = Unsigned word offset to the member instruction from the start of its struct's
+                 program. The first offset starts at the topic program. Following an EXT member
+                 starts the next offset at the nested program. For mutable inheritance a single
+                 offset reaches the inherited member directly from the derived program.
   */
   DDS_SOP_KOF = DDS_OP_KOF,
 
@@ -429,9 +439,8 @@ enum dds_stream_opcode {
 
   /**
    * [MID, 0, op-index] [member id]
-       For members of aggregated final and appendable types. Currently only for optional members
-       the member ID is included, to facilitate adding the parameter header in XCDR1 data
-       representation.
+       Supplies member IDs for XCDR1 optional member headers, mutable union cases
+       and canonical ordering of struct key members in whole-union keys.
        where
          [op-index] = (unsigned 16 bits) index of the member instruction, from start of descriptor
          [member id] = id for this member
@@ -627,9 +636,11 @@ enum dds_stream_typecode_subtype {
  * @anchor DDS_OP_FLAG_KEY
  * @ingroup serialization
  * @brief mark field as key
- * applicable to {1,2,4,8}BY, STR, BST, ARR-of-{1,2,4,8}BY.
  * Note that when defining keys in nested types, the key flag should be set
  * on both the field(s) in the subtype and on the enclosing STU/EXT field.
+ * On ADR | UNI this flag designates the discriminator as the union's key.
+ * When an enclosing key selects a union with this flag clear, both the
+ * discriminator and the selected arm contribute to the key.
  */
 #define DDS_OP_FLAG_KEY  (1u << 0)
 
@@ -743,10 +754,8 @@ enum dds_stream_typecode_subtype {
 /**
  * @anchor DDS_TOPIC_FIXED_KEY
  * @ingroup topic_flags
- * @brief The XCDRV1 serialized key fits in 16 bytes.
- * If statically determined that a key always fits in 16 bytes
- * the spec specifies that the key of a sample is the resulting CDR.
- * If it is longer we must use MD5 to hash the resultant key CDR.
+ * @brief The XCDR1 key-only sample always fits in 16 bytes, excluding
+ * the encapsulation header.
  */
 #define DDS_TOPIC_FIXED_KEY                     (1u << 1)
 
@@ -773,13 +782,8 @@ enum dds_stream_typecode_subtype {
 /**
  * @anchor DDS_TOPIC_FIXED_KEY_XCDR2
  * @ingroup topic_flags
- * @brief The XCDRV2 serialized key fits in 16 bytes.
- * If statically determined that a key always fits in 16 bytes
- * the spec specifies that the key of a sample is the resulting CDR.
- * If it is longer we must use MD5 to hash the resultant key CDR.
- *
- * This is separate from the XCDRV1 version because it can differ due
- * to the change in alignment of 8byte types.
+ * @brief The XCDR2 key-only sample always fits in 16 bytes, excluding
+ * the encapsulation header.
  */
 #define DDS_TOPIC_FIXED_KEY_XCDR2               (1u << 5)
 
@@ -815,15 +819,10 @@ enum dds_stream_typecode_subtype {
 /**
  * @anchor DDS_TOPIC_FIXED_KEY_XCDR2_KEYHASH
  * @ingroup topic_flags
- * @brief The XCDRV2 serialized key with field in member-id order fits
- * in 16 bytes. If statically determined that a serialized key that is
- * used to get the keyhash always fits in 16 bytes, the spec specifies
- * that the keyhash of a sample is the resulting CDR. If it is longer
- * we must use MD5 to hash the resultant key CDR.
- *
- * The XCDRV1 key-hash is calculated from the serialized key with the
- * fields in definition order, so DDS_TOPIC_FIXED_KEY can also be used
- * for key-hash for XCDR1.
+ * @brief The key-holder serialized in member-ID order using big-endian
+ * PLAIN_CDR2 always fits in 16 bytes. Its zero-padded serialization
+ * serves as the key hash for either sample representation unless MD5
+ * is forced.
  */
 #define DDS_TOPIC_FIXED_KEY_XCDR2_KEYHASH       (1u << 10)
 
@@ -848,6 +847,22 @@ enum dds_stream_typecode_subtype {
  * @brief Set if any of the key fields of a type is a union type.
  */
 #define DDS_TOPIC_KEY_UNION                     (1u << 13)
+
+/**
+ * @anchor DDS_TOPIC_KEY_NO_ALLOC
+ * @ingroup topic_flags
+ * @brief The key has no sample-owned storage to release.
+ * Descriptors may omit this optimization even if all key fields are inline.
+ */
+#define DDS_TOPIC_KEY_NO_ALLOC                  (1u << 14)
+
+/* Descriptor generators walk selected members, including those inside inline
+   aggregates. Collections and unions conservatively require key cleanup. */
+static inline bool dds_op_key_member_may_allocate (enum dds_stream_typecode type, bool external)
+{
+  return external || type == DDS_OP_VAL_STR || type == DDS_OP_VAL_WSTR ||
+    type == DDS_OP_VAL_SEQ || type == DDS_OP_VAL_BSQ || type == DDS_OP_VAL_ARR || type == DDS_OP_VAL_UNI;
+}
 
 /**
  * @anchor DDS_FIXED_KEY_MAX_SIZE

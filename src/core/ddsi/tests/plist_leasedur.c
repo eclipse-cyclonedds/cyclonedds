@@ -8,7 +8,7 @@
 //
 // SPDX-License-Identifier: EPL-2.0 OR BSD-3-Clause
 
-#include "CUnit/Theory.h"
+#include "CUnit/Test.h"
 #include "dds/ddsrt/cdtors.h"
 #include "dds/ddsrt/heap.h"
 #include "dds/ddsrt/endian.h"
@@ -16,6 +16,7 @@
 #include "dds/ddsi/ddsi_iid.h"
 #include "dds/ddsi/ddsi_proxy_participant.h"
 #include "dds/ddsi/ddsi_entity_index.h"
+#include "dds/ddsi/ddsi_serdata.h"
 #include "dds/ddsi/ddsi_domaingv.h"
 #include "dds/ddsi/ddsi_thread.h"
 #include "dds/ddsi/ddsi_init.h"
@@ -281,7 +282,18 @@ static void stop_and_teardown (void)
   teardown ();
 }
 
-static void ddsi_plist_leasedur_new_proxypp_impl (bool include_lease_duration, bool use_correct_prefix)
+// NOLINTNEXTLINE(clang-analyzer-optin.performance.Padding) - keep the test cases in vendor, SPDP, SEDP order
+struct reader_discovery_case {
+  uint8_t vendor_minor;
+  int version_flags; /* -1 omits the participant version information */
+  int kind; /* -1 omits the reader type consistency policy */
+  bool force_type_validation;
+  bool expect_allow;
+};
+
+static const struct reader_discovery_case legacy_reader = { DDSI_VENDORID_MINOR_ECLIPSE, -1, -1, false, true };
+
+static void ddsi_plist_leasedur_new_proxypp_impl (bool include_lease_duration, bool use_correct_prefix, const struct reader_discovery_case *tc)
 {
   struct ddsi_thread_state * const thrst = ddsi_lookup_thread_state ();
   const uint32_t rport = gv.loc_meta_uc.port;
@@ -291,7 +303,7 @@ static void ddsi_plist_leasedur_new_proxypp_impl (bool include_lease_duration, b
   unsigned char pkt_header[] = {
     'R', 'T', 'P', 'S', gv.config.protocol_version.major, gv.config.protocol_version.minor,
     // vendor id: major 1 is a given
-    1, DDSI_VENDORID_MINOR_ECLIPSE,
+    1, tc->vendor_minor,
     // GUID prefix: first two bytes ordinarily have vendor id, so 7,7 is
     // guaranteed to not be used locally
     TEST_GUIDPREFIX_BYTES (true),
@@ -309,12 +321,17 @@ static void ddsi_plist_leasedur_new_proxypp_impl (bool include_lease_duration, b
       TEST_GUIDPREFIX_BYTES (use_correct_prefix), SER32BE (DDSI_ENTITYID_PARTICIPANT),
     HDR (DDSI_PID_BUILTIN_ENDPOINT_SET, 4),         SER32BE (DDSI_DISC_BUILTIN_ENDPOINT_SUBSCRIPTION_ANNOUNCER),
     HDR (DDSI_PID_PROTOCOL_VERSION, 4),             gv.config.protocol_version.major, gv.config.protocol_version.minor, 0,0,
-    HDR (DDSI_PID_VENDORID, 4),                     1, DDSI_VENDORID_MINOR_ECLIPSE, 0,0,
+    HDR (DDSI_PID_VENDORID, 4),                     1, tc->vendor_minor, 0,0,
     HDR (DDSI_PID_DEFAULT_UNICAST_LOCATOR, 24),     UDPLOCATOR (127,0,0,1, rport),
     HDR (DDSI_PID_METATRAFFIC_UNICAST_LOCATOR, 24), UDPLOCATOR (127,0,0,1, rport)
   };
   unsigned char pkt_leasedur[] = {
     HDR (DDSI_PID_PARTICIPANT_LEASE_DURATION, 8),   SER32BE (3), SER32BE (0x12345679),
+  };
+  const unsigned char pkt_version_info[] = {
+    HDR (DDSI_PID_ADLINK_PARTICIPANT_VERSION_INFO, 28),
+    SER32BE (0), SER32BE ((uint32_t) tc->version_flags), SER32BE (0), SER32BE (0), SER32BE (0),
+    SER32BE (1), 0,0,0,0 /* empty internals string */
   };
   unsigned char pkt_trailer[] = {
     SENTINEL
@@ -341,6 +358,11 @@ static void ddsi_plist_leasedur_new_proxypp_impl (bool include_lease_duration, b
   {
     memcpy (buf + size, pkt_leasedur, sizeof (pkt_leasedur));
     size += sizeof (pkt_leasedur);
+  }
+  if (tc->version_flags >= 0)
+  {
+    memcpy (buf + size, pkt_version_info, sizeof (pkt_version_info));
+    size += sizeof (pkt_version_info);
   }
   memcpy (buf + size, pkt_trailer, sizeof (pkt_trailer));
   size += sizeof (pkt_trailer);
@@ -387,23 +409,22 @@ static void ddsi_plist_leasedur_new_proxypp_impl (bool include_lease_duration, b
 
 CU_Test (ddsi_plist_leasedur, new_proxypp, .init = setup_and_start, .fini = stop_and_teardown)
 {
-  ddsi_plist_leasedur_new_proxypp_impl (true, true);
+  ddsi_plist_leasedur_new_proxypp_impl (true, true, &legacy_reader);
 }
 
 CU_Test (ddsi_plist_leasedur, new_proxypp_wrong_prefix, .init = setup_and_start, .fini = stop_and_teardown)
 {
-  ddsi_plist_leasedur_new_proxypp_impl (true, false);
+  ddsi_plist_leasedur_new_proxypp_impl (true, false, &legacy_reader);
 }
 
 CU_Test (ddsi_plist_leasedur, new_proxypp_def, .init = setup_and_start, .fini = stop_and_teardown)
 {
-  ddsi_plist_leasedur_new_proxypp_impl (false, true);
+  ddsi_plist_leasedur_new_proxypp_impl (false, true, &legacy_reader);
 }
 
-static void ddsi_plist_leasedur_new_proxyrd_impl (bool include_lease_duration, bool use_correct_prefix)
+static ddsi_guid_t create_local_participant (void)
 {
   struct ddsi_thread_state * const thrst = ddsi_lookup_thread_state ();
-
   ddsi_guid_t ppguid;
   ddsi_plist_t plist;
   ddsi_plist_init_empty (&plist);
@@ -416,12 +437,39 @@ static void ddsi_plist_leasedur_new_proxyrd_impl (bool include_lease_duration, b
   ddsi_thread_state_asleep (thrst);
   CU_ASSERT_GEQ_FATAL (ret, 0);
   ddsi_plist_fini (&plist);
+  return ppguid;
+}
+
+CU_Test (ddsi_plist, spdp_type_consistency_default, .init = setup_and_start, .fini = stop_and_teardown)
+{
+  const ddsi_guid_t guid = create_local_participant ();
+  struct ddsi_thread_state * const thrst = ddsi_lookup_thread_state ();
+  ddsi_thread_state_awake (thrst, &gv);
+  struct ddsi_participant *pp = ddsi_entidx_lookup_participant_guid (gv.entity_index, &guid);
+  CU_ASSERT_NEQ_FATAL (pp, NULL);
+  ddsi_plist_t plist;
+  ddsrt_mutex_lock (&pp->e.lock);
+  const bool decoded = pp->spdp_serdata && ddsi_serdata_to_sample (pp->spdp_serdata, &plist, NULL, NULL);
+  ddsrt_mutex_unlock (&pp->e.lock);
+  ddsi_thread_state_asleep (thrst);
+  CU_ASSERT_FATAL (decoded);
+  CU_ASSERT ((plist.present & PP_ADLINK_PARTICIPANT_VERSION_INFO) &&
+             (plist.adlink_participant_version_info.flags & DDSI_CYCLONE_FL_DISCOVERY_TCE_DISALLOW));
+  ddsi_plist_fini (&plist);
+}
+
+static void ddsi_plist_leasedur_new_proxyrd_impl (bool include_lease_duration, bool use_correct_prefix, const struct reader_discovery_case *tc)
+{
+  struct ddsi_thread_state * const thrst = ddsi_lookup_thread_state ();
+  ddsi_plist_leasedur_new_proxypp_impl (false, true, tc);
+  CU_ASSERT_EQ_FATAL (ddsrt_atomic_ld32 (&logger_arg.match), 0);
+  const ddsi_guid_t ppguid = create_local_participant ();
 
   // not static nor const: we need to patch in the port number
   const unsigned char pkt_p0[] = {
     'R', 'T', 'P', 'S', gv.config.protocol_version.major, gv.config.protocol_version.minor,
     // vendor id: major 1 is a given
-    1, DDSI_VENDORID_MINOR_ECLIPSE,
+    1, tc->vendor_minor,
     // GUID prefix: first two bytes ordinarily have vendor id, so 7,7 is
     // guaranteed to not be used locally
     TEST_GUIDPREFIX_BYTES (true),
@@ -462,6 +510,11 @@ static void ddsi_plist_leasedur_new_proxyrd_impl (bool include_lease_duration, b
   unsigned char pkt_p4[] = {
     SENTINEL
   };
+  const unsigned char pkt_type_consistency[] = {
+    HDR (DDSI_PID_TYPE_CONSISTENCY_ENFORCEMENT, 8),
+    SER16BE (tc->kind),
+    1, 1, 0, 0, SER8 (tc->force_type_validation), 0
+  };
   struct ddsi_network_packet_info pktinfo;
   ddsi_conn_locator (gv.xmit_conns_meta[0], &pktinfo.src);
   pktinfo.dst.kind = DDSI_LOCATOR_KIND_INVALID;
@@ -490,6 +543,11 @@ static void ddsi_plist_leasedur_new_proxyrd_impl (bool include_lease_duration, b
   {
     memcpy (buf + size, pkt_p3, sizeof (pkt_p3));
     size += sizeof (pkt_p3);
+  }
+  if (tc->kind >= 0)
+  {
+    memcpy (buf + size, pkt_type_consistency, sizeof (pkt_type_consistency));
+    size += sizeof (pkt_type_consistency);
   }
   memcpy (buf + size, pkt_p4, sizeof (pkt_p4));
   size += sizeof (pkt_p4);
@@ -530,25 +588,54 @@ static void ddsi_plist_leasedur_new_proxyrd_impl (bool include_lease_duration, b
       CU_ASSERT_EQ (prd->c.xqos->liveliness.kind, DDS_LIVELINESS_AUTOMATIC);
       CU_ASSERT_EQ (prd->c.xqos->liveliness.lease_duration, DDS_INFINITY);
     }
+    const dds_type_consistency_enforcement_qospolicy_t *tce = &prd->c.xqos->type_consistency;
+    CU_ASSERT_NEQ_FATAL (prd->c.xqos->present & DDSI_QP_TYPE_CONSISTENCY_ENFORCEMENT, 0);
+    CU_ASSERT_EQ (tce->kind, tc->expect_allow ? DDS_TYPE_CONSISTENCY_ALLOW_TYPE_COERCION : DDS_TYPE_CONSISTENCY_DISALLOW_TYPE_COERCION);
+    CU_ASSERT_EQ (tce->ignore_sequence_bounds, tc->expect_allow);
+    CU_ASSERT_EQ (tce->ignore_string_bounds, tc->expect_allow);
+    CU_ASSERT_EQ (tce->ignore_member_names, false);
+    CU_ASSERT_EQ (tce->prevent_type_widening, !tc->expect_allow);
+    CU_ASSERT_EQ (tce->force_type_validation, tc->force_type_validation);
   }
   ddsi_thread_state_asleep (thrst);
 }
 
 CU_Test (ddsi_plist_leasedur, new_proxyrd, .init = setup_and_start, .fini = stop_and_teardown)
 {
-  ddsi_plist_leasedur_new_proxypp_impl (false, true);
-  ddsi_plist_leasedur_new_proxyrd_impl (true, true);
+  ddsi_plist_leasedur_new_proxyrd_impl (true, true, &legacy_reader);
 }
 
 CU_Test (ddsi_plist_leasedur, new_proxyrd_wrong_prefix, .init = setup_and_start, .fini = stop_and_teardown)
 {
-  ddsi_plist_leasedur_new_proxypp_impl (false, true);
-  assert (ddsrt_atomic_ld32 (&logger_arg.match) == 0);
-  ddsi_plist_leasedur_new_proxyrd_impl (true, false);
+  ddsi_plist_leasedur_new_proxyrd_impl (true, false, &legacy_reader);
 }
 
 CU_Test (ddsi_plist_leasedur, new_proxyrd_def, .init = setup_and_start, .fini = stop_and_teardown)
 {
-  ddsi_plist_leasedur_new_proxypp_impl (false, true);
-  ddsi_plist_leasedur_new_proxyrd_impl (false, true);
+  ddsi_plist_leasedur_new_proxyrd_impl (false, true, &legacy_reader);
+}
+
+CU_Test (ddsi_plist, type_consistency_discovery)
+{
+  const int current = DDSI_CYCLONE_FL_DISCOVERY_TCE_DISALLOW;
+  const int allow = DDS_TYPE_CONSISTENCY_ALLOW_TYPE_COERCION, disallow = DDS_TYPE_CONSISTENCY_DISALLOW_TYPE_COERCION;
+  const struct reader_discovery_case cases[] = {
+    legacy_reader,
+    { DDSI_VENDORID_MINOR_ECLIPSE, 0, -1, false, true },
+    { DDSI_VENDORID_MINOR_ECLIPSE, DDSI_ADLINK_FL_PTBES_FIXED_0, -1, false, true },
+    { DDSI_VENDORID_MINOR_ECLIPSE, current, -1, false, false },
+    { DDSI_VENDORID_MINOR_ADLINK_LITE, 0, -1, false, false },
+    { DDSI_VENDORID_MINOR_RTI, -1, -1, false, false },
+    { DDSI_VENDORID_MINOR_ECLIPSE, 0, disallow, false, false },
+    { DDSI_VENDORID_MINOR_ECLIPSE, 0, disallow, true, false },
+    { DDSI_VENDORID_MINOR_ECLIPSE, current, allow, false, true },
+    { DDSI_VENDORID_MINOR_ECLIPSE, current, allow, true, true }
+  };
+  for (size_t i = 0; i < sizeof (cases) / sizeof (cases[0]); i++)
+  {
+    /* Each case uses the same GUIDs and sequence numbers. */
+    setup_and_start ();
+    ddsi_plist_leasedur_new_proxyrd_impl (false, true, &cases[i]);
+    stop_and_teardown ();
+  }
 }

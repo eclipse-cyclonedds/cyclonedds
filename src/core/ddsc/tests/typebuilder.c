@@ -23,7 +23,11 @@
 #include "ddsi__xt_impl.h"
 #include "dds__types.h"
 #include "dds__topic.h"
+#include "CdrStreamKeySize.h"
+#include "CdrStreamParamHeader.h"
+#include "TypeBuilderKeylist.h"
 #include "TypeBuilderTypes.h"
+#include "SerdataData.h"
 #include "CUnit/Test.h"
 #include "test_common.h"
 
@@ -145,7 +149,11 @@ CU_TheoryDataPoints (ddsc_typebuilder, topic_desc) = {
                  &D(t48), &D(t49), &D(t50), &D(t51), &D(t52), &D(t53), &D(t54), &D(t55),
                  &D(t56), &D(t57), &D(t58), &D(t59), &D(t60), &D(t61), &D(t62),
                  &D(t63), &D(t64), &D(t65), &D(t66), &D(t67), &D(t68), &D(t69),
-                 &D(t70), &D(t71), &D(t72), &D(t73), &D(t74) ),
+                 &D(t70), &D(t71), &D(t72), &D(t73), &D(t74), &D(t83), &D(t84), &D(t85_reader), &D(t86), &D(t88_enums),
+                 &D(EmptyExternal), &SerdataKeyStringBounded_desc, &SerdataEmptyExternalFinal_desc, &SerdataOnlyEmptyExternal_desc,
+                 &CdrStreamKeySize_shared_union_key_desc, &CdrStreamKeySize_shared_union_key_offsets_desc,
+                 &CdrStreamMutable_newer_desc, &CdrStreamMutable_declared_desc,
+                 &TypeBuilderKeylist_selected_first_desc, &TypeBuilderKeylist_ordinary_first_desc ),
 };
 #undef D
 
@@ -181,8 +189,8 @@ static void assert_key_names (const dds_topic_descriptor_t *desc, uint32_t nkeys
 CU_Test(ddsc_typebuilder, union_key_rule_matrix)
 {
   static const char * const t63_keys[] = { "_d" };
-  static const char * const t64_keys[] = { "u._d" };
-  static const char * const t65_keys[] = { "t1.s1._d" };
+  static const char * const t64_keys[] = { "u" };
+  static const char * const t65_keys[] = { "t1.s1" };
   static const char * const t67_keys[] = { "t1.s1._d" };
   static const char * const t68_keys[] = { "t1.s1._d", "t1.s2" };
   static const char * const t69_keys[] = { "t1.s2" };
@@ -282,6 +290,55 @@ CU_Theory((const dds_topic_descriptor_t *desc), ddsc_typebuilder, topic_desc, .i
   ddsrt_free (generated_desc);
   topic_type_unref (topic, type);
   tprintf ("\n");
+}
+
+CU_Test (ddsc_typebuilder, empty_external)
+{
+  const struct dds_cdrstream_allocator *a = &dds_cdrstream_default_allocator;
+  const dds_topic_descriptor_t *topic = &TypeBuilderTypes_EmptyExternal_desc;
+  struct dds_cdrstream_desc desc;
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&desc, topic), DDS_RETCODE_OK);
+  TypeBuilderTypes_EmptyExternal src = {
+    .id = 73, .marker = TypeBuilderTypes_EmptyPointee__alloc (),
+    .nested = { .value = TypeBuilderTypes_EmptyAlias__alloc () },
+    .choice = { ._d = 'e', ._u.value = TypeBuilderTypes_EmptyPointee__alloc () }, .payload = 42
+  };
+  /* In XCDR1 a zero-length optional member of a final struct denotes absence.
+     XCDR2 has a separate presence flag for the empty value. */
+  for (int present = 0; present <= 1; present++)
+  {
+    if (present)
+      src.extra = TypeBuilderTypes_EmptyPointee__alloc ();
+    dds_ostream_t os;
+    dds_ostream_init (&os, a, 0, DDSI_RTPS_CDR_ENC_VERSION_2);
+    CU_ASSERT_FATAL (dds_stream_write_sample (&os, a, &src, &desc));
+
+    TypeBuilderTypes_EmptyExternal dst = { 0 };
+    dds_istream_t is;
+    dds_istream_init_well_formed (&is, os.m_index, os.m_buffer, os.m_xcdr_version);
+    dds_stream_read_sample (&is, &dst, a, &desc);
+    CU_ASSERT_EQ (dst.id, 73);
+    CU_ASSERT_NEQ (dst.marker, NULL);
+    CU_ASSERT_NEQ (dst.nested.value, NULL);
+    CU_ASSERT_EQ (dst.extra != NULL, present);
+    CU_ASSERT_EQ (dst.choice._d, 'e');
+    CU_ASSERT_NEQ (dst.choice._u.value, NULL);
+    CU_ASSERT_EQ (dst.payload, 42);
+    dds_sample_free (&dst, topic, DDS_FREE_CONTENTS);
+    dds_ostream_fini (&os, a);
+  }
+  dds_sample_free (&src, topic, DDS_FREE_CONTENTS);
+
+  const unsigned char hash[DDS_FIXED_KEY_MAX_SIZE] = { 73 };
+  TypeBuilderTypes_EmptyExternal key = { 0 };
+  CU_ASSERT_FATAL (dds_stream_read_keyhash (hash, &key, a, &desc, DDS_STREAM_NORMALIZE_FLAG_NONE));
+  CU_ASSERT_EQ (key.id, 73);
+  CU_ASSERT_NEQ (key.marker, NULL);
+  CU_ASSERT_NEQ (key.nested.value, NULL);
+  dds_sample_free (&key, topic, DDS_FREE_KEY);
+  CU_ASSERT_EQ (key.marker, NULL);
+  CU_ASSERT_EQ (key.nested.value, NULL);
+  dds_cdrstream_desc_fini (&desc, a);
 }
 
 CU_Test(ddsc_typebuilder, invalid_toplevel, .init = typebuilder_init, .fini = typebuilder_fini)
@@ -523,6 +580,92 @@ CU_Test (ddsc_typebuilder, invalid_layout, .init = typebuilder_init, .fini = typ
   CU_ASSERT_EQ (dds_delete (topic), DDS_RETCODE_OK);
 }
 
+CU_Test (ddsc_typebuilder, mutable_inheritance_layout, .init = typebuilder_init, .fini = typebuilder_fini)
+{
+  const TypeBuilderTypes_InheritanceSample sample = {
+    .parent = { .parent = { .deepBase = 1 }, .valueA = 2, .valueB = 3 },
+    .valueC = 4,
+    .sub = { .parent = { .parent = { .deepBase = 5 }, .valueA = 6, .valueB = 7 }, .valueD = 8 },
+    .valueE = 9
+  };
+  check_layout_sample (&TypeBuilderTypes_InheritanceSample_desc, &sample, sizeof (sample), dds_alignof (TypeBuilderTypes_InheritanceSample));
+}
+
+static void check_inherited_key (const dds_topic_descriptor_t *idlc, const void *sample, const uint8_t *expected, size_t size)
+{
+  const dds_entity_t topic = dds_create_topic (g_participant, idlc, "InheritedKey", NULL, NULL);
+  CU_ASSERT_GT_FATAL (topic, 0);
+  dds_typeinfo_t *type_info;
+  CU_ASSERT_EQ_FATAL (dds_get_typeinfo (topic, &type_info), DDS_RETCODE_OK);
+  dds_topic_descriptor_t *runtime;
+  CU_ASSERT_EQ_FATAL (dds_create_topic_descriptor (DDS_FIND_SCOPE_LOCAL_DOMAIN, g_participant, type_info, 0, &runtime), DDS_RETCODE_OK);
+  CU_ASSERT_MEMEQ_FATAL (runtime->m_ops, runtime->m_nops * sizeof (*runtime->m_ops), idlc->m_ops, idlc->m_nops * sizeof (*idlc->m_ops));
+  CU_ASSERT_EQ_FATAL (runtime->m_nkeys, idlc->m_nkeys);
+  for (uint32_t k = 0; k < idlc->m_nkeys; k++)
+  {
+    CU_ASSERT_STREQ (runtime->m_keys[k].m_name, idlc->m_keys[k].m_name);
+    CU_ASSERT_EQ (runtime->m_keys[k].m_idx, idlc->m_keys[k].m_idx);
+    CU_ASSERT_EQ (runtime->m_keys[k].m_offset, idlc->m_keys[k].m_offset);
+  }
+
+  const struct dds_cdrstream_allocator *alloc = &dds_cdrstream_default_allocator;
+  const dds_topic_descriptor_t *descs[] = { idlc, runtime };
+  for (size_t i = 0; i < sizeof (descs) / sizeof (descs[0]); i++)
+  {
+    struct dds_cdrstream_desc desc;
+    CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&desc, descs[i]), DDS_RETCODE_OK);
+    dds_ostreamBE_t os;
+    dds_ostreamBE_init (&os, alloc, 0, DDSI_RTPS_CDR_ENC_VERSION_2);
+    CU_ASSERT_FATAL (dds_stream_write_keyBE (&os, DDS_CDR_KEY_SERIALIZATION_KEYHASH, alloc, sample, &desc));
+    CU_ASSERT_MEMEQ (os.x.m_buffer, os.x.m_index, expected, size);
+    dds_ostreamBE_fini (&os, alloc);
+    dds_cdrstream_desc_fini (&desc, alloc);
+  }
+  dds_delete_topic_descriptor (runtime);
+  dds_free_typeinfo (type_info);
+  CU_ASSERT_EQ (dds_delete (topic), DDS_RETCODE_OK);
+}
+
+CU_Test (ddsc_typebuilder, nested_inherited_key_offsets, .init = typebuilder_init, .fini = typebuilder_fini)
+{
+  const TypeBuilderTypes_t87 forward = {
+    .mutable_key.parent.parent = { .n2_1 = 0x1122, .n2_2 = 0x3344 },
+    .appendable_key.parent.parent = { .n2_1 = 0x5566, .n2_2 = 0x7788 }
+  };
+  const TypeBuilderTypes_t88 backward = {
+    .ordinary_base = { .n2_1 = 1, .n2_2 = 2 },
+    .mutable_key.parent.parent = { .n2_1 = 0x1122, .n2_2 = 0x3344 },
+    .final_key.parent.parent = { .n2_1 = 0x5566, .n2_2 = 0x7788 }
+  };
+  const uint8_t expected[] = { 0x33, 0x44, 0x11, 0x22, 0x77, 0x88, 0x55, 0x66 };
+  check_inherited_key (&TypeBuilderTypes_t87_desc, &forward, expected, sizeof (expected));
+  check_inherited_key (&TypeBuilderTypes_t88_desc, &backward, expected, sizeof (expected));
+}
+
+CU_Test (ddsc_typebuilder, implicit_inherited_key_order, .init = typebuilder_init, .fini = typebuilder_fini)
+{
+  const TypeBuilderTypes_t89 sample = {
+    .value = { .parent = { .late = 30, .early = 5 }, .middle = 15 }, .lead = 1
+  };
+  const char * const names[] = { "lead", "value.early", "value.middle", "value.late" };
+  assert_key_names (&TypeBuilderTypes_t89_desc, 4, names);
+  const uint32_t definition_order[] = { 3, 1, 2, 0 };
+  for (uint32_t k = 0; k < TypeBuilderTypes_t89_desc.m_nkeys; k++)
+    CU_ASSERT_EQ (TypeBuilderTypes_t89_desc.m_keys[k].m_idx, definition_order[k]);
+  const uint8_t expected[] = { 1, 5, 15, 30 };
+  check_inherited_key (&TypeBuilderTypes_t89_desc, &sample, expected, sizeof (expected));
+}
+
+CU_Test (ddsc_typebuilder, final_appendable_inherited_key_order, .init = typebuilder_init, .fini = typebuilder_fini)
+{
+  const TypeBuilderTypes_t90 sample = {
+    .f = { .parent = { .late = 30, .early = 5 }, .middle = 15, .first = 0 },
+    .a = { .parent = { .late = 130, .early = 105 }, .middle = 115, .first = 100 }
+  };
+  const uint8_t expected[] = { 100, 105, 115, 130, 0, 5, 15, 30 };
+  check_inherited_key (&TypeBuilderTypes_t90_desc, &sample, expected, sizeof (expected));
+}
+
 CU_Test (ddsc_typebuilder, recursive_layout, .init = typebuilder_init, .fini = typebuilder_fini)
 {
   TypeBuilderTypes_t76 children[2] = {
@@ -716,6 +859,61 @@ static uint32_t find_union_desc_offs (const dds_topic_descriptor_t *desc)
   return UINT32_MAX;
 }
 
+static void assert_member_key_flags (const uint32_t *plm, uint32_t id, uint32_t plm_flags, uint32_t adr_flags)
+{
+  CU_ASSERT_EQ_FATAL (DDS_OP (plm[0]), DDS_OP_PLM);
+  CU_ASSERT_EQ (plm[1], id);
+  CU_ASSERT_EQ (DDS_PLM_FLAGS (plm[0]), plm_flags);
+  const uint32_t adr = plm[DDS_OP_ADR_PLM (plm[0])];
+  CU_ASSERT_EQ_FATAL (DDS_OP (adr), DDS_OP_ADR);
+  CU_ASSERT_EQ (DDS_OP_FLAGS (adr) & (DDS_OP_FLAG_KEY | DDS_OP_FLAG_MU), adr_flags);
+}
+
+CU_Test (ddsc_typebuilder, mutable_implicit_key_flags, .init = typebuilder_init, .fini = typebuilder_fini)
+{
+  const dds_topic_descriptor_t *idlc = &CdrStreamMutable_newer_desc;
+  const dds_entity_t topic = dds_create_topic (g_participant, idlc, "MutableImplicitKeyFlags", NULL, NULL);
+  CU_ASSERT_GT_FATAL (topic, 0);
+  dds_typeinfo_t *type_info;
+  CU_ASSERT_EQ_FATAL (dds_get_typeinfo (topic, &type_info), DDS_RETCODE_OK);
+  dds_topic_descriptor_t *runtime;
+  CU_ASSERT_EQ_FATAL (dds_create_topic_descriptor (DDS_FIND_SCOPE_LOCAL_DOMAIN, g_participant, type_info, 0, &runtime), DDS_RETCODE_OK);
+  const dds_topic_descriptor_t *descs[] = { idlc, runtime };
+  for (size_t i = 0; i < sizeof (descs) / sizeof (descs[0]); i++)
+  {
+    const uint32_t offs = find_union_desc_offs (descs[i]);
+    CU_ASSERT_NEQ_FATAL (offs, UINT32_MAX);
+    const uint32_t *choice = descs[i]->m_ops + offs;
+    const uint32_t *arm_a = choice + DDS_OP_ADR_JSR (choice[3]);
+    const uint32_t *arm_b = arm_a + 4;
+    CU_ASSERT_EQ_FATAL (DDS_OP (arm_a[0]), DDS_OP_JEQ4);
+    CU_ASSERT_EQ_FATAL (arm_a[1], 'a');
+    CU_ASSERT_EQ_FATAL (DDS_OP (arm_b[0]), DDS_OP_JEQ4);
+    CU_ASSERT_EQ_FATAL (arm_b[1], 'b');
+
+    /* The ordinary member and arm 'a' share two_fields. Its base and derived
+       fields become keys only through the union. */
+    const uint32_t *derived = arm_a + DDS_OP_ADR_JSR (arm_a[0]);
+    CU_ASSERT_EQ_FATAL (DDS_OP (derived[0]), DDS_OP_PLC);
+    const uint32_t *base_plm = derived + 1;
+    CU_ASSERT_EQ_FATAL (DDS_OP (base_plm[0]), DDS_OP_PLM);
+    CU_ASSERT_EQ_FATAL (DDS_PLM_FLAGS (base_plm[0]), DDS_OP_FLAG_BASE);
+    const uint32_t *base = base_plm + DDS_OP_ADR_PLM (base_plm[0]);
+    CU_ASSERT_EQ_FATAL (DDS_OP (base[0]), DDS_OP_PLC);
+    assert_member_key_flags (base + 1, 1, DDS_PLM_FLAG_IMPLICIT_KEY, DDS_OP_FLAG_KEY);
+    assert_member_key_flags (base_plm + 2, 2, DDS_PLM_FLAG_IMPLICIT_KEY, DDS_OP_FLAG_KEY);
+
+    /* Arm 'b' has a declared key and a separate must-understand field. */
+    const uint32_t *declared = arm_b + DDS_OP_ADR_JSR (arm_b[0]);
+    CU_ASSERT_EQ_FATAL (DDS_OP (declared[0]), DDS_OP_PLC);
+    assert_member_key_flags (declared + 1, 1, 0, DDS_OP_FLAG_KEY);
+    assert_member_key_flags (declared + 3, 2, 0, DDS_OP_FLAG_MU);
+  }
+  dds_delete_topic_descriptor (runtime);
+  dds_free_typeinfo (type_info);
+  CU_ASSERT_EQ (dds_delete (topic), DDS_RETCODE_OK);
+}
+
 static void assert_union_case_labels (const dds_topic_descriptor_t *desc, uint32_t nlabels, const uint32_t *labels)
 {
   const uint32_t union_offs = find_union_desc_offs (desc);
@@ -786,6 +984,47 @@ CU_Test(ddsc_typebuilder, union_default_case_last, .init = typebuilder_init, .fi
 
   assert_dynamic_type_union_case_labels (&dtype, 3, (uint32_t[]) { 10, 1, 0 });
   dds_dynamic_type_unref (&dtype);
+}
+
+CU_Test(ddsc_typebuilder, union_default_label_key, .init = typebuilder_init, .fini = typebuilder_fini)
+{
+  const dds_entity_t topic = dds_create_topic (g_participant, &TypeBuilderTypes_t86_desc, "UnionDefaultLabelKey", NULL, NULL);
+  CU_ASSERT_GT_FATAL (topic, 0);
+  dds_typeinfo_t *type_info;
+  CU_ASSERT_EQ_FATAL (dds_get_typeinfo (topic, &type_info), DDS_RETCODE_OK);
+  dds_topic_descriptor_t *runtime;
+  CU_ASSERT_EQ_FATAL (dds_create_topic_descriptor (DDS_FIND_SCOPE_LOCAL_DOMAIN, g_participant, type_info, 0, &runtime), DDS_RETCODE_OK);
+
+  static const struct {
+    TypeBuilderTypes_t86 sample;
+    uint8_t key[5];
+    size_t size;
+  } cases[] = {
+    { { .choice = { ._d = 'a', ._u.four = {1,2,3,4} } }, { 'a',1,2,3,4 }, 5 },
+    { { .choice = { ._d = 'a', ._u.four = {1,2,3,5} } }, { 'a',1,2,3,5 }, 5 },
+    { { .choice = { ._d = 'c', ._u.four = {5,6,7,8} } }, { 'c',5,6,7,8 }, 5 },
+    { { .choice = { ._d = 'z', ._u.four = {8,7,6,5} } }, { 'z',8,7,6,5 }, 5 },
+    { { .choice = { ._d = 'b', ._u.two = {9,8} } }, { 'b',9,8 }, 3 }
+  };
+  const dds_topic_descriptor_t *descs[] = { &TypeBuilderTypes_t86_desc, runtime };
+  const struct dds_cdrstream_allocator *a = &dds_cdrstream_default_allocator;
+  for (size_t d = 0; d < sizeof (descs) / sizeof (descs[0]); d++)
+  {
+    struct dds_cdrstream_desc desc;
+    CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&desc, descs[d]), DDS_RETCODE_OK);
+    for (size_t i = 0; i < sizeof (cases) / sizeof (cases[0]); i++)
+    {
+      dds_ostreamBE_t os;
+      dds_ostreamBE_init (&os, a, 0, DDSI_RTPS_CDR_ENC_VERSION_2);
+      CU_ASSERT (dds_stream_write_keyBE (&os, DDS_CDR_KEY_SERIALIZATION_KEYHASH, a, (const char *) &cases[i].sample, &desc));
+      CU_ASSERT_MEMEQ (os.x.m_buffer, os.x.m_index, cases[i].key, cases[i].size);
+      dds_ostreamBE_fini (&os, a);
+    }
+    dds_cdrstream_desc_fini (&desc, a);
+  }
+  dds_delete_topic_descriptor (runtime);
+  dds_free_typeinfo (type_info);
+  CU_ASSERT_EQ (dds_delete (topic), DDS_RETCODE_OK);
 }
 
 static void assert_mutable_union_case_member_ids (const dds_topic_descriptor_t *desc, uint32_t n_cases, const uint32_t *member_ids)
@@ -881,7 +1120,7 @@ CU_Test(ddsc_typebuilder, mutable_union_multi_label_member_ids, .init = typebuil
   dds_return_t ret = dds_dynamic_type_set_extensibility (&dtype, DDS_DYNAMIC_TYPE_EXT_MUTABLE);
   CU_ASSERT_EQ_FATAL (ret, DDS_RETCODE_OK);
   ret = dds_dynamic_type_add_member (&dtype,
-      DDS_DYNAMIC_UNION_MEMBER_ID_PRIM (DDS_DYNAMIC_INT32, "u1", 77u, 2, ((int32_t[]) { 1, 2 })));
+      DDS_DYNAMIC_UNION_MEMBER_DEFAULT_LABELS_ID_PRIM (DDS_DYNAMIC_INT32, "u1", 77u, 2, ((int32_t[]) { 1, 2 })));
   CU_ASSERT_EQ_FATAL (ret, DDS_RETCODE_OK);
   ret = dds_dynamic_type_add_member (&dtype,
       DDS_DYNAMIC_UNION_MEMBER_ID_PRIM (DDS_DYNAMIC_INT16, "u2", 88u, 1, ((int32_t[]) { 3 })));
@@ -895,8 +1134,8 @@ CU_Test(ddsc_typebuilder, mutable_union_multi_label_member_ids, .init = typebuil
   ret = dds_create_topic_descriptor (DDS_FIND_SCOPE_LOCAL_DOMAIN, g_participant, type_info, 0, &desc);
   CU_ASSERT_EQ_FATAL (ret, DDS_RETCODE_OK);
 
-  const uint32_t member_ids[] = { 77u, 77u, 88u };
-  assert_mutable_union_case_member_ids (desc, 3u, member_ids);
+  const uint32_t member_ids[] = { 77u, 77u, 88u, 77u };
+  assert_mutable_union_case_member_ids (desc, 4u, member_ids);
 
   dds_delete_topic_descriptor (desc);
   dds_free_typeinfo (type_info);
@@ -942,11 +1181,16 @@ CU_Test(ddsc_typebuilder, nested_mutable_union_descriptor, .init = typebuilder_i
   dds_dynamic_type_unref (&dstruct);
 }
 
-CU_Test(ddsc_typebuilder, union_member_key_uses_discriminator, .init = typebuilder_init, .fini = typebuilder_fini)
+CU_TheoryDataPoints (ddsc_typebuilder, union_member_key) = {
+  CU_DataPoints (bool, false, true)
+};
+
+CU_Theory ((bool disc_is_key), ddsc_typebuilder, union_member_key,
+    .init = typebuilder_init, .fini = typebuilder_fini)
 {
   dds_dynamic_type_t dunion = dds_dynamic_type_create (g_participant, (dds_dynamic_type_descriptor_t) {
     .kind = DDS_DYNAMIC_UNION,
-    .name = "implicit_disc_key_union",
+    .name = "disc_key_union",
     .discriminator_type = DDS_DYNAMIC_TYPE_SPEC_PRIM (DDS_DYNAMIC_INT32)
   });
   CU_ASSERT_EQ_FATAL (dunion.ret, DDS_RETCODE_OK);
@@ -954,10 +1198,12 @@ CU_Test(ddsc_typebuilder, union_member_key_uses_discriminator, .init = typebuild
   dds_return_t ret = dds_dynamic_type_add_member (&dunion,
       DDS_DYNAMIC_UNION_MEMBER_PRIM (DDS_DYNAMIC_INT32, "u1", 1, ((int32_t[]) { 1 })));
   CU_ASSERT_EQ_FATAL (ret, DDS_RETCODE_OK);
+  if (disc_is_key)
+    CU_ASSERT_EQ_FATAL (dds_dynamic_member_set_key (&dunion, DDS_DYNAMIC_MEMBER_ID_DISCRIMINATOR, true), DDS_RETCODE_OK);
 
   dds_dynamic_type_t dstruct = dds_dynamic_type_create (g_participant, (dds_dynamic_type_descriptor_t) {
     .kind = DDS_DYNAMIC_STRUCTURE,
-    .name = "implicit_disc_key_struct"
+    .name = "disc_key_struct"
   });
   CU_ASSERT_EQ_FATAL (dstruct.ret, DDS_RETCODE_OK);
 
@@ -975,7 +1221,7 @@ CU_Test(ddsc_typebuilder, union_member_key_uses_discriminator, .init = typebuild
   CU_ASSERT_EQ_FATAL (ret, DDS_RETCODE_OK);
 
   CU_ASSERT_EQ_FATAL (desc->m_nkeys, 1u);
-  CU_ASSERT_STREQ_FATAL (desc->m_keys[0].m_name, "u._d");
+  CU_ASSERT_STREQ_FATAL (desc->m_keys[0].m_name, disc_is_key ? "u._d" : "u");
   const uint32_t kof_offs = desc->m_keys[0].m_offset;
   CU_ASSERT_EQ_FATAL (DDS_OP (desc->m_ops[kof_offs]), DDS_OP_KOF);
   CU_ASSERT_EQ_FATAL (DDS_OP_LENGTH (desc->m_ops[kof_offs]), 2u);
@@ -991,7 +1237,9 @@ CU_Test(ddsc_typebuilder, union_member_key_uses_discriminator, .init = typebuild
   const uint32_t disc_offs = member_offs + member_jsr_offs + desc->m_ops[kof_offs + 2];
   CU_ASSERT_EQ_FATAL (DDS_OP (desc->m_ops[disc_offs]), DDS_OP_ADR);
   CU_ASSERT_EQ_FATAL (DDS_OP_TYPE (desc->m_ops[disc_offs]), DDS_OP_VAL_UNI);
-  CU_ASSERT_FATAL (desc->m_ops[disc_offs] & DDS_OP_FLAG_KEY);
+  CU_ASSERT_EQ (!!(desc->m_ops[disc_offs] & DDS_OP_FLAG_KEY), disc_is_key);
+  /* A scalar arm needs no member-ID table after the two-part key path. */
+  CU_ASSERT_EQ (desc->m_nops, kof_offs + 3);
 
   dds_delete_topic_descriptor (desc);
   dds_free_typeinfo (type_info);

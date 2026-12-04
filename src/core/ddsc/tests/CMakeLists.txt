@@ -25,7 +25,7 @@ idlc_generate(TARGET CdrStreamOptimize FILES CdrStreamOptimize.idl WARNINGS no-i
 idlc_generate(TARGET CdrStreamSkipDefault FILES CdrStreamSkipDefault.idl)
 idlc_generate(TARGET CdrStreamKeySize FILES CdrStreamKeySize.idl)
 idlc_generate(TARGET CdrStreamKeyExt FILES CdrStreamKeyExt.idl)
-idlc_generate(TARGET CdrStreamKeyFlags FILES CdrStreamKeyFlags.idl)
+idlc_generate(TARGET CdrStreamKeyFlags FILES CdrStreamKeyFlags.idl FEATURES cdrstream-desc)
 idlc_generate(TARGET CdrStreamChecking FILES CdrStreamChecking.idl)
 idlc_generate(TARGET CdrStreamString FILES CdrStreamString.idl)
 idlc_generate(TARGET TrailingOctets FILES TrailingOctets.idl NO_TYPE_INFO WARNINGS no-implicit-extensibility)
@@ -47,6 +47,7 @@ if(ENABLE_TYPELIB)
   idlc_generate(TARGET XSpace FILES XSpace.idl XSpaceEnum.idl XSpaceEnumUnion.idl XSpaceMustUnderstand.idl XSpaceTypeConsistencyEnforcement.idl WARNINGS no-implicit-extensibility no-inherit-appendable)
   idlc_generate(TARGET XSpaceNoTypeInfo FILES XSpaceNoTypeInfo.idl NO_TYPE_INFO WARNINGS no-implicit-extensibility)
   idlc_generate(TARGET TypeBuilderTypes FILES TypeBuilderTypes.idl WARNINGS no-implicit-extensibility no-inherit-appendable)
+  idlc_generate(TARGET TypeBuilderKeylist FILES TypeBuilderKeylist.idl FEATURES keylist)
   idlc_generate(TARGET DynamicTypeTypes FILES DynamicTypeTypes.idl)
 endif()
 
@@ -76,7 +77,8 @@ set(ddsc_test_sources
     "loan.c"
     "multi_sertype.c"
     "netstat.c"
-    "nwpart.c"
+    "network_address.c"
+    "nwpart_test.h"
     "participant.c"
     "pcap.c"
     "pp_lease_dur.c"
@@ -131,6 +133,11 @@ set(ddsc_test_sources
     "serdata_keys.c"
     "sertype.c"
   )
+
+# CUnit discovers tests from source without evaluating preprocessor guards.
+if(ENABLE_NETWORK_PARTITIONS)
+  list(APPEND ddsc_test_sources "nwpart.c")
+endif()
 
 if(ENABLE_LIFESPAN)
   list(APPEND ddsc_test_sources "lifespan.c")
@@ -227,7 +234,7 @@ target_link_libraries(cunit_ddsc PRIVATE
 
 if(ENABLE_TYPELIB)
   target_link_libraries(cunit_ddsc PRIVATE
-  XSpace XSpaceNoTypeInfo TypeBuilderTypes DynamicTypeTypes)
+  XSpace XSpaceNoTypeInfo TypeBuilderTypes TypeBuilderKeylist DynamicTypeTypes)
 endif()
 
 # Setup environment for config-tests

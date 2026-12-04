@@ -17,6 +17,7 @@
 #include "dds/ddsrt/environ.h"
 #include "dds/ddsrt/bswap.h"
 #include "dds/ddsrt/heap.h"
+#include "dds/ddsrt/hopscotch.h"
 #include "dds/ddsrt/io.h"
 #include "dds/ddsrt/random.h"
 #include "dds/ddsrt/string.h"
@@ -26,6 +27,7 @@
 #include "dds/ddsc/dds_public_impl.h"
 #include "dds/ddsc/dds_internal_api.h"
 #include "dds/cdr/dds_cdrstream.h"
+#include "dds__serdata_default.h"
 #include "dds__topic.h"
 #include "test_util.h"
 #include "MinXcdrVersion.h"
@@ -1160,12 +1162,119 @@ CU_Test (ddsc_cdrstream, appendable_mutable, .init = cdrstream_init, .fini = cdr
   } // iterate over tests
 }
 
+#ifndef DDS_HAS_TYPE_DISCOVERY
+static dds_topic_descriptor_t topic_descriptor_without_type_information (const dds_topic_descriptor_t *src)
+{
+  return (dds_topic_descriptor_t) {
+    .m_size = src->m_size,
+    .m_align = src->m_align,
+    .m_flagset = src->m_flagset & ~DDS_TOPIC_XTYPES_METADATA,
+    .m_nkeys = src->m_nkeys,
+    .m_typename = src->m_typename,
+    .m_keys = src->m_keys,
+    .m_nops = src->m_nops,
+    .m_ops = src->m_ops,
+    .m_meta = src->m_meta,
+    .restrict_data_representation = src->restrict_data_representation
+  };
+}
+#endif
+
+CU_TheoryDataPoints (ddsc_cdrstream, appendable_omitted_member) = {
+  CU_DataPoints (dds_data_representation_id_t, DDS_DATA_REPRESENTATION_XCDR1, DDS_DATA_REPRESENTATION_XCDR1,
+    DDS_DATA_REPRESENTATION_XCDR2, DDS_DATA_REPRESENTATION_XCDR2),
+  CU_DataPoints (bool, false, true, false, true)
+};
+
+CU_Theory ((dds_data_representation_id_t representation, bool padded), ddsc_cdrstream, appendable_omitted_member,
+  .init = cdrstream_init, .fini = cdrstream_fini)
+{
+  /* Separate domains force the sample through serialization and reception. */
+  char topicname[100];
+  create_unique_topic_name ("appendable_omitted_member", topicname, sizeof (topicname));
+  const dds_topic_descriptor_t *wrdesc_src = padded ? &CdrStreamAppendable_padded_narrow_desc : &CdrStreamAppendable_narrow_desc;
+#ifdef DDS_HAS_TYPE_DISCOVERY
+  dds_topic_descriptor_t wrdesc = *wrdesc_src;
+  dds_topic_descriptor_t rddesc = padded ? CdrStreamAppendable_padded_wide_desc : CdrStreamAppendable_wide_desc;
+#else
+  /* Each domain knows only its own type. Without type discovery, omit the
+     metadata so matching uses the common type name instead of unresolved IDs. */
+  dds_topic_descriptor_t wrdesc = topic_descriptor_without_type_information (wrdesc_src);
+  dds_topic_descriptor_t rddesc = topic_descriptor_without_type_information (
+    padded ? &CdrStreamAppendable_padded_wide_desc : &CdrStreamAppendable_wide_desc);
+#endif
+  rddesc.m_typename = wrdesc.m_typename;
+  tp1 = dds_create_topic (dp1, &wrdesc, topicname, NULL, NULL);
+  CU_ASSERT_GT_FATAL (tp1, 0);
+  tp2 = dds_create_topic (dp2, &rddesc, topicname, NULL, NULL);
+  CU_ASSERT_GT_FATAL (tp2, 0);
+  dds_qos_t *qos = dds_create_qos ();
+  dds_qset_reliability (qos, DDS_RELIABILITY_RELIABLE, DDS_SECS (5));
+  dds_qset_data_representation (qos, 1, &representation);
+  rd = dds_create_reader (dp2, tp2, qos, NULL);
+  CU_ASSERT_GT_FATAL (rd, 0);
+  wr = dds_create_writer (dp1, tp1, qos, NULL);
+  CU_ASSERT_GT_FATAL (wr, 0);
+  dds_delete_qos (qos);
+  sync_reader_writer (dp2, rd, dp1, wr);
+
+  dds_entity_t cond = dds_create_readcondition (rd, DDS_ANY_STATE);
+  CU_ASSERT_GT_FATAL (cond, 0);
+  dds_entity_t ws = dds_create_waitset (dp2);
+  CU_ASSERT_GT_FATAL (ws, 0);
+  CU_ASSERT_EQ_FATAL (dds_waitset_attach (ws, cond, 1), DDS_RETCODE_OK);
+  const CdrStreamAppendable_narrow sample = { .m1 = 0x12345678 };
+  const CdrStreamAppendable_padded_narrow padded_sample = { .m1 = 0x12345678, .m2 = 0x5a };
+  CU_ASSERT_EQ_FATAL (dds_write (wr, padded ? (const void *) &padded_sample : (const void *) &sample), DDS_RETCODE_OK);
+  dds_attach_t triggered;
+  CU_ASSERT_EQ_FATAL (dds_waitset_wait (ws, &triggered, 1, DDS_SECS (5)), 1);
+
+  struct ddsi_serdata *serdata;
+  dds_sample_info_t info;
+  CU_ASSERT_EQ_FATAL (dds_readcdr (rd, &serdata, 1, &info, DDS_ANY_STATE), 1);
+  CU_ASSERT_FATAL (info.valid_data);
+  struct dds_serdata_default *data = (struct dds_serdata_default *) serdata;
+  CU_ASSERT_EQ_FATAL (ddsrt_fromBE2u (data->hdr.options) & DDS_CDR_HDR_PADDING_MASK, padded ? 3 : 0);
+  /* Give any unused capacity a non-default value, independently of allocator
+     contents. Leave the payload and its encapsulation padding unchanged. */
+  memset (data->data + data->pos, 0x5a, data->size - data->pos);
+  ddsi_serdata_unref (serdata);
+
+  CdrStreamAppendable_wide received = { .m1 = -1, .m2 = -1 };
+  CdrStreamAppendable_padded_wide padded_received = { .m1 = -1, .m2 = 0xff, .m3 = -1 };
+  void *samples[] = { padded ? (void *) &padded_received : (void *) &received };
+  CU_ASSERT_EQ_FATAL (dds_take (rd, samples, &info, 1, 1), 1);
+  CU_ASSERT_FATAL (info.valid_data);
+  if (padded)
+  {
+    CU_ASSERT_EQ (padded_received.m1, padded_sample.m1);
+    CU_ASSERT_EQ (padded_received.m2, padded_sample.m2);
+    CU_ASSERT_EQ (padded_received.m3, 0);
+  }
+  else
+  {
+    CU_ASSERT_EQ (received.m1, sample.m1);
+    CU_ASSERT_EQ (received.m2, 0);
+  }
+}
+
 #undef D
 #undef E
 #undef I
 #undef K
 #undef C
 #undef F
+
+CU_Test (ddsc_cdrstream, descriptor_flag_initializer)
+{
+  /* The first three initializers are pointers. The fourth selects enum defaults. */
+  const struct dds_cdrstream_desc_mid_table table = { NULL, NULL, NULL, true, .has_empty_key_external = false };
+  CU_ASSERT (table.has_special_defaults != 0);
+  CU_ASSERT (table.keyhash_needs_projection == 0);
+  CU_ASSERT (table.has_keyholder_layouts == 0);
+  CU_ASSERT (table.keyhash_order_unknown == 0);
+  CU_ASSERT (table.has_empty_key_external == 0);
+}
 
 #define D(n) (&MinXcdrVersion_ ## n ## _desc)
 CU_Test (ddsc_cdrstream, supported_data_representations)
@@ -1610,9 +1719,17 @@ CU_Test(ddsc_cdrstream, key_size)
     { D(t44), false, false, VAR, VAR, false },
     { D(t45), false, false, VAR, VAR, false },
     { D(t46), false, false, VAR, VAR, false },
+    { D(seq_size_17), false, false, VAR, VAR, false }, // 4 + 13, one byte larger than t36
+    { D(seq_size_add_overflow), false, false, VAR, VAR, false }, // 4 + (2^32 - 4)
+    { D(seq_size_mul_overflow), false, false, VAR, VAR, false }, // 4 + 4 * 2^30
+
+    { D(empty_key_array), true, true, 0, 4, true }, // XCDR2 DHEADER only
+    { D(empty_key_bseq), true, true, 4, 8, true }, // sequence length plus XCDR2 DHEADER
+    { D(empty_key_seq), true, true, 4, 8, true },
 
     { D(t47), true, true, 4, 4, true },
     { D(t48), true, true, 5, 5, true },
+    { D(shared_union_key_offsets), true, true, 13, 13, true },
   };
 
   for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++) {
@@ -1634,6 +1751,334 @@ CU_Test(ddsc_cdrstream, key_size)
 }
 #undef VAR
 #undef D
+
+CU_Test(ddsc_cdrstream, keyhash_output_version)
+{
+  const struct dds_cdrstream_allocator *a = &dds_cdrstream_default_allocator;
+  const CdrStreamKeySize_t14 sample = { .b = 'x', .a = 1.0, .c = 2.0f };
+  const unsigned char expected[] = { 'x', 0, 0, 0, SER64BE(UINT64_C(0x3ff0000000000000)), SER32BE(0x40000000) };
+  struct dds_cdrstream_desc desc;
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&desc, &CdrStreamKeySize_t14_desc), DDS_RETCODE_OK);
+  dds_ostream_t key;
+  dds_ostream_init (&key, a, 0, XCDR1);
+  CU_ASSERT_FATAL (dds_stream_write_key (&key, DDS_CDR_KEY_SERIALIZATION_SAMPLE, a, (const char *) &sample, &desc));
+  CU_ASSERT_EQ (key.m_index, 20); /* XCDR1 aligns the double to eight bytes. */
+
+  dds_ostreamBE_t hash;
+  dds_ostreamBE_init (&hash, a, 0, XCDR1);
+  CU_ASSERT_FATAL (dds_stream_write_keyBE (&hash, DDS_CDR_KEY_SERIALIZATION_KEYHASH, a, (const char *) &sample, &desc));
+  CU_ASSERT_MEMEQ (hash.x.m_buffer, hash.x.m_index, expected, sizeof (expected));
+  CU_ASSERT_EQ (hash.x.m_xcdr_version, XCDR1);
+
+  hash.x.m_index = 0;
+  dds_istream_t is;
+  dds_istream_init_well_formed (&is, key.m_index, key.m_buffer, XCDR1);
+  dds_stream_extract_keyBE_from_key (&is, &hash, DDS_CDR_KEY_SERIALIZATION_KEYHASH, a, &desc);
+  CU_ASSERT_MEMEQ (hash.x.m_buffer, hash.x.m_index, expected, sizeof (expected));
+  CU_ASSERT_EQ (hash.x.m_xcdr_version, XCDR1);
+  CU_ASSERT_EQ (is.m_index, key.m_index);
+  CU_ASSERT_EQ (is.m_xcdr_version, XCDR1);
+  dds_ostreamBE_fini (&hash, a);
+  dds_ostream_fini (&key, a);
+  dds_cdrstream_desc_fini (&desc, a);
+}
+
+CU_Test(ddsc_cdrstream, standalone_key_descriptor)
+{
+  const struct dds_cdrstream_allocator *a = &dds_cdrstream_default_allocator;
+  const CdrStreamKeyFlags_ordered sample = { .elements = {{ .first = 1, .second = 2 }}, .tag = 3, .payload = 4 };
+  const uint8_t key_cdr[] = { SER32(2), 1, 2, 3 };
+  const uint8_t keyhash[DDS_FIXED_KEY_MAX_SIZE] = { 3, 0, 0, 0, 0, 0, 0, 2, 2, 1 };
+
+  struct dds_cdrstream_desc initialized;
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&initialized, &CdrStreamKeyFlags_ordered_desc), DDS_RETCODE_OK);
+  const struct dds_cdrstream_desc *descs[] = { &initialized, &CdrStreamKeyFlags_ordered_cdrstream_desc };
+  for (size_t i = 0; i < sizeof (descs) / sizeof (descs[0]); i++)
+  {
+    const struct dds_cdrstream_desc *desc = descs[i];
+    dds_ostream_t data, key, extracted;
+    dds_ostream_init (&data, a, 0, XCDR2);
+    dds_ostream_init (&key, a, 0, XCDR2);
+    dds_ostream_init (&extracted, a, 0, XCDR2);
+    CU_ASSERT_FATAL (dds_stream_write_sample (&data, a, &sample, desc));
+    CU_ASSERT_EQ_FATAL (dds_stream_getsize_key ((const char *) &sample, desc, XCDR2), sizeof (key_cdr));
+    CU_ASSERT_FATAL (dds_stream_write_key (&key, DDS_CDR_KEY_SERIALIZATION_SAMPLE, a, (const char *) &sample, desc));
+    CU_ASSERT_MEMEQ_FATAL (key.m_buffer, key.m_index, key_cdr, sizeof (key_cdr));
+    dds_istream_t is;
+    dds_istream_init_well_formed (&is, data.m_index, data.m_buffer, XCDR2);
+    CU_ASSERT_FATAL (dds_stream_extract_key_from_data (&is, &extracted, a, desc));
+    CU_ASSERT_MEMEQ_FATAL (extracted.m_buffer, extracted.m_index, key_cdr, sizeof (key_cdr));
+    uint32_t actual_size;
+    CU_ASSERT_EQ_FATAL (dds_stream_normalize (key.m_buffer, key.m_index, false, XCDR2, desc, true, &actual_size), DDS_STREAM_NORMALIZE_SUCCESS);
+    CU_ASSERT_EQ_FATAL (actual_size, key.m_index);
+
+    dds_ostreamBE_t hash;
+    dds_ostreamBE_init (&hash, a, 0, XCDR1);
+    CU_ASSERT_FATAL (dds_stream_write_keyBE (&hash, DDS_CDR_KEY_SERIALIZATION_KEYHASH, a, (const char *) &sample, desc));
+    CU_ASSERT_MEMEQ_FATAL (hash.x.m_buffer, hash.x.m_index, keyhash, 10);
+    hash.x.m_index = 0;
+    dds_istream_init_well_formed (&is, key.m_index, key.m_buffer, XCDR2);
+    dds_stream_extract_keyBE_from_key (&is, &hash, DDS_CDR_KEY_SERIALIZATION_KEYHASH, a, desc);
+    CU_ASSERT_MEMEQ_FATAL (hash.x.m_buffer, hash.x.m_index, keyhash, 10);
+
+    CdrStreamKeyFlags_ordered result = {0};
+    dds_istream_init_well_formed (&is, key.m_index, key.m_buffer, XCDR2);
+    dds_stream_read_key (&is, (char *) &result, a, desc);
+    CU_ASSERT_EQ (result.elements[0].first, sample.elements[0].first);
+    CU_ASSERT_EQ (result.elements[0].second, sample.elements[0].second);
+    CU_ASSERT_EQ (result.tag, sample.tag);
+    CU_ASSERT_EQ (result.payload, 0);
+    memset (&result, 0, sizeof (result));
+    CU_ASSERT_FATAL (dds_stream_read_keyhash (keyhash, &result, a, desc, DDS_STREAM_NORMALIZE_FLAG_NONE));
+    CU_ASSERT_EQ (result.elements[0].first, sample.elements[0].first);
+    CU_ASSERT_EQ (result.elements[0].second, sample.elements[0].second);
+    CU_ASSERT_EQ (result.tag, sample.tag);
+    CU_ASSERT_EQ (result.payload, 0);
+    dds_ostreamBE_fini (&hash, a);
+    dds_ostream_fini (&extracted, a);
+    dds_ostream_fini (&key, a);
+    dds_ostream_fini (&data, a);
+  }
+  dds_cdrstream_desc_fini (&initialized, a);
+}
+
+static void write_empty_sequence_keyhash (unsigned char hash[DDS_FIXED_KEY_MAX_SIZE], const void *src, const struct dds_cdrstream_desc *desc)
+{
+  const struct dds_cdrstream_allocator *a = &dds_cdrstream_default_allocator;
+  dds_ostreamBE_t os;
+  dds_ostreamBE_init (&os, a, 0, XCDR2);
+  CU_ASSERT_FATAL (dds_stream_write_keyBE (&os, DDS_CDR_KEY_SERIALIZATION_KEYHASH, a, src, desc));
+  CU_ASSERT_EQ_FATAL (os.x.m_index, 8);
+  memcpy (hash, os.x.m_buffer, os.x.m_index);
+  dds_ostreamBE_fini (&os, a);
+}
+
+CU_Test(ddsc_cdrstream, direct_keyhash_empty_sequence_budget)
+{
+  const struct dds_cdrstream_allocator *a = &dds_cdrstream_default_allocator;
+  struct dds_cdrstream_desc desc;
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&desc, &CdrStreamKeySize_empty_key_seq_desc), DDS_RETCODE_OK);
+  const uint32_t limit = 65536 / sizeof (CdrStreamKeySize_empty_key_element);
+  for (uint32_t n = limit; n <= limit + 1; n++)
+  {
+    CdrStreamKeySize_empty_key_seq src = { .elements = {
+      ._length = n, ._maximum = n, ._buffer = ddsrt_calloc (n, sizeof (*src.elements._buffer)) } };
+    unsigned char hash[DDS_FIXED_KEY_MAX_SIZE] = { 0 };
+    write_empty_sequence_keyhash (hash, &src, &desc);
+    ddsrt_free (src.elements._buffer);
+
+    CdrStreamKeySize_empty_key_seq dst = { 0 };
+    CU_ASSERT_EQ (dds_stream_read_keyhash (hash, &dst, a, &desc, DDS_STREAM_NORMALIZE_FLAG_NONE), n == limit);
+    CU_ASSERT_EQ (dst.elements._maximum, n == limit ? n : 0);
+    dds_stream_free_sample (&dst, a, desc.ops.ops);
+  }
+  dds_cdrstream_desc_fini (&desc, a);
+}
+
+CU_Test(ddsc_cdrstream, direct_keyhash_empty_external_sequence_budget)
+{
+  const struct dds_cdrstream_allocator *a = &dds_cdrstream_default_allocator;
+  struct dds_cdrstream_desc desc;
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&desc, &CdrStreamKeySize_empty_external_seq_desc), DDS_RETCODE_OK);
+  CdrStreamKeySize_empty_external_leaf leaf = { .payload = { 1 } };
+  CdrStreamKeySize_empty_external_middle middle = { .leaf = &leaf };
+  const uint32_t limit = 65536 / (sizeof (CdrStreamKeySize_empty_external_element) + sizeof (middle) + sizeof (leaf));
+  for (uint32_t n = limit; n <= limit + 1; n++)
+  {
+    CdrStreamKeySize_empty_external_seq src = { .elements = {
+      ._length = n, ._maximum = n, ._buffer = ddsrt_malloc (n * sizeof (*src.elements._buffer)) } };
+    for (uint32_t i = 0; i < n; i++)
+      src.elements._buffer[i].middle = &middle;
+    unsigned char hash[DDS_FIXED_KEY_MAX_SIZE] = { 0 };
+    write_empty_sequence_keyhash (hash, &src, &desc);
+    ddsrt_free (src.elements._buffer);
+
+    CdrStreamKeySize_empty_external_seq dst = { 0 };
+    CU_ASSERT_EQ_FATAL (dds_stream_read_keyhash (hash, &dst, a, &desc, DDS_STREAM_NORMALIZE_FLAG_NONE), n == limit);
+    CU_ASSERT_EQ_FATAL (dst.elements._length, n == limit ? n : 0);
+    for (uint32_t i = 0; i < dst.elements._length; i++)
+    {
+      CU_ASSERT_FATAL (dst.elements._buffer[i].middle != NULL);
+      CU_ASSERT_FATAL (dst.elements._buffer[i].middle->leaf != NULL);
+      CU_ASSERT_EQ (dst.elements._buffer[i].middle->leaf->payload[0], 0);
+    }
+    dds_stream_free_sample (&dst, a, desc.ops.ops);
+  }
+  dds_cdrstream_desc_fini (&desc, a);
+}
+
+CU_Test(ddsc_cdrstream, direct_keyhash_zero_stride_sequence)
+{
+  /* Direct KeyHash recovery requires a nonzero per-element budget charge.
+     A dynamically built descriptor can give an empty struct a zero stride. */
+  static const uint32_t ops[] = {
+    DDS_OP_ADR | DDS_OP_FLAG_KEY | DDS_OP_TYPE_SEQ | DDS_OP_SUBTYPE_STU, 0, 0, (4u << 16) + 5u,
+    DDS_OP_RTS, DDS_OP_RTS
+  };
+  static const dds_key_descriptor_t keys[] = { { .m_name = "elements", .m_offset = 0, .m_idx = 0 } };
+  const struct dds_cdrstream_allocator *a = &dds_cdrstream_default_allocator;
+  struct dds_cdrstream_desc desc;
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_init_with_nops (&desc, a, sizeof (dds_sequence_t), dds_alignof (dds_sequence_t), 0,
+    ops, sizeof (ops) / sizeof (ops[0]), keys, 1), DDS_RETCODE_OK);
+  for (uint32_t n = 0; n <= 1; n++)
+  {
+    uint8_t placeholder = 0;
+    dds_sequence_t src = { ._length = n, ._maximum = n, ._buffer = &placeholder }, dst = { 0 };
+    unsigned char hash[DDS_FIXED_KEY_MAX_SIZE] = { 0 };
+    write_empty_sequence_keyhash (hash, &src, &desc);
+    CU_ASSERT_EQ (dds_stream_read_keyhash (hash, &dst, a, &desc, DDS_STREAM_NORMALIZE_FLAG_NONE), n == 0);
+    CU_ASSERT_EQ (dst._length, 0);
+    CU_ASSERT (dst._buffer == NULL);
+    dds_stream_free_sample (&dst, a, desc.ops.ops);
+  }
+  dds_cdrstream_desc_fini (&desc, a);
+}
+
+static void *empty_element_malloc (size_t size)
+{
+  /* The external-sequence test also allocates the sequence header. */
+  CU_ASSERT (size == 1 || size == sizeof (dds_sequence_t));
+  return dds_alloc (size);
+}
+
+static void *empty_element_realloc (void *ptr, size_t size)
+{
+  CU_ASSERT_EQ (size, 1);
+  return dds_realloc (ptr, size);
+}
+
+CU_Test (ddsc_cdrstream, allocate_zero_stride_external_sequence)
+{
+  /* Reading the newly allocated sequence uses malloc for its element buffer.
+     Reading into an existing sequence exercises realloc in the test below. */
+  static const uint32_t ops[] = {
+    DDS_OP_ADR | DDS_OP_FLAG_EXT | DDS_OP_TYPE_SEQ | DDS_OP_SUBTYPE_STU,
+      0, 0, (4u << 16) + 5u,
+    DDS_OP_RTS, DDS_OP_RTS
+  };
+  const struct dds_cdrstream_allocator a = { empty_element_malloc, empty_element_realloc, dds_free };
+  const uint32_t cdr[] = { 4, 3 };
+  dds_sequence_t *seq = NULL;
+  dds_istream_t is;
+  dds_istream_init_well_formed (&is, sizeof (cdr), cdr, XCDR2);
+  CU_ASSERT_FATAL (dds_stream_read (&is, (char *) &seq, &a, ops) == ops + 4);
+  CU_ASSERT_EQ (is.m_index, sizeof (cdr));
+  CU_ASSERT_FATAL (seq != NULL);
+  CU_ASSERT_EQ (seq->_length, 3);
+  CU_ASSERT (seq->_buffer != NULL);
+  dds_stream_free_sample (&seq, &a, ops);
+}
+
+CU_TheoryDataPoints (ddsc_cdrstream, normalize_zero_stride_sequence) = {
+  CU_DataPoints (uint32_t, XCDR1, XCDR1, XCDR2, XCDR2),
+  CU_DataPoints (bool, false, true, false, true)
+};
+
+CU_Theory ((uint32_t version, bool swap), ddsc_cdrstream, normalize_zero_stride_sequence)
+{
+  struct sample {
+    dds_sequence_t elements;
+    uint32_t marker;
+  };
+  /* Match the zero native stride of a dynamically built empty final struct.
+     The following member must remain readable even for a nonempty sequence. */
+  static const uint32_t ops[] = {
+    DDS_OP_ADR | DDS_OP_FLAG_KEY | DDS_OP_TYPE_SEQ | DDS_OP_SUBTYPE_STU,
+      offsetof (struct sample, elements), 0, (4u << 16) + 7u,
+    DDS_OP_ADR | DDS_OP_TYPE_4BY, offsetof (struct sample, marker),
+    DDS_OP_RTS, DDS_OP_RTS
+  };
+  static const dds_key_descriptor_t keys[] = { { .m_name = "elements", .m_offset = 0, .m_idx = 0 } };
+  static const uint32_t lengths[] = { 0, 1, 3 };
+  const struct dds_cdrstream_allocator sample_allocator = { empty_element_malloc, empty_element_realloc, dds_free };
+  const struct dds_cdrstream_allocator *a = &dds_cdrstream_default_allocator;
+  struct dds_cdrstream_desc desc;
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_init_with_nops (&desc, a, sizeof (struct sample), dds_alignof (struct sample), 0,
+    ops, sizeof (ops) / sizeof (ops[0]), keys, 1), DDS_RETCODE_OK);
+  struct sample dst = { 0 };
+  for (size_t n = 0; n < sizeof (lengths) / sizeof (lengths[0]); n++)
+  {
+    /* XCDR2 adds a collection DHEADER covering only the length word. */
+    const uint32_t expected[] = { 4, lengths[n], 0x12345678 };
+    const uint32_t first = (version == XCDR1) ? 1 : 0;
+    const uint32_t size = (uint32_t) sizeof (expected) - first * (uint32_t) sizeof (expected[0]);
+    uint32_t cdr[3];
+    memcpy (cdr, expected + first, size);
+    if (swap)
+      for (uint32_t i = 0; i < size / sizeof (cdr[0]); i++)
+        cdr[i] = ddsrt_bswap4u (cdr[i]);
+    uint32_t actual_size = 0;
+    const enum dds_stream_normalize_result res = dds_stream_normalize (cdr, size, swap, version, &desc, false, &actual_size);
+    CU_ASSERT_EQ (res, DDS_STREAM_NORMALIZE_SUCCESS);
+    if (res != DDS_STREAM_NORMALIZE_SUCCESS)
+      continue;
+    CU_ASSERT_EQ_FATAL (actual_size, size);
+    CU_ASSERT_MEMEQ_FATAL (cdr, actual_size, expected + first, size);
+
+    dds_istream_t is;
+    dds_istream_init_well_formed (&is, actual_size, cdr, version);
+    dds_stream_read_sample (&is, &dst, &sample_allocator, &desc);
+    CU_ASSERT_EQ_FATAL (is.m_index, actual_size);
+    CU_ASSERT_EQ_FATAL (dst.elements._length, lengths[n]);
+    CU_ASSERT_EQ_FATAL (dst.elements._buffer != NULL, lengths[n] > 0);
+    CU_ASSERT_EQ_FATAL (dst.marker, 0x12345678);
+
+    dds_ostream_t os;
+    dds_ostream_init (&os, a, 0, version);
+    CU_ASSERT_EQ (dds_stream_getsize_sample ((const char *) &dst, &desc, version), size);
+    CU_ASSERT_FATAL (dds_stream_write_sample (&os, a, &dst, &desc));
+    CU_ASSERT_MEMEQ_FATAL (os.m_buffer, os.m_index, expected + first, size);
+    dds_ostream_fini (&os, a);
+
+    /* A caller-owned sequence can retain fewer elements than arrived. */
+    uint8_t storage = 0xa5;
+    struct sample borrowed = { .elements = { ._buffer = &storage, ._maximum = 1 } };
+    dds_istream_init_well_formed (&is, size, cdr, version);
+    dds_stream_read_sample (&is, &borrowed, &sample_allocator, &desc);
+    CU_ASSERT_EQ (borrowed.elements._length, lengths[n] > 0 ? 1 : 0);
+    CU_ASSERT_EQ (borrowed.elements._buffer, &storage);
+    CU_ASSERT (!borrowed.elements._release);
+    CU_ASSERT_EQ (storage, 0xa5);
+    CU_ASSERT_EQ (borrowed.marker, dst.marker);
+    CU_ASSERT_EQ (is.m_index, size);
+  }
+  dds_stream_free_sample (&dst, &sample_allocator, desc.ops.ops);
+  dds_cdrstream_desc_fini (&desc, a);
+}
+
+CU_Test (ddsc_cdrstream, zero_stride_appendable_sequence)
+{
+  /* A zero-stride appendable element still has its own DHEADER in XCDR2. */
+  static const uint32_t ops[] = {
+    DDS_OP_ADR | DDS_OP_TYPE_SEQ | DDS_OP_SUBTYPE_STU, 0, 0, (4u << 16) + 5u,
+    DDS_OP_RTS, DDS_OP_DLC, DDS_OP_RTS
+  };
+  const struct dds_cdrstream_allocator *a = &dds_cdrstream_default_allocator;
+  struct dds_cdrstream_desc desc;
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_init_with_nops (&desc, a, sizeof (dds_sequence_t), dds_alignof (dds_sequence_t),
+    0, ops, sizeof (ops) / sizeof (ops[0]), NULL, 0), DDS_RETCODE_OK);
+  const uint32_t expected[] = { 12, 2, 0, 0 };
+  uint8_t placeholder = 0;
+  dds_sequence_t src = { ._length = 2, ._maximum = 2, ._buffer = &placeholder };
+  dds_ostream_t os;
+  dds_ostream_init (&os, a, 0, XCDR2);
+  CU_ASSERT_EQ (dds_stream_getsize_sample ((const char *) &src, &desc, XCDR2), sizeof (expected));
+  CU_ASSERT_FATAL (dds_stream_write_sample (&os, a, &src, &desc));
+  CU_ASSERT_MEMEQ_FATAL (os.m_buffer, os.m_index, expected, sizeof (expected));
+  uint32_t size;
+  CU_ASSERT_EQ_FATAL (dds_stream_normalize (os.m_buffer, os.m_index, false, XCDR2, &desc, false, &size), DDS_STREAM_NORMALIZE_SUCCESS);
+  CU_ASSERT_EQ_FATAL (size, sizeof (expected));
+  dds_istream_t is;
+  dds_istream_init_well_formed (&is, size, os.m_buffer, XCDR2);
+  dds_sequence_t dst = { 0 };
+  dds_stream_read_sample (&is, &dst, a, &desc);
+  CU_ASSERT_EQ (dst._length, 2);
+  CU_ASSERT_NEQ (dst._buffer, NULL);
+  CU_ASSERT_EQ (is.m_index, size);
+  dds_stream_free_sample (&dst, a, ops);
+  dds_ostream_fini (&os, a);
+  dds_cdrstream_desc_fini (&desc, a);
+}
 
 #define D(n) (&CdrStreamKeyExt_ ## n ## _desc)
 CU_Test(ddsc_cdrstream, key_flags_ext)
@@ -1669,6 +2114,36 @@ CU_Test(ddsc_cdrstream, key_flags_ext)
   }
 }
 #undef D
+
+static ddsrt_hh_hash_fn layout_hash;
+static uint32_t layout_lookups;
+
+static uint32_t count_layout_lookup (const void *key)
+{
+  layout_lookups++;
+  return layout_hash (key);
+}
+
+CU_Test(ddsc_cdrstream, shared_union_key_size)
+{
+  struct dds_cdrstream_desc desc;
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&desc, &CdrStreamKeySize_shared_union_key_desc), DDS_RETCODE_OK);
+  CU_ASSERT_FATAL (desc.member_ids.has_keyholder_layouts != 0);
+  /* Each of four unions has three labels for the same arm. Count canonical
+     layout lookups on this descriptor only, independently of machine speed. */
+  layout_hash = desc.member_ids.table->hash;
+  desc.member_ids.table->hash = count_layout_lookup;
+  layout_lookups = 0;
+  uint32_t sz1, sz2;
+  const uint32_t flags = dds_stream_descriptor_flags (&desc, 0, &sz1, &sz2);
+  desc.member_ids.table->hash = layout_hash;
+  tprintf ("shared union layout lookups: %"PRIu32"\n", layout_lookups);
+  CU_ASSERT_LEQ (layout_lookups, 8);
+  CU_ASSERT_EQ (sz1, 6);
+  CU_ASSERT_EQ (sz2, 6);
+  CU_ASSERT (flags & DDS_TOPIC_FIXED_KEY_XCDR2_KEYHASH);
+  dds_cdrstream_desc_fini (&desc, &dds_cdrstream_default_allocator);
+}
 
 #define D(n) (&CdrStreamKeyFlags_ ## n ## _desc)
 CU_Test(ddsc_cdrstream, key_flags_various)
@@ -2706,6 +3181,81 @@ CU_Test (ddsc_cdrstream, union_discriminator_key_cdr)
   assert_union_key_cdr (&CdrStreamKeySize_t48_desc, &t48, t48_key, sizeof (t48_key), t48_keyhash, sizeof (t48_keyhash), check_t48_key_sample);
 }
 
+CU_TheoryDataPoints (ddsc_cdrstream, reused_discriminator_only_key) = {
+  CU_DataPoints (uint32_t, XCDR1, XCDR2)
+};
+
+CU_Theory ((uint32_t version), ddsc_cdrstream, reused_discriminator_only_key)
+{
+  const struct dds_cdrstream_allocator *a = &dds_cdrstream_default_allocator;
+  struct dds_cdrstream_desc desc;
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&desc, &CdrStreamSkipDefault_reused_key_choices_desc), DDS_RETCODE_OK);
+  CdrStreamSkipDefault_reused_key_choices src = { .first._d = 1, .second._d = 1 };
+  CdrStreamSkipDefault_reused_key_choices dst = { .first._u.number = 37, .untouched = 91 };
+  memset (dst.second._u.bytes, 37, sizeof (dst.second._u.bytes));
+  dds_ostream_t os;
+  dds_ostream_init (&os, a, 0, version);
+  CU_ASSERT_FATAL (dds_stream_write_key (&os, DDS_CDR_KEY_SERIALIZATION_SAMPLE, a, (const char *) &src, &desc));
+
+  dds_istream_t is;
+  dds_istream_init_well_formed (&is, os.m_index, os.m_buffer, version);
+  dds_stream_read_key (&is, (char *) &dst, a, &desc);
+  CU_ASSERT_EQ_FATAL (is.m_index, os.m_index);
+  CU_ASSERT_EQ_FATAL (dst.first._d, 1);
+  CU_ASSERT_EQ_FATAL (dst.second._d, 1);
+  CU_ASSERT_FATAL (dst.first._u.label == NULL);
+  CU_ASSERT_FATAL (dst.second._u.fields.s2 == NULL);
+  CU_ASSERT_FATAL (dst.second._u.fields.s4 == NULL);
+  CU_ASSERT_EQ (dst.untouched, 91);
+
+  /* Reading the same discriminator again preserves the non-key arm. */
+  char *label = dds_string_dup ("label"), *field = dds_string_dup ("field");
+  dst.first._u.label = label;
+  dst.second._u.fields.s2 = field;
+  is.m_index = 0;
+  dds_stream_read_key (&is, (char *) &dst, a, &desc);
+  CU_ASSERT_FATAL (dst.first._u.label == label);
+  CU_ASSERT_FATAL (dst.second._u.fields.s2 == field);
+
+  /* Switching back releases the old arms and initializes the new ones. */
+  src.first._d = src.second._d = 0;
+  os.m_index = 0;
+  CU_ASSERT_FATAL (dds_stream_write_key (&os, DDS_CDR_KEY_SERIALIZATION_SAMPLE, a, (const char *) &src, &desc));
+  dds_istream_init_well_formed (&is, os.m_index, os.m_buffer, version);
+  dds_stream_read_key (&is, (char *) &dst, a, &desc);
+  CU_ASSERT_EQ_FATAL (is.m_index, os.m_index);
+  CU_ASSERT_EQ_FATAL (dst.first._d, 0);
+  CU_ASSERT_EQ_FATAL (dst.second._d, 0);
+  CU_ASSERT_EQ (dst.first._u.number, 0u);
+  CU_ASSERT_EQ (dst.second._u.bytes[sizeof (dst.second._u.bytes) - 1], 0);
+  CU_ASSERT_EQ (dst.untouched, 91);
+  dds_stream_free_sample (&dst, a, desc.ops.ops);
+  dds_ostream_fini (&os, a);
+  dds_cdrstream_desc_fini (&desc, a);
+}
+
+CU_Test (ddsc_cdrstream, bitmask_union_key_byte_order)
+{
+  const CdrStreamKeyFlags_narrow_discriminators sample = {
+    .u8 = { ._d = CdrStreamKeyFlags_bit7, ._u.value = 0xa5 },
+    .u16 = { ._d = CdrStreamKeyFlags_bit9, ._u.value = 0xb6 },
+    .u32 = { ._d = CdrStreamKeyFlags_bit24, ._u.value = 0xc7 }
+  };
+  const uint8_t expected[] = { 0x80, 0xa5, 0x02, 0x00, 0xb6, 0, 0, 0, 0x01, 0x00, 0x00, 0x00, 0xc7 };
+  const struct dds_cdrstream_allocator *alloc = &dds_cdrstream_default_allocator;
+  struct dds_cdrstream_desc desc;
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&desc, &CdrStreamKeyFlags_narrow_discriminators_desc), DDS_RETCODE_OK);
+  dds_ostreamBE_t os;
+  dds_ostreamBE_init (&os, alloc, 0, XCDR2);
+  CU_ASSERT_FATAL (dds_stream_write_keyBE (&os, DDS_CDR_KEY_SERIALIZATION_SAMPLE, alloc, (const char *) &sample, &desc));
+  CU_ASSERT_MEMEQ (os.x.m_buffer, os.x.m_index, expected, sizeof (expected));
+  os.x.m_index = 0;
+  CU_ASSERT_FATAL (dds_stream_write_keyBE (&os, DDS_CDR_KEY_SERIALIZATION_KEYHASH, alloc, (const char *) &sample, &desc));
+  CU_ASSERT_MEMEQ (os.x.m_buffer, os.x.m_index, expected, sizeof (expected));
+  dds_ostreamBE_fini (&os, alloc);
+  dds_cdrstream_desc_fini (&desc, alloc);
+}
+
 CU_Test (ddsc_cdrstream, extract_enum_key_default_metadata)
 {
   const ALIGNED_CDR_BUFFER_INIT (appendable_default_key_cdr, SER_DHEADER (0u));
@@ -2745,7 +3295,7 @@ CU_Test (ddsc_cdrstream, extract_enum_key_default_metadata)
     struct dds_cdrstream_desc desc;
     const uint32_t cdrsize = (uint32_t) tests[i].cdr.size;
     dds_cdrstream_desc_init_with_nops (&desc, &dds_cdrstream_default_allocator, sizeof (CdrStreamEnumMeta), dds_alignof (CdrStreamEnumMeta), 0, tests[i].ops, (uint32_t) tests[i].nops, tests[i].keys, 1);
-    CU_ASSERT_FATAL (desc.member_ids.has_special_defaults);
+    CU_ASSERT_FATAL (desc.member_ids.has_special_defaults != 0);
 
     dds_istream_t is;
     dds_ostream_t os;
@@ -2802,7 +3352,7 @@ CU_Test (ddsc_cdrstream, mutable_union_value_metadata)
 {
   struct dds_cdrstream_desc desc;
   dds_cdrstream_desc_init_with_nops (&desc, &dds_cdrstream_default_allocator, sizeof (CdrStreamEnumUnionDefaultMeta), dds_alignof (CdrStreamEnumUnionDefaultMeta), 0, CdrStreamEnumUnionMutableDefaultMeta_ops, sizeof (CdrStreamEnumUnionMutableDefaultMeta_ops) / sizeof (CdrStreamEnumUnionMutableDefaultMeta_ops[0]), NULL, 0);
-  CU_ASSERT_FATAL (desc.member_ids.has_special_defaults);
+  CU_ASSERT_FATAL (desc.member_ids.has_special_defaults != 0);
   CU_ASSERT_EQ_FATAL (dds_stream_supported_data_representations (CdrStreamEnumUnionMutableDefaultMeta_ops),
       DDS_DATA_REPRESENTATION_FLAG_XCDR1 | DDS_DATA_REPRESENTATION_FLAG_XCDR2);
   CU_ASSERT_FATAL (dds_stream_data_types (CdrStreamEnumUnionMutableDefaultMeta_ops) & DDS_DATA_TYPE_DEFAULTS_TO_XCDR2);
@@ -3046,7 +3596,7 @@ CU_Test (ddsc_cdrstream, read_appendable_enum_default_metadata)
 {
   struct dds_cdrstream_desc desc;
   dds_cdrstream_desc_init_with_nops (&desc, &dds_cdrstream_default_allocator, sizeof (CdrStreamEnumAppendableDefaultMeta), dds_alignof (CdrStreamEnumAppendableDefaultMeta), 0, CdrStreamEnumAppendableDefaultMeta_ops, sizeof (CdrStreamEnumAppendableDefaultMeta_ops) / sizeof (CdrStreamEnumAppendableDefaultMeta_ops[0]), NULL, 0);
-  CU_ASSERT_FATAL (desc.member_ids.has_special_defaults);
+  CU_ASSERT_FATAL (desc.member_ids.has_special_defaults != 0);
 
   uint32_t cdr[] = { 4u, 11u };
   CdrStreamEnumAppendableDefaultMeta sample = { .a = 0xaaau, .e = 99u };
@@ -3065,7 +3615,7 @@ CU_Test (ddsc_cdrstream, read_appendable_enum_array_default_metadata)
 {
   struct dds_cdrstream_desc desc;
   dds_cdrstream_desc_init_with_nops (&desc, &dds_cdrstream_default_allocator, sizeof (CdrStreamEnumArrayMeta), dds_alignof (CdrStreamEnumArrayMeta), 0, CdrStreamEnumArrayAppendableDefaultMeta_ops, sizeof (CdrStreamEnumArrayAppendableDefaultMeta_ops) / sizeof (CdrStreamEnumArrayAppendableDefaultMeta_ops[0]), NULL, 0);
-  CU_ASSERT_FATAL (desc.member_ids.has_special_defaults);
+  CU_ASSERT_FATAL (desc.member_ids.has_special_defaults != 0);
 
   uint32_t cdr[] = { 0u };
   CdrStreamEnumArrayMeta sample = { .e = { 99u, 99u, 99u } };
@@ -3085,7 +3635,7 @@ CU_Test (ddsc_cdrstream, read_mutable_enum_default_metadata)
 {
   struct dds_cdrstream_desc desc;
   dds_cdrstream_desc_init_with_nops (&desc, &dds_cdrstream_default_allocator, sizeof (CdrStreamEnumMeta), dds_alignof (CdrStreamEnumMeta), 0, CdrStreamEnumMutableDefaultMeta_ops, sizeof (CdrStreamEnumMutableDefaultMeta_ops) / sizeof (CdrStreamEnumMutableDefaultMeta_ops[0]), NULL, 0);
-  CU_ASSERT_FATAL (desc.member_ids.has_special_defaults);
+  CU_ASSERT_FATAL (desc.member_ids.has_special_defaults != 0);
 
   uint32_t cdr[] = { 0u };
   CdrStreamEnumMeta sample = { .e = 99u };
@@ -3103,7 +3653,7 @@ CU_Test (ddsc_cdrstream, read_appendable_enum_union_default_metadata)
 {
   struct dds_cdrstream_desc desc;
   dds_cdrstream_desc_init_with_nops (&desc, &dds_cdrstream_default_allocator, sizeof (CdrStreamEnumUnionDefaultMeta), dds_alignof (CdrStreamEnumUnionDefaultMeta), 0, CdrStreamEnumUnionAppendableDefaultMeta_ops, sizeof (CdrStreamEnumUnionAppendableDefaultMeta_ops) / sizeof (CdrStreamEnumUnionAppendableDefaultMeta_ops[0]), NULL, 0);
-  CU_ASSERT_FATAL (desc.member_ids.has_special_defaults);
+  CU_ASSERT_FATAL (desc.member_ids.has_special_defaults != 0);
 
   uint32_t cdr[] = { 0u };
   CdrStreamEnumUnionDefaultMeta sample = { .d = 1u, .u = { .e = 99u } };
@@ -3133,7 +3683,7 @@ CU_Test (ddsc_cdrstream, normalize_read_union_discriminator_use_default)
 {
   struct dds_cdrstream_desc desc;
   dds_cdrstream_desc_init_with_nops (&desc, &dds_cdrstream_default_allocator, sizeof (CdrStreamEnumUnionDefaultMeta), dds_alignof (CdrStreamEnumUnionDefaultMeta), 0, CdrStreamEnumUnionAppendableDefaultMeta_ops, sizeof (CdrStreamEnumUnionAppendableDefaultMeta_ops) / sizeof (CdrStreamEnumUnionAppendableDefaultMeta_ops[0]), NULL, 0);
-  CU_ASSERT_FATAL (desc.member_ids.has_special_defaults);
+  CU_ASSERT_FATAL (desc.member_ids.has_special_defaults != 0);
 
   uint32_t cdr[] = { 8u, 2u, 1u };
   uint32_t actual_size = 0;
@@ -3155,7 +3705,7 @@ CU_Test (ddsc_cdrstream, normalize_read_union_discriminator_use_default)
   dds_cdrstream_desc_fini (&desc, &dds_cdrstream_default_allocator);
 
   dds_cdrstream_desc_init_with_nops (&desc, &dds_cdrstream_default_allocator, sizeof (CdrStreamEnumUnionDefaultMeta), dds_alignof (CdrStreamEnumUnionDefaultMeta), 0, CdrStreamEnumUnionFinalDiscUseDefaultMeta_ops, sizeof (CdrStreamEnumUnionFinalDiscUseDefaultMeta_ops) / sizeof (CdrStreamEnumUnionFinalDiscUseDefaultMeta_ops[0]), NULL, 0);
-  CU_ASSERT_FATAL (desc.member_ids.has_special_defaults);
+  CU_ASSERT_FATAL (desc.member_ids.has_special_defaults != 0);
 
   uint32_t final_cdr[] = { 2u, 1u };
   actual_size = 0;
@@ -3180,7 +3730,7 @@ CU_Test (ddsc_cdrstream, normalize_read_union_negative_enum_discriminator_use_de
 {
   struct dds_cdrstream_desc desc;
   dds_cdrstream_desc_init_with_nops (&desc, &dds_cdrstream_default_allocator, sizeof (CdrStreamEnumUnionDefaultMeta), dds_alignof (CdrStreamEnumUnionDefaultMeta), 0, CdrStreamEnumUnionAppendableNegativeDefaultMeta_ops, sizeof (CdrStreamEnumUnionAppendableNegativeDefaultMeta_ops) / sizeof (CdrStreamEnumUnionAppendableNegativeDefaultMeta_ops[0]), NULL, 0);
-  CU_ASSERT_FATAL (desc.member_ids.has_special_defaults);
+  CU_ASSERT_FATAL (desc.member_ids.has_special_defaults != 0);
 
   ALIGNED_CDR_BUFFER_INIT (cdr, SER_DHEADER (2u), 0x00u, 0x00u);
   uint32_t actual_size = 0;
@@ -3286,6 +3836,87 @@ CU_Test (ddsc_cdrstream, sequence_allocation_size_does_not_wrap)
   }
   CU_ASSERT_EQ (sequence_alloc_size, (size_t) num * sizeof (wchar_t *));
 
+  dds_cdrstream_desc_fini (&desc, &dds_cdrstream_default_allocator);
+}
+
+
+CU_Test (ddsc_cdrstream, truncate_complex_sequence_to_buffer_capacity)
+{
+  struct dds_cdrstream_desc desc;
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&desc, &TestIdl_MsgRecursive_desc), DDS_RETCODE_OK);
+  TestIdl_SubMsgRecursive children[] = {
+    { .submsg_field1 = 1, .submsg_field3 = 2 }, { .submsg_field1 = 9, .submsg_field3 = 10 }
+  };
+  TestIdl_SubMsgRecursive elements[] = {
+    { .submsg_field1 = 3, .submsg_field2 = { ._maximum = 1, ._length = 1, ._buffer = children }, .submsg_field3 = 4 },
+    { .submsg_field1 = 5, .submsg_field2 = { ._maximum = 2, ._length = 2, ._buffer = children }, .submsg_field3 = 6 }
+  };
+  const TestIdl_MsgRecursive sample = {
+    .msg_field2 = { .submsg_field2 = { ._maximum = 2, ._length = 2, ._buffer = elements }, .submsg_field3 = 7 },
+    .msg_field3 = 8
+  };
+
+  for (uint32_t version = XCDR1; version <= XCDR2; version++)
+  {
+    dds_ostream_t os;
+    dds_ostream_init (&os, &dds_cdrstream_default_allocator, 0, version);
+    CU_ASSERT_FATAL (dds_stream_write_sample (&os, &dds_cdrstream_default_allocator, &sample, &desc));
+
+    // Only the first slot is offered to the reader. The second is a guard.
+    TestIdl_SubMsgRecursive slots[2] = { 0 };
+    TestIdl_MsgRecursive result = {
+      .msg_field2.submsg_field2 = { ._maximum = 1, ._buffer = slots, ._release = false }
+    };
+    dds_istream_t is;
+    dds_istream_init_well_formed (&is, os.m_index, os.m_buffer, version);
+    dds_stream_read_sample (&is, &result, &dds_cdrstream_default_allocator, &desc);
+
+    CU_ASSERT_EQ_FATAL (result.msg_field2.submsg_field2._buffer, &slots[0]);
+    CU_ASSERT_EQ_FATAL (result.msg_field2.submsg_field2._maximum, 1);
+    CU_ASSERT_EQ_FATAL (result.msg_field2.submsg_field2._length, 1);
+    CU_ASSERT_FATAL (!result.msg_field2.submsg_field2._release);
+    CU_ASSERT_FATAL (sample_equal_recursive_field2 (&slots[0], &elements[0]));
+    CU_ASSERT_EQ_FATAL (slots[1].submsg_field1, 0);
+    CU_ASSERT_EQ_FATAL (slots[1].submsg_field3, 0);
+    CU_ASSERT_EQ_FATAL (result.msg_field2.submsg_field3, sample.msg_field2.submsg_field3);
+    CU_ASSERT_EQ_FATAL (result.msg_field3, sample.msg_field3);
+    CU_ASSERT_EQ_FATAL (is.m_index, is.m_size);
+
+    dds_stream_free_sample (&result, &dds_cdrstream_default_allocator, desc.ops.ops);
+    dds_ostream_fini (&os, &dds_cdrstream_default_allocator);
+  }
+  dds_cdrstream_desc_fini (&desc, &dds_cdrstream_default_allocator);
+}
+
+
+CU_Test (ddsc_cdrstream, truncate_key_sequence_to_buffer_capacity)
+{
+  struct dds_cdrstream_desc desc;
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&desc, &CdrStreamKeySize_t33_desc), DDS_RETCODE_OK);
+  // Only member a of each element is present in the serialized key.
+  CdrStreamKeySize_nested33 elements[] = { { .a = 1, .b = 2 }, { .a = 3, .b = 4 } };
+  const CdrStreamKeySize_t33 sample = { .a = { ._maximum = 2, ._length = 2, ._buffer = elements } };
+
+  for (uint32_t version = XCDR1; version <= XCDR2; version++)
+  {
+    dds_ostream_t os;
+    dds_ostream_init (&os, &dds_cdrstream_default_allocator, 0, version);
+    CU_ASSERT_FATAL (dds_stream_write_key (&os, DDS_CDR_KEY_SERIALIZATION_SAMPLE,
+      &dds_cdrstream_default_allocator, (const char *) &sample, &desc));
+
+    CdrStreamKeySize_nested33 slots[2] = { 0 };
+    CdrStreamKeySize_t33 result = { .a = { ._maximum = 1, ._buffer = slots, ._release = false } };
+    dds_istream_t is;
+    dds_istream_init_well_formed (&is, os.m_index, os.m_buffer, version);
+    dds_stream_read_key (&is, (char *) &result, &dds_cdrstream_default_allocator, &desc);
+    CU_ASSERT_EQ_FATAL (result.a._buffer, &slots[0]);
+    CU_ASSERT_EQ_FATAL (result.a._length, 1);
+    CU_ASSERT_EQ_FATAL (slots[0].a, elements[0].a);
+    CU_ASSERT_EQ_FATAL (slots[0].b, 0);
+    CU_ASSERT_EQ_FATAL (slots[1].a, 0);
+    CU_ASSERT_EQ_FATAL (is.m_index, is.m_size);
+    dds_ostream_fini (&os, &dds_cdrstream_default_allocator);
+  }
   dds_cdrstream_desc_fini (&desc, &dds_cdrstream_default_allocator);
 }
 
@@ -4202,6 +4833,133 @@ CU_Test (ddsc_cdrstream, check_mutable_required_members_normalize)
   }
 }
 
+static void check_mutable_selected_arm (const struct dds_cdrstream_desc *reader, enum dds_cdr_enc_version version)
+{
+  /* A complete two_fields, then the same value without its base or derived member. */
+  const struct field_list {
+    uint32_t size;
+    const uint8_t *cdr;
+  } xcdr1[] = {
+    { CDR(PHDR(1, 4), 32, 34, PHDR(2, 4), 32, 56, PHDR(DDS_XCDR1_PL_SHORT_PID_LIST_END, 0)) },
+    { CDR(PHDR(2, 4), 32, 56, PHDR(DDS_XCDR1_PL_SHORT_PID_LIST_END, 0)) },
+    { CDR(PHDR(1, 4), 32, 34, PHDR(DDS_XCDR1_PL_SHORT_PID_LIST_END, 0)) }
+  }, xcdr2[] = {
+    { CDR(DHDR(32, 0x20000001, 32, 34, 32, 0x20000002, 32, 56)) },
+    { CDR(DHDR(32, 0x20000002, 32, 56)) },
+    { CDR(DHDR(32, 0x20000001, 32, 34)) }
+  };
+  const struct field_list *fields = version == XCDR1 ? xcdr1 : xcdr2;
+  for (size_t i = 0; i < sizeof (xcdr1) / sizeof (xcdr1[0]); i++)
+  {
+    /* The full sample begins with a complete ordinary member. Both encodings
+       align the mutable arm to four bytes after the union's char discriminator. */
+    const uint32_t key_size = 4 + fields[i].size;
+    const uint32_t size = fields[0].size + key_size;
+    uint8_t *data = ddsrt_calloc (1, size);
+    uint8_t *key = data + fields[0].size;
+    memcpy (data, fields[0].cdr, fields[0].size);
+    key[0] = 'a';
+    memcpy (key + 4, fields[i].cdr, fields[i].size);
+
+    const enum dds_stream_normalize_result expected = i == 0 ? DDS_STREAM_NORMALIZE_SUCCESS : DDS_STREAM_NORMALIZE_ERROR;
+    uint32_t actual_size;
+    CU_ASSERT_EQ (dds_stream_normalize (data, size, false, version, reader, false, &actual_size), expected);
+    if (expected == DDS_STREAM_NORMALIZE_SUCCESS)
+      CU_ASSERT_EQ (actual_size, size);
+    CU_ASSERT_EQ (dds_stream_normalize (key, key_size, false, version, reader, true, &actual_size), expected);
+    if (expected == DDS_STREAM_NORMALIZE_SUCCESS)
+      CU_ASSERT_EQ (actual_size, key_size);
+    ddsrt_free (data);
+  }
+}
+
+static void check_mutable_shared_union_key (const dds_topic_descriptor_t *topic_desc, bool declared_key)
+{
+  const CdrStreamMutable_older sample = {
+    .ordinary.first = 12,
+    .choice = { ._d = 'a', ._u.implicit_fields = { .parent.first = 34, .added = 56 } }
+  };
+  const struct dds_cdrstream_allocator *alloc = &dds_cdrstream_default_allocator;
+  struct dds_cdrstream_desc writer, reader;
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&writer, &CdrStreamMutable_older_desc), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&reader, topic_desc), DDS_RETCODE_OK);
+  for (enum dds_cdr_enc_version version = XCDR1; version <= XCDR2; version++)
+  {
+    dds_ostream_t os;
+    dds_ostream_init (&os, alloc, 0, version);
+    CU_ASSERT_FATAL (dds_stream_write_sample (&os, alloc, &sample, &writer));
+    uint32_t actual_size;
+    const enum dds_stream_normalize_result expected = declared_key ? DDS_STREAM_NORMALIZE_ERROR : DDS_STREAM_NORMALIZE_SUCCESS;
+    CU_ASSERT_EQ_FATAL (dds_stream_normalize (os.m_buffer, os.m_index, false, version, &reader, false, &actual_size), expected);
+    if (!declared_key)
+    {
+      CdrStreamMutable_newer result = { 0 };
+      dds_istream_t is;
+      dds_istream_init_well_formed (&is, actual_size, os.m_buffer, version);
+      dds_stream_read_sample (&is, &result, alloc, &reader);
+      CU_ASSERT_EQ (result.ordinary.parent.first, sample.ordinary.first);
+      CU_ASSERT_EQ (result.ordinary.added, 0);
+      CU_ASSERT_EQ (result.choice._d, sample.choice._d);
+      CU_ASSERT_EQ (result.choice._u.implicit_fields.parent.first, sample.choice._u.implicit_fields.parent.first);
+      CU_ASSERT_EQ (result.choice._u.implicit_fields.added, sample.choice._u.implicit_fields.added);
+      check_mutable_selected_arm (&reader, version);
+    }
+    CU_ASSERT_EQ (dds_stream_normalize_with_flags (os.m_buffer, os.m_index, false, version, &reader, false,
+      DDS_STREAM_NORMALIZE_FLAG_PREVENT_TYPE_WIDENING, &actual_size), DDS_STREAM_NORMALIZE_ERROR);
+    dds_ostream_fini (&os, alloc);
+  }
+  dds_cdrstream_desc_fini (&reader, alloc);
+  dds_cdrstream_desc_fini (&writer, alloc);
+}
+
+CU_Test (ddsc_cdrstream, mutable_shared_union_key)
+{
+  check_mutable_shared_union_key (&CdrStreamMutable_newer_desc, false);
+  check_mutable_shared_union_key (&CdrStreamMutable_declared_desc, true);
+#ifdef DDS_HAS_TYPELIB
+  const dds_entity_t participant = dds_create_participant (DDS_DOMAIN_DEFAULT, NULL, NULL);
+  CU_ASSERT_GT_FATAL (participant, 0);
+  const dds_entity_t topic = dds_create_topic (participant, &CdrStreamMutable_newer_desc, "MutableSharedUnionKey", NULL, NULL);
+  CU_ASSERT_GT_FATAL (topic, 0);
+  dds_typeinfo_t *type_info;
+  CU_ASSERT_EQ_FATAL (dds_get_typeinfo (topic, &type_info), DDS_RETCODE_OK);
+  dds_topic_descriptor_t *runtime;
+  CU_ASSERT_EQ_FATAL (dds_create_topic_descriptor (DDS_FIND_SCOPE_LOCAL_DOMAIN, participant, type_info, 0, &runtime), DDS_RETCODE_OK);
+  check_mutable_shared_union_key (runtime, false);
+  dds_delete_topic_descriptor (runtime);
+  dds_free_typeinfo (type_info);
+  dds_delete (participant);
+#endif
+}
+
+CU_Test (ddsc_cdrstream, mutable_key_only_omits_must_understand)
+{
+  const CdrStreamMutable_newer sample = { .choice = { ._d = 'b', ._u.declared_fields = { .first = 3, .second = 9 } } };
+  const struct dds_cdrstream_allocator *alloc = &dds_cdrstream_default_allocator;
+  struct dds_cdrstream_desc desc;
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&desc, &CdrStreamMutable_newer_desc), DDS_RETCODE_OK);
+  for (enum dds_cdr_enc_version version = XCDR1; version <= XCDR2; version++)
+  {
+    dds_ostream_t os;
+    dds_ostream_init (&os, alloc, 0, version);
+    CU_ASSERT_FATAL (dds_stream_write_key (&os, DDS_CDR_KEY_SERIALIZATION_SAMPLE, alloc, (const char *) &sample, &desc));
+    uint32_t actual_size;
+    CU_ASSERT_EQ_FATAL (dds_stream_normalize (os.m_buffer, os.m_index, false, version, &desc, true, &actual_size), DDS_STREAM_NORMALIZE_SUCCESS);
+    CU_ASSERT_EQ_FATAL (dds_stream_normalize_with_flags (os.m_buffer, os.m_index, false, version, &desc, true,
+      DDS_STREAM_NORMALIZE_FLAG_PREVENT_TYPE_WIDENING, &actual_size), DDS_STREAM_NORMALIZE_SUCCESS);
+    CU_ASSERT_EQ (actual_size, os.m_index);
+    CdrStreamMutable_newer result = { 0 };
+    dds_istream_t is;
+    dds_istream_init_well_formed (&is, actual_size, os.m_buffer, version);
+    dds_stream_read_key (&is, (char *) &result, alloc, &desc);
+    CU_ASSERT_EQ (result.choice._d, sample.choice._d);
+    CU_ASSERT_EQ (result.choice._u.declared_fields.first, sample.choice._u.declared_fields.first);
+    CU_ASSERT_EQ (result.choice._u.declared_fields.second, 0);
+    dds_ostream_fini (&os, alloc);
+  }
+  dds_cdrstream_desc_fini (&desc, alloc);
+}
+
 CU_Test (ddsc_cdrstream, check_mutable_prevent_type_widening_normalize)
 {
   const struct {
@@ -4945,6 +5703,50 @@ static bool eq_CdrStreamTryconstruct_t3 (const void *va, const void *vb)
   const CdrStreamTryconstruct_t3 *a = va;
   const CdrStreamTryconstruct_t3 *b = vb;
   return wcscmp (a->f1, b->f1) == 0 && wcscmp (a->f2, b->f2) == 0 && wcscmp (a->f3, b->f3) == 0 && wcscmp (a->f4, b->f4) == 0;
+}
+
+CU_Test (ddsc_cdrstream, wstring_byte_order)
+{
+  // Three bounded strings followed by an unbounded string. U+1F680 uses
+  // the UTF-16 surrogate pair D83D DE80 on the wire.
+  const CdrStreamTryconstruct_t3 sample = { L"\u03a9", L"\U0001f680", L"", L"\u03a9\U0001f680" };
+  static const uint8_t expected[2][30] = {
+    { 2,0,0,0, 0xa9,0x03, 0,0, 4,0,0,0, 0x3d,0xd8,0x80,0xde, 0,0,0,0,
+      6,0,0,0, 0xa9,0x03,0x3d,0xd8,0x80,0xde },
+    { 0,0,0,2, 0x03,0xa9, 0,0, 0,0,0,4, 0xd8,0x3d,0xde,0x80, 0,0,0,0,
+      0,0,0,6, 0x03,0xa9,0xd8,0x3d,0xde,0x80 }
+  };
+  struct dds_cdrstream_desc desc;
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&desc, &CdrStreamTryconstruct_t3_desc), DDS_RETCODE_OK);
+  const enum dds_cdr_enc_version versions[] = { XCDR1, XCDR2 };
+  for (size_t v = 0; v < sizeof (versions) / sizeof (versions[0]); v++)
+  {
+    dds_ostreamLE_t le;
+    dds_ostreamBE_t be;
+    dds_ostreamLE_init (&le, &dds_cdrstream_default_allocator, 0, versions[v]);
+    dds_ostreamBE_init (&be, &dds_cdrstream_default_allocator, 0, versions[v]);
+    CU_ASSERT_FATAL (dds_stream_write_sampleLE (&le, &dds_cdrstream_default_allocator, &sample, &desc));
+    CU_ASSERT_FATAL (dds_stream_write_sampleBE (&be, &dds_cdrstream_default_allocator, &sample, &desc));
+    dds_ostream_t * const streams[] = { &le.x, &be.x };
+    for (size_t i = 0; i < sizeof (streams) / sizeof (streams[0]); i++)
+    {
+      dds_ostream_t *os = streams[i];
+      CU_ASSERT_MEMEQ (os->m_buffer, os->m_index, expected[i], sizeof (expected[i]));
+      const bool swap = i == 0 ? DDSRT_ENDIAN == DDSRT_BIG_ENDIAN : DDSRT_ENDIAN == DDSRT_LITTLE_ENDIAN;
+      dds_istream_t is;
+      uint32_t actual_size;
+      CU_ASSERT_EQ_FATAL (dds_stream_normalize_to_istream (&is, os->m_buffer, os->m_index, swap,
+        versions[v], &desc, false, &actual_size), DDS_STREAM_NORMALIZE_SUCCESS);
+      CU_ASSERT_EQ_FATAL (actual_size, os->m_index);
+      CdrStreamTryconstruct_t3 decoded = { 0 };
+      dds_stream_read_sample (&is, &decoded, &dds_cdrstream_default_allocator, &desc);
+      CU_ASSERT (eq_CdrStreamTryconstruct_t3 (&sample, &decoded));
+      dds_stream_free_sample (&decoded, &dds_cdrstream_default_allocator, desc.ops.ops);
+    }
+    dds_ostreamBE_fini (&be, &dds_cdrstream_default_allocator);
+    dds_ostreamLE_fini (&le, &dds_cdrstream_default_allocator);
+  }
+  dds_cdrstream_desc_fini (&desc, &dds_cdrstream_default_allocator);
 }
 
 static bool eq_CdrStreamTryconstruct_t456 (const void *va, const void *vb)

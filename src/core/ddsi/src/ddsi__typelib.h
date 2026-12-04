@@ -43,6 +43,11 @@ struct ddsi_type_pair;
 struct ddsi_generic_proxy_endpoint;
 enum ddsi_type_include_deps;
 
+struct ddsi_type_match_updates {
+  struct ddsi_generic_proxy_endpoint **endpoints;
+  uint32_t count;
+};
+
 enum ddsi_type_state {
   DDSI_TYPE_UNRESOLVED,
   DDSI_TYPE_REQUESTED,
@@ -123,7 +128,13 @@ dds_return_t ddsi_type_scc_attach_locked (struct ddsi_domaingv *gv, struct ddsi_
   ddsrt_attribute_warn_unused_result ddsrt_nonnull_all;
 
 /** @component type_system */
-void ddsi_type_update_state_locked (struct ddsi_domaingv *gv, struct ddsi_type *type) ddsrt_nonnull_all;
+dds_return_t ddsi_type_update_state_locked (struct ddsi_domaingv *gv, struct ddsi_type *type) ddsrt_nonnull_all;
+
+/** Retry deferred validation of the retained root and its structural dependencies.
+ * The caller holds typelib_lock and stays awake through the matching updates.
+ * @component type_system */
+dds_return_t ddsi_type_retry_validation_locked (struct ddsi_domaingv *gv, struct ddsi_type *root,
+    struct ddsi_generic_proxy_endpoint ***matches, uint32_t *n_matches) ddsrt_nonnull_all;
 
 /** @component type_system */
 dds_return_t ddsi_type_get_typeinfo_ser (struct ddsi_domaingv *gv, const struct ddsi_type *type_c, unsigned char **data, uint32_t *sz);
@@ -196,6 +207,13 @@ void ddsi_type_pair_free (struct ddsi_type_pair *type_pair);
  * @note The caller of this functions needs to have locked gv->typelib_lock
  */
 struct ddsi_type * ddsi_type_lookup_locked (struct ddsi_domaingv *gv, const ddsi_typeid_t *type_id);
+
+/**
+ * @component type_system
+ * Apply and release the collected matches after unlocking the type library.
+ * The calling thread must remain awake until the updates have finished.
+ */
+void ddsi_type_rematch_endpoints (const struct ddsi_domaingv *gv, struct ddsi_type_match_updates *matches);
 
 /**
  * @component type_system

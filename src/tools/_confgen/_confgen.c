@@ -13,6 +13,7 @@
 #include <getopt.h>
 #include <limits.h>
 #include <stdbool.h>
+#include <ctype.h>
 #include <stdio.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -57,13 +58,14 @@
 #define RANGE(str) .range = str
 #define UNIT(str) .unit = str
 #define VALUES(...) .values = (const char *[]){ __VA_ARGS__, NULL }
+#define BOOLEAN_OR_LIST(names) .values = names, .boolean_alternative = true
 #define MAXIMUM(num) .force_maximum = 1, .maximum = num
 #define MINIMUM(num) .force_minimum = 1, .minimum = num
 #define BEHIND_FLAG(name) .flag = name
 
 #define NOMEMBER 0, NULL
 #define NOFUNCTIONS 0
-#define NOMETADATA { NULL, NULL, NULL, NULL, 0, 0, 0, 0, 0, NULL, NULL, NULL, NULL, NULL }
+#define NOMETADATA { 0 }
 #define END_MARKER { NULL, NULL, NULL, 0, NULL, 0, NULL, 0, NULL, NOMETADATA }
 
 #define ELEMENT(name, elems, attrs, multip, dflt, ofst, mname, funcs, desc, ...) \
@@ -99,6 +101,7 @@
 #undef RANGE
 #undef UNIT
 #undef VALUES
+#undef BOOLEAN_OR_LIST
 #undef MAXIMUM
 #undef MINIMUM
 #undef NOMEMBER
@@ -359,12 +362,15 @@ static int generate_enum_pattern(struct cfgelem *elem)
 static int generate_list_pattern(struct cfgelem *elem)
 {
   char *pat = NULL, *lst;
-  const char **vals, *val = (elem->value ? elem->value : "");
+  const bool boolean = elem->meta.boolean_alternative;
+  const char **vals;
+  const char *val = boolean ? "[tT][rR][uU][eE]|[fF][aA][lL][sS][eE]" : (elem->value ? elem->value : "");
+  const char *sep = boolean ? " *, *" : ",";
   size_t cnt = 0, len = 0, pos = 0, size = 0;
   assert(elem->meta.values != NULL);
   for (vals = elem->meta.values; *vals != NULL; vals++) {
     cnt++;
-    size += strlen(*vals);
+    size += (boolean ? 4 : 1) * strlen(*vals);
   }
   size += (cnt ? cnt - 1 : 0) + 2 + 1;
   if (!(lst = malloc(size)))
@@ -375,21 +381,32 @@ static int generate_list_pattern(struct cfgelem *elem)
       lst[pos++] = '|';
     len = strlen(*vals);
     assert(pos < size - len);
-    memcpy(lst+pos, *vals, len);
-    pos += len;
+    if (boolean) {
+      /* Named policies and legacy booleans are case-insensitive. */
+      for (const char *s = *vals; *s; s++) {
+        assert (*s >= 'a' && *s <= 'z');
+        lst[pos++] = '[';
+        lst[pos++] = *s;
+        lst[pos++] = (char) toupper ((unsigned char) *s);
+        lst[pos++] = ']';
+      }
+    } else {
+      memcpy(lst+pos, *vals, len);
+      pos += len;
+    }
   }
   lst[pos++] = ')';
   lst[pos++] = '\0';
   assert(pos == size);
-  size_t patsz = 8 + strlen(val) + 2 * strlen(lst);
+  size_t patsz = 7 + strlen(val) + 2 * strlen(lst) + strlen(sep);
   if ((pat = malloc (patsz)) == NULL) {
     free (lst);
     return -1;
   }
   if (strlen(val) != 0)
-    snprintf(pat, patsz, "%s|(%s(,%s)*)", val, lst, lst);
+    snprintf(pat, patsz, "%s|(%s(%s%s)*)", val, lst, sep, lst);
   else
-    snprintf(pat, patsz, "(%s(,%s)*)|", lst, lst);
+    snprintf(pat, patsz, "(%s(%s%s)*)|", lst, sep, lst);
   free(lst);
   elem->meta.pattern = pat;
   return pat ? 0 : -1;

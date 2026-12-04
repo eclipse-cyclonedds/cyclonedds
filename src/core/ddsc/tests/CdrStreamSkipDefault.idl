@@ -54,4 +54,18 @@ module CdrStreamSkipDefault {
     wide_union choice;
   };
 
+  @final @nested union final_key_choice switch (@key long) {
+    case 0: uint64 number;
+    case 1: string label;
+  };
+  @mutable @nested union mutable_key_choice switch (@key long) {
+    case 0: octet bytes[64];
+    case 1: t2_mutable fields;
+  };
+  @mutable struct reused_key_choices {
+    @key final_key_choice first;
+    @key mutable_key_choice second;
+    long untouched;
+  };
+
 };

@@ -9,6 +9,20 @@ Changelog for Eclipse Cyclone DDS
 Limitations on backwards compatibility:
 .......................................
 
+* Local readers still default to ``ALLOW_TYPE_COERCION``. Cyclone now
+  interprets an omitted type consistency policy from a discovered reader
+  as ``DISALLOW_TYPE_COERCION``, except for older Cyclone participants
+  that used omission to mean ``ALLOW_TYPE_COERCION``.
+  By default Cyclone publishes the policy explicitly for both kinds, so
+  older writers also see the reader's intended setting.
+  ``Compatibility/ExplicitlyPublishQosSetToDefault`` now accepts a
+  comma-separated list of QoS policies and defaults to ``tce`` (type
+  consistency enforcement). Existing XML ``true`` and ``false`` settings retain
+  their meanings. With ``false``, an older Cyclone writer can interpret
+  an omitted ``DISALLOW_TYPE_COERCION`` policy as allowing coercion.
+  Users of ``dds_create_domain_with_rawconfig`` can set
+  ``explicitly_publish_qos_mask`` to zero, ``UINT64_MAX``, or a mask of
+  ``DDSI_QP_*`` values.
 * The numeric value of ``DDS_DYNAMIC_MEMBER_ID_AUTO`` and
   ``DDS_DYNAMIC_MEMBER_ID_INVALID`` has changed from ``0x0f000000`` to
   ``0xf0000000``. The old value was a valid XTypes member id, contrary to the
@@ -21,6 +35,47 @@ Limitations on backwards compatibility:
   an actual member with id ``0`` if one exists; otherwise it still selects the
   discriminator for compatibility with existing discriminator configuration
   code.
+* The C binding now accounts for collections whose element keys serialize
+  to zero bytes. If the complete serialized key fits in 16 bytes, the
+  inline RTPS key hash can now contain the key directly.
+* When a struct uses an unkeyed union as a key field, the C binding now
+  includes the discriminator and the selected arm in the instance key.
+  Regenerate C topic descriptors for affected types. Previously generated
+  descriptors use only the discriminator and can identify instances
+  differently from regenerated descriptors.
+* Regenerate C topic descriptors produced by ``idlc`` 11.0.1 or earlier
+  if the topic contains a union whose ``default`` arm precedes another
+  arm. Those descriptors can select the wrong arm even for scalar
+  members. With ``idlc`` 11.1.0, check unions whose ``default`` label
+  precedes another label. For mutable unions the generated descriptor
+  could give the default arm the wrong member ID, even for scalar arms.
+  For any extensibility, regenerate if the default arm is a struct,
+  union, or enum requiring value metadata, or if an earlier arm is an
+  array, sequence, bounded string, or bitmask. The generated case
+  table can contain incorrect branch targets or enum metadata offsets.
+  These cases apply to both keyed and unkeyed unions.
+  Also regenerate descriptors for unions whose discriminator uses a
+  typedef of an enum or bitmask. Earlier generators could place the
+  discriminator's value limit or valid-bit mask after the case table.
+* The C binding now computes the RTPS key hash using big-endian XCDR2
+  for both XCDR1 and XCDR2 samples. For XCDR1 samples this can change
+  the serialized key bytes used to compute the hash and the decision to
+  use MD5. The size calculation also handles large collection bounds
+  for both representations. Peers that use the optional inline key hash may
+  see a different value after upgrading. When a dispose or unregister
+  supplies only a key hash, the C binding now decodes recoverable keys
+  using the same XCDR2 rules.
+* Regenerate C topic descriptors for key collections of structs to use
+  canonical member-ID order and omit struct headers in the RTPS key
+  hash. Older descriptors that omit the necessary member IDs retain
+  their historical write order and decline ambiguous key-hash-only
+  disposals and unregistrations.
+* Regenerate C topic descriptors if a final or appendable derived
+  struct lies on a direct key-member path and a derived key member has
+  a smaller member ID than an inherited key member. This can happen
+  when a struct with no explicit keys is itself a key field. Older
+  descriptors place all inherited key members first in the RTPS key
+  hash.
 
 `V0.7.0 (2020-08-06) <https://github.com/eclipse-cyclonedds/cyclonedds/compare/V0.6.0...0.7.0>`_
 -----------------------------------------------------------------------------------------------

@@ -28,6 +28,7 @@ void gendef_pf_maybe_boolean (FILE *fp, void *parent, struct cfgelem const * con
 void gendef_pf_min_tls_version (FILE *fp, void *parent, struct cfgelem const * const cfgelem);
 void gendef_pf_string (FILE *fp, void *parent, struct cfgelem const * const cfgelem);
 void gendef_pf_networkAddresses (FILE *fp, void *parent, struct cfgelem const * const cfgelem);
+void gendef_pf_explicit_qos (FILE *fp, void *parent, struct cfgelem const * const cfgelem);
 void gendef_pf_tracemask (FILE *fp, void *parent, struct cfgelem const * const cfgelem);
 void gendef_pf_xcheck (FILE *fp, void *parent, struct cfgelem const * const cfgelem);
 void gendef_pf_bandwidth (FILE *fp, void *parent, struct cfgelem const * const cfgelem);
@@ -83,6 +84,7 @@ struct cfgmeta {
   const char *unit;
   const char *range;
   const char **values;
+  bool boolean_alternative;
 };
 
 

@@ -621,9 +621,10 @@ static dds_entity_t dds_create_reader_int (dds_entity_t participant_or_subscribe
   ddsrt_atomic_or32 (&rd->m_entity.m_status.m_status_and_mask, DDS_DATA_ON_READERS_STATUS << SAM_ENABLED_SHIFT);
   rd->m_sample_rejected_status.last_reason = DDS_NOT_REJECTED;
   rd->m_topic = tp;
-  rd->m_stype = ddsi_sertype_derive_sertype (tp->m_stype, rqos->data_representation.value.ids[0],
-    rqos->present & DDSI_QP_TYPE_CONSISTENCY_ENFORCEMENT
-      ? rqos->type_consistency : ddsi_default_qos_reader.type_consistency);
+  assert (rqos->present & DDSI_QP_TYPE_CONSISTENCY_ENFORCEMENT);
+  dds_type_consistency_enforcement_qospolicy_t tce = rqos->type_consistency;
+  ddsi_apply_type_consistency_kind (&tce);
+  rd->m_stype = ddsi_sertype_derive_sertype (tp->m_stype, rqos->data_representation.value.ids[0], tce);
   if (!rd->m_stype)
     rd->m_stype = tp->m_stype;
   ddsi_sertype_ref (rd->m_stype);

@@ -80,27 +80,26 @@ static ddsrt_thread_local struct {
   bool failed;
 } scc_reply_alloc_failure;
 
-static ddsrt_thread_local ddsrt_mutex_t *typeobj_copy_lock;
-static ddsrt_thread_local void *typeobj_copied_under_lock;
+static ddsrt_thread_local const struct ddsi_type *fail_validation_for_type;
 
 static void *scc_reply_test_malloc (size_t size)
 {
-  if (typeobj_copy_lock != NULL && size == sizeof (ddsi_typeobj_t))
+  /* The validator collects the member IDs once the complete member array
+     has been populated. Fail that allocation for this TypeObject only. */
+  const struct ddsi_type *type = fail_validation_for_type;
+  if (type != NULL && type->state == DDSI_TYPE_COMPLETING && type->xt._d == DDS_XTypes_TK_STRUCTURE &&
+      type->xt._u.structure.members.length == 3 && type->xt._u.structure.members.seq != NULL &&
+      type->xt._u.structure.members.seq[2].type != NULL && size == 3 * sizeof (DDS_XTypes_MemberId))
   {
-    void *ptr = malloc (size);
-    if (ddsrt_mutex_trylock (typeobj_copy_lock))
-      ddsrt_mutex_unlock (typeobj_copy_lock);
-    else
-      typeobj_copied_under_lock = ptr;
-    typeobj_copy_lock = NULL;
-    return ptr;
+    fail_validation_for_type = NULL;
+    return NULL;
   }
   if (scc_reply_alloc_failure.mode == SCC_REPLY_ALLOC_CACHE_ENTRY &&
       size == sizeof (struct scc_reply_cache_entry_layout))
   {
-    const struct ddsi_type *type = ddsi_type_lookup_locked_impl (
+    const struct ddsi_type *cache_type = ddsi_type_lookup_locked_impl (
         scc_reply_alloc_failure.gv, scc_reply_alloc_failure.scc_type_id);
-    if (type != NULL && type->scc != NULL && type->scc->active && type->scc->refc == 1)
+    if (cache_type != NULL && cache_type->scc != NULL && cache_type->scc->active && cache_type->scc->refc == 1)
     {
       if (scc_reply_alloc_failure.skip_malloc_matches > 0)
         scc_reply_alloc_failure.skip_malloc_matches--;
@@ -224,6 +223,7 @@ static void typelookup_alloc_failure_init (void)
 
 static void typelookup_alloc_failure_fini (void)
 {
+  fail_validation_for_type = NULL;
   (void) reset_scc_reply_alloc_failure ();
   typelookup_fini ();
   ddsrt_set_allocator ((ddsrt_allocation_ops_t) { 0 });
@@ -449,7 +449,7 @@ CU_Test(ddsc_typelookup, get_typeobj, .init = typelookup_init, .fini = typelooku
 }
 
 
-CU_Test(ddsc_typelookup, get_typeobj_partially_resolved, .init = typelookup_alloc_failure_init, .fini = typelookup_alloc_failure_fini)
+CU_Test(ddsc_typelookup, get_typeobj_partially_resolved, .init = typelookup_init, .fini = typelookup_fini)
 {
   struct ddsi_domaingv *gv = get_domaingv (g_participant1);
   ddsi_typemap_t *map = ddsi_typemap_deser (XSpace_dep_test_desc.type_mapping.data, XSpace_dep_test_desc.type_mapping.sz);
@@ -470,15 +470,9 @@ CU_Test(ddsc_typelookup, get_typeobj_partially_resolved, .init = typelookup_allo
   CU_ASSERT_EQ (type->state, DDSI_TYPE_PARTIAL_RESOLVED);
   ddsrt_mutex_unlock (&gv->typelib_lock);
 
-  /* A later reply can still invalidate this parent's dependency. Check that
-     the public lookup copies the parent while validation is excluded. */
-  typeobj_copy_lock = &gv->typelib_lock;
-  typeobj_copied_under_lock = NULL;
   dds_return_t ret = dds_get_typeobj (g_participant1, &id, 0, &obj);
-  typeobj_copy_lock = NULL;
   CU_ASSERT_EQ_FATAL (ret, DDS_RETCODE_OK);
   CU_ASSERT_NEQ_FATAL (obj, NULL);
-  CU_ASSERT_EQ (obj, typeobj_copied_under_lock);
   ddsi_typeid_t copied_id;
   CU_ASSERT_EQ_FATAL (ddsi_typeobj_get_hash_id (&obj->x, &copied_id), DDS_RETCODE_OK);
   CU_ASSERT_EQ (ddsi_typeid_compare (&copied_id, &id), 0);
@@ -487,6 +481,136 @@ CU_Test(ddsc_typelookup, get_typeobj_partially_resolved, .init = typelookup_allo
   ddsi_type_unref (gv, type);
   ddsi_typemap_fini (map);
   ddsrt_free (map);
+}
+
+struct typeobj_copy_lock_check {
+  ddsrt_mutex_t *lock;
+  uint32_t n_checks;
+  uint32_t n_unlocked;
+  dds_return_t ret;
+};
+
+static ddsrt_thread_local struct typeobj_copy_lock_check *typeobj_copy_check;
+
+static uint32_t typeobj_copy_trylock (void *arg)
+{
+  ddsrt_mutex_t * const lock = arg;
+  if (!ddsrt_mutex_trylock (lock))
+    return 0;
+  ddsrt_mutex_unlock (lock);
+  return 1;
+}
+
+static void typeobj_copy_check_lock (void)
+{
+  struct typeobj_copy_lock_check * const check = typeobj_copy_check;
+  if (check == NULL)
+    return;
+
+  /* Thread creation also allocates. Only observe allocations in the copy,
+     and wait for the helper to finish before allowing the copy to proceed. */
+  typeobj_copy_check = NULL;
+  ddsrt_threadattr_t attr;
+  ddsrt_threadattr_init (&attr);
+  ddsrt_thread_t thread;
+  dds_return_t ret = ddsrt_thread_create (&thread, "typeobj_lock", &attr, typeobj_copy_trylock, check->lock);
+  if (ret == DDS_RETCODE_OK)
+  {
+    uint32_t unlocked;
+    ret = ddsrt_thread_join (thread, &unlocked);
+    if (ret != DDS_RETCODE_OK)
+      abort (); /* The helper may still be accessing the mutex. */
+    check->n_checks++;
+    check->n_unlocked += unlocked;
+  }
+  else
+    check->ret = ret;
+  typeobj_copy_check = check;
+}
+
+static void *typeobj_copy_malloc (size_t size)
+{
+  typeobj_copy_check_lock ();
+  return malloc (size);
+}
+
+static void *typeobj_copy_calloc (size_t count, size_t size)
+{
+  typeobj_copy_check_lock ();
+  return calloc (count, size);
+}
+
+static void *typeobj_copy_realloc (void *ptr, size_t size)
+{
+  typeobj_copy_check_lock ();
+  return realloc (ptr, size);
+}
+
+CU_Test(ddsc_typelookup, get_typeobj_copy_locked)
+{
+  /* This library is never published to domain threads. During each copy
+     allocation only the copying thread and its helper can access the mutex,
+     so contention cannot be caused by an unrelated lock holder. */
+  struct ddsi_domaingv gv = { 0 };
+  ddsrt_mutex_init (&gv.typelib_lock);
+  ddsrt_cond_etime_init (&gv.typelib_resolved_cond);
+  ddsrt_avl_init (ddsi_get_typelib_treedef (), &gv.typelib);
+  ddsrt_avl_init (ddsi_get_typedeps_treedef (), &gv.typedeps);
+  ddsrt_avl_init (ddsi_get_typedeps_reverse_treedef (), &gv.typedeps_reverse);
+
+  ddsi_typemap_t *map = ddsi_typemap_deser (XSpace_dep_test_desc.type_mapping.data, XSpace_dep_test_desc.type_mapping.sz);
+  CU_ASSERT_NEQ_FATAL (map, NULL);
+  const DDS_XTypes_TypeIdentifierTypeObjectPair *parent = &map->x.identifier_object_pair_minimal._buffer[0];
+  const ddsi_typeid_t id = { .x = parent->type_identifier };
+  struct ddsi_type *type;
+  ddsrt_mutex_lock (&gv.typelib_lock);
+  CU_ASSERT_EQ_FATAL (ddsi_type_ref_id_locked (&gv, &type, &id), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (ddsi_type_add_typeobj (&gv, type, &parent->type_object), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (type->state, DDSI_TYPE_PARTIAL_RESOLVED);
+  ddsrt_mutex_unlock (&gv.typelib_lock);
+
+  for (uint32_t locked = 0; locked < 2; locked++)
+  {
+    struct typeobj_copy_lock_check check = { .lock = &gv.typelib_lock };
+    ddsrt_set_allocator ((ddsrt_allocation_ops_t) {
+      .malloc = typeobj_copy_malloc,
+      .calloc = typeobj_copy_calloc,
+      .realloc = typeobj_copy_realloc
+    });
+    typeobj_copy_check = &check;
+    ddsi_typeobj_t *obj = NULL;
+    dds_return_t ret = DDS_RETCODE_OK;
+    if (locked)
+      ret = ddsi_wait_for_typeobj (&gv, &id, (ddsrt_etime_t) { 0 }, &obj);
+    else
+    {
+      /* Negative control: deliberately copy without locking. No other thread
+         touches the type, and the helper must acquire the mutex every time. */
+      obj = ddsi_type_get_typeobj (&gv, type);
+    }
+    typeobj_copy_check = NULL;
+    ddsrt_set_allocator ((ddsrt_allocation_ops_t) { 0 });
+
+    CU_ASSERT_EQ_FATAL (ret, DDS_RETCODE_OK);
+    CU_ASSERT_NEQ_FATAL (obj, NULL);
+    CU_ASSERT_EQ (check.ret, DDS_RETCODE_OK);
+    /* Observe the nested allocations as well as the TypeObject allocation. */
+    CU_ASSERT_GT (check.n_checks, 1);
+    CU_ASSERT_EQ (check.n_unlocked, locked ? 0 : check.n_checks);
+    ddsi_typeid_t copied_id;
+    CU_ASSERT_EQ_FATAL (ddsi_typeobj_get_hash_id (&obj->x, &copied_id), DDS_RETCODE_OK);
+    CU_ASSERT_EQ (ddsi_typeid_compare (&copied_id, &id), 0);
+    dds_free_typeobj (obj);
+  }
+
+  ddsi_type_unref (&gv, type);
+  CU_ASSERT (ddsrt_avl_is_empty (&gv.typelib));
+  CU_ASSERT (ddsrt_avl_is_empty (&gv.typedeps));
+  CU_ASSERT (ddsrt_avl_is_empty (&gv.typedeps_reverse));
+  ddsi_typemap_fini (map);
+  ddsrt_free (map);
+  ddsrt_cond_etime_destroy (&gv.typelib_resolved_cond);
+  ddsrt_mutex_destroy (&gv.typelib_lock);
 }
 
 CU_Test(ddsc_typelookup, api_resolve, .init = typelookup_init, .fini = typelookup_fini)
@@ -1054,7 +1178,7 @@ static void import_scc_reply_direct (
   ddsrt_mutex_unlock (&gv->typelib_lock);
 }
 
-static void add_scc_type_lookup_reply (
+static void add_type_lookup_reply (
     struct ddsi_domaingv *gv,
     DDS_XTypes_TypeIdentifierTypeObjectPair *pairs,
     uint32_t npairs)
@@ -1069,6 +1193,51 @@ static void add_scc_type_lookup_reply (
   ddsi_tl_add_types (gv, &reply, &gpe_match_upd, &n_match_upd);
   CU_ASSERT_EQ (n_match_upd, 0);
   ddsrt_free (gpe_match_upd);
+}
+
+CU_Test(ddsc_typelookup, retry_after_typeobject_import_allocation_failure,
+    .init = typelookup_alloc_failure_init, .fini = typelookup_alloc_failure_fini)
+{
+  struct ddsi_domaingv *gv = get_domaingv (g_participant1);
+  ddsi_typemap_t *map = ddsi_typemap_deser (XSpace_XType1_desc.type_mapping.data, XSpace_XType1_desc.type_mapping.sz);
+  CU_ASSERT_NEQ_FATAL (map, NULL);
+  DDS_XTypes_TypeIdentifierTypeObjectPair *pair = &map->x.identifier_object_pair_minimal._buffer[0];
+  const ddsi_typeid_t id = { .x = pair->type_identifier };
+  struct ddsi_type *type;
+  ddsrt_mutex_lock (&gv->typelib_lock);
+  dds_return_t ret = ddsi_type_ref_id_locked (gv, &type, &id);
+  ddsrt_mutex_unlock (&gv->typelib_lock);
+  CU_ASSERT_EQ_FATAL (ret, DDS_RETCODE_OK);
+  CU_ASSERT_FATAL (ddsi_tl_request_type (gv, &id, NULL, DDSI_TYPE_IGNORE_DEPS));
+  ddsrt_mutex_lock (&gv->typelib_lock);
+  CU_ASSERT_EQ (type->state, DDSI_TYPE_REQUESTED);
+  const uint64_t first_request = type->request_seqno;
+  ddsrt_mutex_unlock (&gv->typelib_lock);
+
+  fail_validation_for_type = type;
+  add_type_lookup_reply (gv, pair, 1);
+  CU_ASSERT_EQ (fail_validation_for_type, NULL);
+  fail_validation_for_type = NULL;
+  ddsrt_mutex_lock (&gv->typelib_lock);
+  CU_ASSERT_EQ (type->state, DDSI_TYPE_UNRESOLVED);
+  ddsrt_mutex_unlock (&gv->typelib_lock);
+
+  /* The peer has no definition. A new lookup must send another request
+     before it times out, and a subsequent valid reply must satisfy it. */
+  dds_typeobj_t *obj = NULL;
+  CU_ASSERT_EQ (dds_get_typeobj (g_participant1, &id, DDS_MSECS (20), &obj), DDS_RETCODE_TIMEOUT);
+  ddsrt_mutex_lock (&gv->typelib_lock);
+  CU_ASSERT_EQ (type->state, DDSI_TYPE_REQUESTED);
+  CU_ASSERT_EQ (type->request_seqno, first_request + 1);
+  ddsrt_mutex_unlock (&gv->typelib_lock);
+  add_type_lookup_reply (gv, pair, 1);
+  CU_ASSERT_EQ (dds_get_typeobj (g_participant1, &id, 0, &obj), DDS_RETCODE_OK);
+  CU_ASSERT_NEQ (obj, NULL);
+
+  dds_free_typeobj (obj);
+  ddsi_type_unref (gv, type);
+  ddsi_typemap_fini (map);
+  ddsrt_free (map);
 }
 
 static void handle_scc_type_lookup_request (struct ddsi_domaingv *gv, struct DDS_XTypes_TypeIdentifier *ids, uint32_t nids)
@@ -1220,10 +1389,10 @@ CU_Test(ddsc_typelookup, scc_incomplete_reply_can_retry, .init = typelookup_init
 
   struct ddsi_domaingv *gv = get_domaingv (g_participant1);
   ref_scc_reply_types (gv, types, pairs, 3);
-  add_scc_type_lookup_reply (gv, pairs, 2);
+  add_type_lookup_reply (gv, pairs, 2);
   assert_scc_reply_types_resolved (gv, types, 3, false);
 
-  add_scc_type_lookup_reply (gv, pairs, 3);
+  add_type_lookup_reply (gv, pairs, 3);
   assert_scc_reply_types_resolved (gv, types, 3, true);
   unref_scc_reply_types (gv, types, 3);
 }
@@ -1293,7 +1462,7 @@ CU_Test(ddsc_typelookup, scc_reply_after_proxy_refs_released, .init = typelookup
 
   /* Completing the SCC discards its internal ownership. The reply handler must
      retain its borrowed type through matching, then free the unused component. */
-  add_scc_type_lookup_reply (gv, pairs, 2);
+  add_type_lookup_reply (gv, pairs, 2);
   ddsrt_mutex_lock (&gv->typelib_lock);
   CU_ASSERT (ddsrt_avl_is_empty (&gv->typelib));
   CU_ASSERT (ddsrt_avl_is_empty (&gv->typedeps));
@@ -1334,9 +1503,15 @@ static void test_scc_reply_with_later_parent (bool interleaved, enum scc_reply_a
     .type_object = parent_typeobj
   };
 
+  if (failure == SCC_REPLY_ALLOC_RETAINED_REFS)
+  {
+    const ddsi_typeid_t child_id = { .x = pairs[0].type_identifier };
+    CU_ASSERT_FATAL (ddsi_tl_request_type (gv, &child_id, NULL, DDSI_TYPE_IGNORE_DEPS));
+    CU_ASSERT_FATAL (ddsi_tl_request_type (gv, &parent_typeid, NULL, DDSI_TYPE_IGNORE_DEPS));
+  }
   if (failure != SCC_REPLY_ALLOC_NONE)
     set_scc_reply_alloc_failure (failure, gv, &pairs[0].type_identifier);
-  add_scc_type_lookup_reply (gv, reply_pairs, 3);
+  add_type_lookup_reply (gv, reply_pairs, 3);
   if (failure != SCC_REPLY_ALLOC_NONE)
     CU_ASSERT (reset_scc_reply_alloc_failure ());
 
@@ -1358,7 +1533,7 @@ static void test_scc_reply_with_later_parent (bool interleaved, enum scc_reply_a
       CU_ASSERT (!type->scc->active);
     }
     ddsrt_mutex_unlock (&gv->typelib_lock);
-    add_scc_type_lookup_reply (gv, reply_pairs, 3);
+    add_type_lookup_reply (gv, reply_pairs, 3);
   }
 
   ddsrt_mutex_lock (&gv->typelib_lock);
@@ -1447,6 +1622,62 @@ CU_Test(ddsc_typelookup, scc_import_disabled, .init = typelookup_init, .fini = t
   gv->config.allow_recursive_types = allow_recursive_types;
 }
 
+CU_TheoryDataPoints (ddsc_typelookup, scc_external_base_install_order) = {
+  CU_DataPoints (bool, false, true),
+  CU_DataPoints (bool, false, true)
+};
+
+CU_Theory ((bool duplicate_member_id, bool base_first), ddsc_typelookup, scc_external_base_install_order,
+    .init = typelookup_init, .fini = typelookup_fini)
+{
+  const uint32_t edges[] = { 2, 1 };
+  DDS_XTypes_TypeIdentifierTypeObjectPair pairs[2] = { 0 };
+  struct DDS_XTypes_TypeObject typeobjs[2], base_obj;
+  struct DDS_XTypes_CompleteStructMember members[2], base_member;
+  struct DDS_XTypes_TypeIdentifier element_typeids[2];
+  init_scc_reply_pairs (pairs, typeobjs, members, element_typeids, 2, edges);
+
+  const struct DDS_XTypes_TypeIdentifier integer = { ._d = DDS_XTypes_TK_INT32 };
+  init_scc_struct_typeobject (&base_obj, &base_member, "ExternalBase", "value", &integer);
+  base_member.common.member_id = duplicate_member_id ? members[0].common.member_id : 2;
+  ddsi_typeid_t base_id;
+  CU_ASSERT_EQ_FATAL (ddsi_typeobj_get_hash_id (&base_obj, &base_id), DDS_RETCODE_OK);
+  typeobjs[0]._u.complete._u.struct_type.header.base_type = base_id.x;
+  pairs[0].type_object = typeobjs[0];
+  refresh_scc_reply_hash (pairs, typeobjs, 2);
+
+  struct ddsi_domaingv *gv = get_domaingv (g_participant1);
+  struct ddsi_type *types[2], *base;
+  ref_scc_reply_types (gv, types, pairs, 2);
+  ddsrt_mutex_lock (&gv->typelib_lock);
+  CU_ASSERT_EQ_FATAL (ddsi_type_ref_id_locked (gv, &base, &base_id), DDS_RETCODE_OK);
+  if (base_first)
+  {
+    CU_ASSERT_EQ (ddsi_type_add_typeobj (gv, base, &base_obj), DDS_RETCODE_OK);
+    CU_ASSERT_EQ (base->state, DDSI_TYPE_RESOLVED);
+    CU_ASSERT_EQ (types[0]->state, DDSI_TYPE_UNRESOLVED);
+    CU_ASSERT_EQ (types[1]->state, DDSI_TYPE_UNRESOLVED);
+  }
+  ddsrt_mutex_unlock (&gv->typelib_lock);
+
+  import_scc_reply_direct (gv, pairs, 2, (duplicate_member_id && base_first) ? DDS_RETCODE_BAD_PARAMETER : DDS_RETCODE_OK, true);
+  ddsrt_mutex_lock (&gv->typelib_lock);
+  if (!base_first)
+  {
+    CU_ASSERT_EQ (types[0]->state, DDSI_TYPE_PARTIAL_RESOLVED);
+    CU_ASSERT_EQ (types[1]->state, DDSI_TYPE_PARTIAL_RESOLVED);
+    CU_ASSERT_EQ (base->state, DDSI_TYPE_UNRESOLVED);
+    CU_ASSERT_EQ (ddsi_type_add_typeobj (gv, base, &base_obj), DDS_RETCODE_OK);
+  }
+  CU_ASSERT_EQ (base->state, DDSI_TYPE_RESOLVED);
+  const enum ddsi_type_state expected = duplicate_member_id ? DDSI_TYPE_INVALID : DDSI_TYPE_RESOLVED;
+  CU_ASSERT_EQ (types[0]->state, expected);
+  CU_ASSERT_EQ (types[1]->state, expected);
+  ddsi_type_unref_locked (gv, base);
+  ddsrt_mutex_unlock (&gv->typelib_lock);
+  unref_scc_reply_types (gv, types, 2);
+}
+
 CU_Test(ddsc_typelookup, scc_failed_import_rolls_back_slots, .init = typelookup_init, .fini = typelookup_fini)
 {
   const uint32_t edges[] = { 2, 1 };
@@ -1471,14 +1702,29 @@ CU_Test(ddsc_typelookup, scc_failed_import_rolls_back_slots, .init = typelookup_
   refresh_scc_reply_hash (pairs, typeobjs, 2);
 
   ref_scc_reply_types (gv, types, pairs, 2);
+  /* The parent uses the first slot. Its dependency must survive rollback of
+     the component's own edges when importing the second slot fails. */
+  struct DDS_XTypes_TypeObject parent_obj;
+  struct DDS_XTypes_CompleteStructMember parent_member;
+  init_scc_struct_typeobject (&parent_obj, &parent_member, "SccParent", "child", &pairs[0].type_identifier);
+  ddsi_typeid_t parent_id;
+  CU_ASSERT_EQ_FATAL (ddsi_typeobj_get_hash_id (&parent_obj, &parent_id), DDS_RETCODE_OK);
+  struct ddsi_type *parent;
+  ddsrt_mutex_lock (&gv->typelib_lock);
+  CU_ASSERT_EQ_FATAL (ddsi_type_ref_id_locked (gv, &parent, &parent_id), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (ddsi_type_add_typeobj (gv, parent, &parent_obj), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (parent->state, DDSI_TYPE_PARTIAL_RESOLVED);
+  ddsrt_mutex_unlock (&gv->typelib_lock);
   import_scc_reply_direct (gv, pairs, 2, DDS_RETCODE_BAD_PARAMETER, true);
 
   ddsrt_mutex_lock (&gv->typelib_lock);
   for (uint32_t n = 0; n < 2; n++)
   {
-    CU_ASSERT (!ddsi_type_resolved_locked (gv, types[n], DDSI_TYPE_IGNORE_DEPS));
+    CU_ASSERT_EQ (types[n]->state, DDSI_TYPE_INVALID);
     CU_ASSERT_EQ (types[n]->xt._d, DDS_XTypes_TK_NONE);
   }
+  CU_ASSERT_EQ (parent->state, DDSI_TYPE_INVALID);
+  ddsi_type_unref_locked (gv, parent);
   ddsrt_mutex_unlock (&gv->typelib_lock);
   unref_scc_reply_types (gv, types, 2);
   ddsrt_mutex_lock (&gv->typelib_lock);
@@ -1499,8 +1745,11 @@ CU_Test(ddsc_typelookup, scc_rejects_hash_mismatch, .init = typelookup_init, .fi
 
   struct ddsi_domaingv *gv = get_domaingv (g_participant1);
   ref_scc_reply_types (gv, types, pairs, 2);
-  add_scc_type_lookup_reply (gv, pairs, 2);
-  assert_scc_reply_types_resolved (gv, types, 2, false);
+  add_type_lookup_reply (gv, pairs, 2);
+  ddsrt_mutex_lock (&gv->typelib_lock);
+  for (size_t n = 0; n < 2; n++)
+    CU_ASSERT_EQ (types[n]->state, DDSI_TYPE_UNRESOLVED);
+  ddsrt_mutex_unlock (&gv->typelib_lock);
   unref_scc_reply_types (gv, types, 2);
 }
 
@@ -1516,56 +1765,38 @@ CU_Test(ddsc_typelookup, scc_rejects_not_strongly_connected, .init = typelookup_
 
   struct ddsi_domaingv *gv = get_domaingv (g_participant1);
   ref_scc_reply_types (gv, types, pairs, 2);
-  add_scc_type_lookup_reply (gv, pairs, 2);
+  add_type_lookup_reply (gv, pairs, 2);
   assert_scc_reply_types_resolved (gv, types, 2, false);
   unref_scc_reply_types (gv, types, 2);
 }
 
-static void test_proxy_rd_matches (dds_entity_t wr, bool exp_match)
+static uint32_t add_proxy_type_lookup_reply (struct ddsi_domaingv *gv, DDS_XTypes_TypeIdentifierTypeObjectPair *pairs, uint32_t npairs)
 {
-  struct dds_entity *x;
-  dds_return_t rc = dds_entity_pin (wr, &x);
-  CU_ASSERT_EQ_FATAL (rc, DDS_RETCODE_OK);
-  struct dds_writer *dds_wr = (struct dds_writer *) x;
-  CU_ASSERT_EQ_FATAL (dds_wr->m_wr->num_readers, exp_match ? 1 : 0);
-  dds_entity_unpin (x);
+  DDS_Builtin_TypeLookup_Reply reply = {
+    .header.remoteEx = DDS_RPC_REMOTE_EX_OK,
+    .return_data = { ._d = DDS_Builtin_TypeLookup_getTypes_HashId, ._u.getType = {
+      ._d = DDS_RETCODE_OK, ._u.result.types = { ._length = npairs, ._maximum = npairs, ._buffer = pairs } } }
+  };
+  struct ddsi_generic_proxy_endpoint **matches = NULL;
+  uint32_t n_matches = 0;
+  struct ddsi_thread_state *thrst = ddsi_lookup_thread_state ();
+  ddsi_thread_state_awake (thrst, gv);
+  ddsi_tl_add_types (gv, &reply, &matches, &n_matches);
+  for (uint32_t i = 0; i < n_matches; i++)
+    ddsi_update_proxy_endpoint_matching (gv, matches[i]);
+  ddsrt_free (matches);
+  ddsi_thread_state_asleep (thrst);
+  return n_matches;
 }
 
-static void mod_dep_test (dds_sequence_DDS_XTypes_TypeIdentifierTypeObjectPair *type_id_obj_seq, uint32_t kind)
-{
-  // Remove member n2 from dep_test_nested
-  if (kind == DDS_XTypes_EK_MINIMAL)
-  {
-    assert (type_id_obj_seq->_buffer[1].type_object._u.minimal._d == DDS_XTypes_TK_STRUCTURE);
-    assert (type_id_obj_seq->_buffer[1].type_object._u.minimal._u.struct_type.member_seq._length == 2);
-    type_id_obj_seq->_buffer[1].type_object._u.minimal._u.struct_type.member_seq._length = 1;
-  }
-  else
-  {
-    assert (type_id_obj_seq->_buffer[1].type_object._u.complete._d == DDS_XTypes_TK_STRUCTURE);
-    assert (type_id_obj_seq->_buffer[1].type_object._u.complete._u.struct_type.member_seq._length == 2);
-    type_id_obj_seq->_buffer[1].type_object._u.complete._u.struct_type.member_seq._length = 1;
-  }
+enum resolve_dep_source {
+  RESOLVE_DEP_REPLY,
+  RESOLVE_DEP_DYNAMIC,
+  RESOLVE_DEP_STATIC,
+  RESOLVE_DEP_DESCRIPTOR
+};
 
-  // Recalculate type ids for dep_test_nested and replace dep_test.f1 member type id
-  ddsi_typeid_t type_id;
-  if (kind == DDS_XTypes_EK_MINIMAL)
-  {
-    assert (type_id_obj_seq->_buffer[0].type_object._u.minimal._d == DDS_XTypes_TK_STRUCTURE);
-    ddsi_typeid_fini_impl (&type_id_obj_seq->_buffer[0].type_object._u.minimal._u.struct_type.member_seq._buffer[0].common.member_type_id);
-    ddsi_typeobj_get_hash_id (&type_id_obj_seq->_buffer[1].type_object, &type_id);
-    ddsi_typeid_copy_impl (&type_id_obj_seq->_buffer[0].type_object._u.minimal._u.struct_type.member_seq._buffer[0].common.member_type_id, &type_id.x);
-  }
-  else
-  {
-    assert (type_id_obj_seq->_buffer[0].type_object._u.complete._d == DDS_XTypes_TK_STRUCTURE);
-    ddsi_typeid_fini_impl (&type_id_obj_seq->_buffer[0].type_object._u.complete._u.struct_type.member_seq._buffer[0].common.member_type_id);
-    ddsi_typeobj_get_hash_id (&type_id_obj_seq->_buffer[1].type_object, &type_id);
-    ddsi_typeid_copy_impl (&type_id_obj_seq->_buffer[0].type_object._u.complete._u.struct_type.member_seq._buffer[0].common.member_type_id, &type_id.x);
-  }
-}
-
-CU_Test (ddsc_typelookup, resolve_dep_type, .init = typelookup_init, .fini = typelookup_fini)
+static void resolve_dep_type (enum resolve_dep_source source, bool complete)
 {
   struct ddsi_domaingv *gv = get_domaingv (g_participant1);
   char topic_name[100];
@@ -1577,35 +1808,20 @@ CU_Test (ddsc_typelookup, resolve_dep_type, .init = typelookup_init, .fini = typ
   dds_entity_t wr = dds_create_writer (g_participant1, topic, NULL, NULL);
   CU_ASSERT_GT_FATAL (wr, 0);
 
-  dds_topic_descriptor_t desc = {0};
-  xtypes_util_modify_type_meta (&desc, &XSpace_dep_test_desc, mod_dep_test, true, DDS_XTypes_EK_BOTH);
-
   DDS_XTypes_TypeInformation *ti;
-  typeinfo_deser (&ti, &desc.type_information);
+  typeinfo_deser (&ti, &XSpace_dep_test_peer_desc.type_information);
   struct ddsi_guid pp_guid, rd_guid;
   gen_test_guid (gv, &pp_guid, DDSI_ENTITYID_PARTICIPANT);
   gen_test_guid (gv, &rd_guid, DDSI_ENTITYID_KIND_READER_NO_KEY);
   test_proxy_rd_create (gv, topic_name, ti, DDS_RETCODE_OK, &pp_guid, &rd_guid);
-  test_proxy_rd_matches (wr, false);
+  CU_ASSERT_EQ (dds_get_matched_subscriptions (wr, NULL, 0), 0);
 
-  struct ddsi_generic_proxy_endpoint **gpe_match_upd = NULL;
-  uint32_t n_match_upd = 0;
-  DDS_Builtin_TypeLookup_Reply reply;
   DDS_XTypes_TypeMapping *tmap;
-  typemap_deser (&tmap, &desc.type_mapping);
-
-  // add proxy reader's top-level type
-  reply = (DDS_Builtin_TypeLookup_Reply) {
-    .header = { .remoteEx = DDS_RPC_REMOTE_EX_OK, .relatedRequestId = { .sequence_number = { .low = 1, .high = 0 }, .writer_guid = { .guidPrefix = { 0 }, .entityId = { .entityKind = DDSI_EK_WRITER, .entityKey = { 0 } } } } },
-    .return_data = { ._d = DDS_Builtin_TypeLookup_getTypes_HashId, ._u = { .getType = { ._d = DDS_RETCODE_OK, ._u = { .result =
-      { .types = { ._length = 1, ._maximum = 1, ._release = false, ._buffer = &tmap->identifier_object_pair_minimal._buffer[0] } } } } } }
-    };
-  ddsi_tl_add_types (gv, &reply, &gpe_match_upd, &n_match_upd);
-  // FIXME expect matching triggered (but matching would fail because deps are unresolved), this needs to be fixed in ddsi_tl_handle_reply
-  CU_ASSERT_EQ_FATAL (n_match_upd, 1);
-  ddsrt_free (gpe_match_upd);
+  typemap_deser (&tmap, &XSpace_dep_test_peer_desc.type_mapping);
+  DDS_XTypes_TypeIdentifierTypeObjectPair *pairs = complete ? tmap->identifier_object_pair_complete._buffer : tmap->identifier_object_pair_minimal._buffer;
+  CU_ASSERT_EQ (add_proxy_type_lookup_reply (gv, &pairs[0], 1), 1);
   ddsrt_mutex_lock (&gv->typelib_lock);
-  struct ddsi_type *proxy_type = ddsi_type_lookup_locked_impl (gv, &ti->minimal.typeid_with_size.type_id);
+  struct ddsi_type *proxy_type = ddsi_type_lookup_locked_impl (gv, &pairs[0].type_identifier);
   enum ddsi_type_state proxy_state = proxy_type ? proxy_type->state : DDSI_TYPE_INVALID;
   bool proxy_type_resolved = proxy_type && ddsi_type_resolved_locked (gv, proxy_type, DDSI_TYPE_IGNORE_DEPS);
   bool proxy_deps_resolved = proxy_type && ddsi_type_resolved_locked (gv, proxy_type, DDSI_TYPE_INCLUDE_DEPS);
@@ -1614,30 +1830,60 @@ CU_Test (ddsc_typelookup, resolve_dep_type, .init = typelookup_init, .fini = typ
   CU_ASSERT_EQ_FATAL (proxy_state, DDSI_TYPE_PARTIAL_RESOLVED);
   CU_ASSERT_FATAL (proxy_type_resolved);
   CU_ASSERT_FATAL (!proxy_deps_resolved);
+  CU_ASSERT_EQ (dds_get_matched_subscriptions (wr, NULL, 0), 0);
 
-  // add nested type and expect match
-  gpe_match_upd = NULL;
-  n_match_upd = 0;
-  reply = (DDS_Builtin_TypeLookup_Reply) {
-    .header = { .remoteEx = DDS_RPC_REMOTE_EX_OK, .relatedRequestId = { .sequence_number = { .low = 1, .high = 0 }, .writer_guid = { .guidPrefix = { 0 }, .entityId = { .entityKind = DDSI_EK_WRITER, .entityKey = { 0 } } } } },
-    .return_data = { ._d = DDS_Builtin_TypeLookup_getTypes_HashId, ._u = { .getType = { ._d = DDS_RETCODE_OK, ._u = { .result =
-      { .types = { ._length = 1, ._maximum = 1, ._release = false, ._buffer = &tmap->identifier_object_pair_minimal._buffer[1] } } } } } }
-  };
-  ddsi_tl_add_types (gv, &reply, &gpe_match_upd, &n_match_upd);
-  CU_ASSERT_EQ_FATAL (n_match_upd, 1);
-  ddsrt_mutex_lock (&gv->typelib_lock);
-  proxy_state = proxy_type->state;
-  proxy_deps_resolved = ddsi_type_resolved_locked (gv, proxy_type, DDSI_TYPE_INCLUDE_DEPS);
-  ddsrt_mutex_unlock (&gv->typelib_lock);
-  CU_ASSERT_EQ_FATAL (proxy_state, DDSI_TYPE_RESOLVED);
-  CU_ASSERT_FATAL (proxy_deps_resolved);
+  if (source == RESOLVE_DEP_DYNAMIC)
+  {
+    /* Register just the missing child. The proxy uses its previously
+       discovered parent, in the one representation installed above. */
+    dds_dynamic_type_t child = dds_dynamic_type_create (g_participant1, (dds_dynamic_type_descriptor_t) {
+      .kind = DDS_DYNAMIC_STRUCTURE, .name = "XSpace::dep_test_peer_nested" });
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_set_nested (&child, true), DDS_RETCODE_OK);
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_set_extensibility (&child, DDS_DYNAMIC_TYPE_EXT_APPENDABLE), DDS_RETCODE_OK);
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&child, DDS_DYNAMIC_MEMBER_PRIM (DDS_DYNAMIC_INT32, "n1")), DDS_RETCODE_OK);
+    dds_typeinfo_t *child_info;
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_register (&child, &child_info), DDS_RETCODE_OK);
+    const ddsi_typeid_t *id = complete ? ddsi_typeinfo_complete_typeid (child_info) : ddsi_typeinfo_minimal_typeid (child_info);
+    CU_ASSERT_EQ (ddsi_typeid_compare_impl (&id->x, &pairs[1].type_identifier), 0);
+    dds_free_typeinfo (child_info);
+    dds_dynamic_type_unref (&child);
+  }
+  else if (source == RESOLVE_DEP_STATIC)
+  {
+    /* The new topic has a different root. Its type map supplies the
+       missing child of the proxy reader's already-discovered type. */
+    dds_entity_t carrier = dds_create_topic (g_participant1, &XSpace_dep_test_carrier_desc, "UnrelatedStaticTopic", NULL, NULL);
+    CU_ASSERT_GT_FATAL (carrier, 0);
+  }
+  else if (source == RESOLVE_DEP_DESCRIPTOR)
+  {
+    /* Learn only the complete graph of a different root. Creating its
+       descriptor generates the minimal child that the proxy reader needs. */
+    const dds_topic_descriptor_t *carrier = &XSpace_dep_test_carrier_desc;
+    ddsi_typeinfo_t *info = ddsi_typeinfo_deser (carrier->type_information.data, carrier->type_information.sz);
+    ddsi_typemap_t *map = ddsi_typemap_deser (carrier->type_mapping.data, carrier->type_mapping.sz);
+    CU_ASSERT_NEQ_FATAL (info, NULL);
+    CU_ASSERT_NEQ_FATAL (map, NULL);
+    struct ddsi_type *carrier_type;
+    CU_ASSERT_EQ_FATAL (ddsi_type_ref_proxy (gv, &carrier_type, info, DDSI_TYPEID_KIND_COMPLETE, NULL), DDS_RETCODE_OK);
+    (void) add_proxy_type_lookup_reply (gv, map->x.identifier_object_pair_complete._buffer, map->x.identifier_object_pair_complete._length);
+    CU_ASSERT_FATAL (ddsi_type_resolved (gv, carrier_type, DDSI_TYPE_INCLUDE_DEPS));
+    CU_ASSERT_FATAL (!ddsi_type_resolved (gv, proxy_type, DDSI_TYPE_INCLUDE_DEPS));
+    CU_ASSERT_EQ (dds_get_matched_subscriptions (wr, NULL, 0), 0);
 
-  assert (gpe_match_upd);
-  for (uint32_t e = 0; e < n_match_upd; e++)
-    ddsi_update_proxy_endpoint_matching (gv, gpe_match_upd[e]);
-  ddsrt_free (gpe_match_upd);
+    dds_topic_descriptor_t *desc;
+    CU_ASSERT_EQ_FATAL (dds_create_topic_descriptor (DDS_FIND_SCOPE_LOCAL_DOMAIN, g_participant1, info, 0, &desc), DDS_RETCODE_OK);
+    dds_delete_topic_descriptor (desc);
+    ddsi_type_unref (gv, carrier_type);
+    ddsi_typemap_fini (map);
+    ddsrt_free (map);
+    ddsi_typeinfo_free (info);
+  }
+  else
+    CU_ASSERT_EQ (add_proxy_type_lookup_reply (gv, &pairs[1], 1), 1);
 
-  test_proxy_rd_matches (wr, true);
+  CU_ASSERT (ddsi_type_resolved (gv, proxy_type, DDSI_TYPE_INCLUDE_DEPS));
+  CU_ASSERT_EQ (dds_get_matched_subscriptions (wr, NULL, 0), 1);
 
   // clean up
   test_proxy_rd_fini (gv, &pp_guid, &rd_guid);
@@ -1645,6 +1891,34 @@ CU_Test (ddsc_typelookup, resolve_dep_type, .init = typelookup_init, .fini = typ
   ddsrt_free (ti);
   ddsi_typemap_fini ((ddsi_typemap_t *) tmap);
   ddsrt_free (tmap);
-  ddsrt_free ((void *) desc.type_information.data);
-  ddsrt_free ((void *) desc.type_mapping.data);
+}
+
+CU_Test (ddsc_typelookup, resolve_dep_type, .init = typelookup_init, .fini = typelookup_fini)
+{
+  resolve_dep_type (RESOLVE_DEP_REPLY, false);
+}
+
+CU_Test (ddsc_typelookup, resolve_dep_type_dynamic_minimal, .init = typelookup_init, .fini = typelookup_fini)
+{
+  resolve_dep_type (RESOLVE_DEP_DYNAMIC, false);
+}
+
+CU_Test (ddsc_typelookup, resolve_dep_type_dynamic_complete, .init = typelookup_init, .fini = typelookup_fini)
+{
+  resolve_dep_type (RESOLVE_DEP_DYNAMIC, true);
+}
+
+CU_Test (ddsc_typelookup, resolve_dep_type_static_minimal, .init = typelookup_init, .fini = typelookup_fini)
+{
+  resolve_dep_type (RESOLVE_DEP_STATIC, false);
+}
+
+CU_Test (ddsc_typelookup, resolve_dep_type_static_complete, .init = typelookup_init, .fini = typelookup_fini)
+{
+  resolve_dep_type (RESOLVE_DEP_STATIC, true);
+}
+
+CU_Test (ddsc_typelookup, resolve_dep_type_descriptor_minimal, .init = typelookup_init, .fini = typelookup_fini)
+{
+  resolve_dep_type (RESOLVE_DEP_DESCRIPTOR, false);
 }

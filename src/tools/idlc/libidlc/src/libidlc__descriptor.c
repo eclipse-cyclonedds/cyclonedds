@@ -11,7 +11,6 @@
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>
-#include <ctype.h>
 #include <stdlib.h>
 #include <string.h>
 #include <inttypes.h>
@@ -42,6 +41,8 @@ struct visited_ctype {
 };
 
 static const uint16_t nop = UINT16_MAX;
+/* A base-type offset addresses native storage without entering a member-ID scope. */
+static const uint32_t key_order_base = UINT32_MAX;
 
 static idl_retcode_t push_field(
   struct descriptor *descriptor, const void *node, struct field **fieldp)
@@ -114,6 +115,11 @@ static idl_retcode_t
 stash_instruction(
   const idl_pstate_t *pstate, struct instructions *instructions, uint32_t index, const struct instruction *inst)
 {
+  if (index < instructions->count && instructions->table[index].type == RESERVED) {
+    instructions->table[index] = *inst;
+    return IDL_RETCODE_OK;
+  }
+
   if (instructions->count >= INT16_MAX) {
     idl_error(pstate, NULL, "Maximum number of serializer instructions reached");
     return IDL_RETCODE_OUT_OF_RANGE;
@@ -156,12 +162,12 @@ stash_opcode(
 
 static idl_retcode_t
 stash_offset(
-  const idl_pstate_t *pstate, struct instructions *instructions, uint32_t index, const struct field *field)
+  const idl_pstate_t *pstate, struct instructions *instructions, uint32_t index, const struct field *field, bool empty)
 {
   size_t cnt, pos, len, levels;
   const char *ident;
   const struct field *fld;
-  struct instruction inst = { OFFSET, { .offset = { NULL, NULL, 0 } } };
+  struct instruction inst = { OFFSET, { .offset = { .empty = empty } } };
 
   if (!field)
     return stash_instruction(pstate, instructions, index, &inst);
@@ -241,7 +247,7 @@ stash_key_offset(
 
 static idl_retcode_t
 stash_key_offset_val(
-  const idl_pstate_t *pstate, struct instructions *instructions, uint32_t index, uint16_t offset, uint32_t order)
+  const idl_pstate_t *pstate, struct instructions *instructions, uint32_t index, uint32_t offset, uint32_t order)
 {
   struct instruction inst = { KEY_OFFSET_VAL, { .key_offset_val = { .offs = offset, .order = order } } };
   return stash_instruction(pstate, instructions, index, &inst);
@@ -282,6 +288,14 @@ stash_base_members_offset(
 }
 
 static idl_retcode_t
+stash_single(
+  const idl_pstate_t *pstate, struct instructions *instructions, uint32_t index, uint32_t single)
+{
+  struct instruction inst = { SINGLE, { .single = single } };
+  return stash_instruction(pstate, instructions, index, &inst);
+}
+
+static idl_retcode_t
 stash_member_size(
   const idl_pstate_t *pstate, struct instructions *instructions, uint32_t index, const void *node, bool ext)
 {
@@ -290,6 +304,11 @@ stash_member_size(
 
   if (idl_is_sequence(node) || ext) {
     type_spec = idl_type_spec(node);
+
+    /* An external empty struct is opaque in C, but its pointer must refer to
+       an allocated object when the member is present. */
+    if (ext && idl_is_empty(type_spec))
+      return stash_single(pstate, instructions, index, 1);
 
     if (idl_is_bounded_string(type_spec)) {
       uint32_t dims = ((const idl_string_t *)type_spec)->maximum;
@@ -457,10 +476,7 @@ stash_case_label32(
         }
         break;
       case IDL_CHAR:
-        if (isprint ((unsigned char) literal->value.chr))
-          cnt = idl_asprintf(strp, "'%c'", literal->value.chr);
-        else
-          cnt = idl_asprintf(strp, "'\\%03o'", literal->value.chr);
+        cnt = idl_asprintf(strp, "%" PRIu8, (uint8_t) literal->value.chr);
         break;
       case IDL_BOOL:
         cnt = idl_asprintf(strp, "%s", literal->value.bln ? "true" : "false");
@@ -529,14 +545,6 @@ stash_couple(
   const idl_pstate_t *pstate, struct instructions *instructions, uint32_t index, uint16_t high, uint16_t low)
 {
   struct instruction inst = { COUPLE, { .couple = { high, low } } };
-  return stash_instruction(pstate, instructions, index, &inst);
-}
-
-static idl_retcode_t
-stash_single(
-  const idl_pstate_t *pstate, struct instructions *instructions, uint32_t index, uint32_t single)
-{
-  struct instruction inst = { SINGLE, { .single = single } };
   return stash_instruction(pstate, instructions, index, &inst);
 }
 
@@ -849,9 +857,9 @@ ctype_dlc_has_required_prefix (const struct constructed_type *ctype)
 }
 
 static idl_retcode_t
-appendable_member_is_required (const struct descriptor *descriptor, struct constructed_type *ctype, uint32_t offs, uint32_t insn, bool *required)
+appendable_member_is_required (const struct descriptor *descriptor, struct constructed_type *ctype, uint32_t offs, uint32_t insn, bool has_declared_key, bool *required)
 {
-  if ((insn & DDS_OP_FLAG_KEY) || ((insn & DDS_OP_FLAG_MU) && !(insn & DDS_OP_FLAG_OPT)))
+  if ((has_declared_key && (insn & DDS_OP_FLAG_KEY)) || ((insn & DDS_OP_FLAG_MU) && !(insn & DDS_OP_FLAG_OPT)))
   {
     *required = true;
     return IDL_RETCODE_OK;
@@ -883,6 +891,7 @@ set_ctype_dlc_required_prefix (const struct descriptor *descriptor, struct const
   if (DDS_OP (dlc->data.opcode.code) != DDS_OP_DLC)
     return IDL_RETCODE_OK;
 
+  const bool has_declared_key = !idl_is_keyless (ctype->node, false);
   bool seen_member = false;
   uint32_t required_prefix = 0;
   for (uint32_t offs = 1; offs < ctype->instructions.count; )
@@ -900,7 +909,7 @@ set_ctype_dlc_required_prefix (const struct descriptor *descriptor, struct const
         idl_retcode_t ret;
         if (!seen_member)
           required = true;
-        else if ((ret = appendable_member_is_required (descriptor, ctype, offs, insn, &required)) != IDL_RETCODE_OK)
+        else if ((ret = appendable_member_is_required (descriptor, ctype, offs, insn, has_declared_key, &required)) != IDL_RETCODE_OK)
           return ret;
         if (required)
           required_prefix = next_offs;
@@ -983,17 +992,6 @@ shift_enum_metadata_offsets(struct descriptor *descriptor, const struct construc
       em->rel_offs = (int16_t) (em->rel_offs + (int16_t) shift);
     }
   }
-}
-
-static void
-shift_enum_metadata_for_insert(
-  struct descriptor *descriptor,
-  const struct constructed_type *ctype,
-  const struct instructions *instructions,
-  uint32_t offset)
-{
-  if (offset < instructions->count)
-    shift_enum_metadata_offsets(descriptor, ctype, offset, 1);
 }
 
 static idl_retcode_t
@@ -1123,15 +1121,8 @@ static idl_retcode_t add_enum_metadata_use (const idl_pstate_t *pstate, struct d
   em->ctype = ctype;
   em->rel_offs = (int16_t) rel_offs;
   em->type = _enum;
-  if (descriptor->enum_metadata == NULL)
-    descriptor->enum_metadata = em;
-  else
-  {
-    struct constructed_type_enummeta *last = descriptor->enum_metadata;
-    while (last->next)
-      last = last->next;
-    last->next = em;
-  }
+  em->next = descriptor->enum_metadata;
+  descriptor->enum_metadata = em;
   (void) pstate;
   return IDL_RETCODE_OK;
 }
@@ -1214,12 +1205,38 @@ static idl_retcode_t emit_enum_value_set (const idl_pstate_t *pstate, struct des
   return IDL_RETCODE_OK;
 }
 
+static uint32_t enum_metadata_offset (const struct constructed_type_enummeta *em)
+{
+  const uint32_t rel_offs = (uint32_t) em->rel_offs;
+  assert (em->rel_offs >= 0 && em->ctype->offset <= UINT16_MAX - rel_offs);
+  return em->ctype->offset + rel_offs;
+}
+
+static void order_enum_metadata (struct descriptor *descriptor)
+{
+  /* EVS IDs follow first use in the final instruction stream. */
+  struct constructed_type_enummeta *pending = descriptor->enum_metadata;
+  descriptor->enum_metadata = NULL;
+  while (pending)
+  {
+    struct constructed_type_enummeta *em = pending;
+    pending = em->next;
+    const uint32_t offset = enum_metadata_offset (em);
+    struct constructed_type_enummeta **pos = &descriptor->enum_metadata;
+    while (*pos && enum_metadata_offset (*pos) < offset)
+      pos = &(*pos)->next;
+    em->next = *pos;
+    *pos = em;
+  }
+}
+
 static idl_retcode_t add_enum_metadata_entries (const idl_pstate_t *pstate, struct descriptor *descriptor)
 {
   idl_retcode_t ret;
   struct enum_value_set_id *sets = NULL;
   uint32_t nsets = 0;
 
+  order_enum_metadata (descriptor);
   for (const struct constructed_type_enummeta *em = descriptor->enum_metadata; em; em = em->next)
   {
     if (find_enum_value_set_id (sets, em->type) == NULL)
@@ -1251,12 +1268,7 @@ static idl_retcode_t add_enum_metadata_entries (const idl_pstate_t *pstate, stru
   {
     struct enum_value_set_id *set = find_enum_value_set_id (sets, em->type);
     assert (set != NULL);
-    assert (em->ctype->offset <= INT32_MAX);
-    assert (em->ctype->offset < (uint32_t) (INT32_MAX - em->rel_offs));
-    const int32_t offs = (int32_t) em->ctype->offset + em->rel_offs;
-    assert (offs >= 0);
-    assert (offs <= UINT16_MAX);
-    if ((ret = stash_opcode (pstate, &descriptor->member_ids, nop, DDS_OP_EVM | (uint32_t) offs, 0u)) < 0 ||
+    if ((ret = stash_opcode (pstate, &descriptor->member_ids, nop, DDS_OP_EVM | enum_metadata_offset (em), 0u)) < 0 ||
         (ret = stash_single (pstate, &descriptor->member_ids, nop, set->setid)) < 0)
     {
       free_enum_value_set_ids (sets);
@@ -1311,7 +1323,6 @@ emit_case(
                       e.g.:
                         DDS_OP_JEQ4 | DDS_OP_TYPE_EXT | DDS_OP_TYPE_STU | offs, ... */
     } case_type;
-    uint32_t off, cnt;
     uint32_t opcode = DDS_OP_JEQ4;
     const idl_case_t *_case = node;
     const idl_case_label_t *label;
@@ -1347,26 +1358,17 @@ emit_case(
 
     const idl_union_t *union_spec = idl_parent(node);
     assert(idl_is_union(union_spec));
-    uint32_t union_discr_extra = 0;
-    if (idl_is_enum(idl_type_spec(union_spec->switch_type_spec)))
-      union_discr_extra = 1;
-    else if (idl_is_bitmask(idl_type_spec(union_spec->switch_type_spec)))
-      union_discr_extra = 2;
+    const idl_type_spec_t *disc_type = idl_strip(idl_type_spec(union_spec->switch_type_spec), IDL_STRIP_ALIASES);
+    const uint32_t table_off = stype->offset + ctype->instructions.table[stype->offset + 3].data.couple.low;
 
-    /* Note: this function currently only outputs JEQ4 ops and does not use JEQ where
-       that would be possible (in case it is not type ENU, or an @external member). This
-       could be optimized to save some instructions in the descriptor. */
-    cnt = ctype->instructions.count + (stype->labels - stype->label) * 4;
+    /* The VM treats the final JEQ entry as the default when DEF is set.
+       All entries are reserved before emitting the first arm program. */
+    const uint32_t arm_off = ctype->instructions.count;
     for (label = _case->labels; label; label = idl_next(label)) {
       const bool is_default_label = idl_is_default_case_label(label) || idl_is_implicit_default_case_label(label);
-      uint32_t label_idx;
-      /* The VM treats the final JEQ entry as the default when DEF is set. */
-      if (is_default_label)
-        label_idx = stype->labels - stype->default_labels + stype->default_label++;
-      else
-        label_idx = stype->label - stype->default_label;
-      off = stype->offset + 2 + union_discr_extra + (label_idx * 4);
-
+      const uint32_t label_idx = is_default_label ? stype->labels - 1 : stype->next_label++;
+      uint32_t off = table_off + label_idx * 4;
+      assert(ctype->instructions.table[off].type == RESERVED);
       bool has_size = false;
       const uint32_t case_op_off = off;
       if (case_type == INLINE || case_type == IN_UNION) {
@@ -1375,33 +1377,28 @@ emit_case(
         if (!idl_is_enum(type_spec))
           label_opcode &= (DDS_OP_MASK | DDS_OP_TYPE_FLAGS_MASK | DDS_OP_TYPE_MASK);
         if (case_type == IN_UNION)
-          label_opcode |= (cnt - off);
+          label_opcode |= (arm_off - off);
         if (idl_is_external(node) && !idl_is_unbounded_xstring(type_spec)) {
           label_opcode |= DDS_OP_FLAG_EXT;
           has_size = idl_is_array(type_spec) || idl_is_sequence(type_spec);
         }
         /* generate union case opcode */
-        shift_enum_metadata_for_insert(descriptor, ctype, &ctype->instructions, off);
         if ((ret = stash_opcode(pstate, &ctype->instructions, off++, label_opcode, 0u)))
           return ret;
       } else { /* EXTERNAL */
         assert(off <= INT16_MAX);
         if (idl_is_external(node))
           has_size = true;
-        shift_enum_metadata_for_insert(descriptor, ctype, &ctype->instructions, off);
         if ((ret = stash_jeq_offset(pstate, &ctype->instructions, off, type_spec, opcode, (int16_t)off)))
           return ret;
         off++;
       }
-      shift_enum_metadata_for_insert(descriptor, ctype, &ctype->instructions, off);
       /* generate union case discriminator, use 0 for default case */
-      if ((ret = stash_case_label32(pstate, &ctype->instructions, off++, idl_type_spec(union_spec->switch_type_spec), is_default_label ? 0 : label->const_expr)))
+      if ((ret = stash_case_label32(pstate, &ctype->instructions, off++, disc_type, is_default_label ? 0 : label->const_expr)))
         return ret;
-      /* generate union case member (address) offset; use offset 0 for empty types,
-         as these members are not generated and no offset can be calculated */
+      /* An inline empty arm has no C member. An external arm has a pointer. */
       const uint32_t case_member_off = off;
-      shift_enum_metadata_for_insert(descriptor, ctype, &ctype->instructions, off);
-      if ((ret = stash_offset(pstate, &ctype->instructions, off++, idl_is_empty(type_spec) ? NULL : stype->fields)))
+      if ((ret = stash_offset(pstate, &ctype->instructions, off++, stype->fields, idl_is_empty(type_spec) && !idl_is_external(node))))
         return ret;
       ctype->instructions.table[case_member_off].data.offset.member_id = _case->declarator->id.value;
       /* For @external union members include the size of the member to allow the
@@ -1410,20 +1407,16 @@ emit_case(
          instruction with parameters remains 4. */
       if (has_size) {
         assert (case_type != INLINE);
-        shift_enum_metadata_for_insert(descriptor, ctype, &ctype->instructions, off);
         if ((ret = stash_member_size(pstate, &ctype->instructions, off++, node, true)))
           return ret;
       } else if (idl_is_enum(type_spec) && case_type == INLINE) {
         // only add max for inline ENU, not for IN_UNION array of enum
-        shift_enum_metadata_for_insert(descriptor, ctype, &ctype->instructions, off);
         if ((ret = stash_enum_max(pstate, descriptor, ctype, &ctype->instructions, off++, case_op_off, type_spec)))
           return ret;
       } else {
-        shift_enum_metadata_for_insert(descriptor, ctype, &ctype->instructions, off);
         if ((ret = stash_single(pstate, &ctype->instructions, off++, 0)))
           return ret;
       }
-      stype->label++;
     }
 
     pop_field(descriptor); /* field readded by declarator for complex types */
@@ -1471,11 +1464,8 @@ emit_switch_type_spec(
 
   // XTypes spec 7.2.2.4.4.4.6: In a union type, the discriminator member shall always have the 'must understand' attribute set to true.
   opcode |= DDS_OP_FLAG_MU;
-  if (idl_is_topic_key(descriptor->topic, (pstate->config.flags & IDL_FLAG_KEYLIST) != 0, path, &order) != IDL_KEYTYPE_NONE) {
-    opcode |= DDS_OP_FLAG_KEY;
-    ctype->has_key_member = true;
-  }
-  else if (((idl_switch_type_spec_t *)node)->key.value)
+  if (idl_is_topic_key(descriptor->topic, (pstate->config.flags & IDL_FLAG_KEYLIST) != 0, path, &order) == IDL_KEYTYPE_EXPLICIT ||
+      ((idl_switch_type_spec_t *)node)->key.value)
   {
     opcode |= DDS_OP_FLAG_KEY;
     ctype->has_key_member = true;
@@ -1485,7 +1475,11 @@ emit_switch_type_spec(
   const uint32_t disc_op_off = ctype->instructions.count;
   if ((ret = stash_opcode(pstate, &ctype->instructions, nop, opcode, order)))
     return ret;
-  if ((ret = stash_offset(pstate, &ctype->instructions, nop, field)))
+  if ((ret = stash_offset(pstate, &ctype->instructions, nop, field, false)))
+    return ret;
+  if ((ret = stash_single(pstate, &ctype->instructions, nop, descriptor->type_stack->labels)))
+    return ret;
+  if ((ret = stash_couple(pstate, &ctype->instructions, nop, 0, 0)))
     return ret;
   if (idl_is_enum(type_spec)) {
     if ((ret = stash_enum_max(pstate, descriptor, ctype, &ctype->instructions, nop, disc_op_off, type_spec)))
@@ -1493,6 +1487,14 @@ emit_switch_type_spec(
   } else if (idl_is_bitmask(type_spec)) {
     if ((ret = stash_bitmask_bits(pstate, &ctype->instructions, nop, (const idl_bitmask_t *)(type_spec))))
       return ret;
+  }
+  ctype->instructions.table[disc_op_off + 3].data.couple.low = (uint16_t)(ctype->instructions.count - disc_op_off);
+  const struct instruction reserved = { .type = RESERVED };
+  for (uint32_t i = 0; i < descriptor->type_stack->labels; i++) {
+    for (uint32_t j = 0; j < 4; j++) {
+      if ((ret = stash_instruction(pstate, &ctype->instructions, nop, &reserved)))
+        return ret;
+    }
   }
   pop_field(descriptor);
   return IDL_RETCODE_OK;
@@ -1514,21 +1516,8 @@ emit_union(
   (void)pstate;
   (void)path;
   if (revisit) {
-    uint32_t cnt;
     ctype = stype->ctype;
-    assert(stype->label <= stype->labels);
-    cnt = (ctype->instructions.count - stype->offset) + 2;
-    shift_enum_metadata_for_insert(descriptor, ctype, &ctype->instructions, stype->offset + 2);
-    if ((ret = stash_single(pstate, &ctype->instructions, stype->offset + 2, stype->label)))  // not stype->labels, as labels with empty declarator type will be left out
-      return ret;
-    uint32_t enum_bitmask_extra = 0;
-    if (idl_is_enum(idl_type_spec(union_spec->switch_type_spec)))
-      enum_bitmask_extra = 1;
-    else if (idl_is_bitmask(idl_type_spec(union_spec->switch_type_spec)))
-      enum_bitmask_extra = 2;
-    shift_enum_metadata_for_insert(descriptor, ctype, &ctype->instructions, stype->offset + 3);
-    if ((ret = stash_couple(pstate, &ctype->instructions, stype->offset + 3, (uint16_t)cnt, (uint16_t)(4u + enum_bitmask_extra))))
-      return ret;
+    ctype->instructions.table[stype->offset + 3].data.couple.high = (uint16_t)(ctype->instructions.count - stype->offset);
     if ((ret = stash_opcode(pstate, &ctype->instructions, nop, DDS_OP_RTS, 0u)))
       return ret;
     pop_type(descriptor);
@@ -1553,8 +1542,7 @@ emit_union(
       return ret;
 
     stype->offset = ctype->instructions.count;
-    stype->labels = stype->label = 0;
-    stype->default_labels = stype->default_label = 0;
+    stype->labels = stype->next_label = 0;
 
     /* determine total number of case labels as opcodes for complex elements
        are stored after case label opcodes */
@@ -1562,8 +1550,6 @@ emit_union(
     for (; _case; _case = idl_next(_case)) {
       for (label = _case->labels; label; label = idl_next(label)) {
         stype->labels++;
-        if (idl_is_default_case_label(label) || idl_is_implicit_default_case_label(label))
-          stype->default_labels++;
       }
     }
 
@@ -1630,14 +1616,14 @@ emit_inherit_spec(
         opcode |= DDS_OP_FLAG_KEY;
         ctype->has_key_member = true;
       }
-      if ((ret = stash_opcode(pstate, &ctype->instructions, nop, opcode, 0u)))
+      if ((ret = stash_opcode(pstate, &ctype->instructions, nop, opcode, key_order_base)))
         return ret;
 
       /* generate 'parent' field offset (which should always be 0) */
       struct field *field = NULL;
       if ((ret = push_field(descriptor, node, &field)))
         return ret;
-      if ((ret = stash_offset(pstate, &ctype->instructions, nop, field)))
+      if ((ret = stash_offset(pstate, &ctype->instructions, nop, field, false)))
         return ret;
       pop_field(descriptor);
 
@@ -1815,10 +1801,11 @@ emit_sequence(
         opcode |= DDS_OP_FLAG_MU;
     }
 
-    // See if try-construct is set
-    idl_try_construct_t tc = IDL_DISCARD;
-    struct stack_type *owner = descriptor->type_stack;
-    while (idl_is_array (owner->node))
+    /* Array frames hold declarators, even when the dimensions come from a
+       typedef. The enclosing member, case or sequence supplies try-construct. */
+    idl_try_construct_t tc;
+    const struct stack_type *owner = stype;
+    while (idl_is_declarator (owner->node))
       owner = owner->previous;
     if (idl_is_struct (owner->node))
     {
@@ -1832,30 +1819,18 @@ emit_sequence(
       idl_case_t *m = (idl_case_t *) owner->fields->node;
       tc = m->try_construct.value;
     }
-    else if (idl_is_sequence (owner->node))
-    {
-      idl_sequence_t *m = (idl_sequence_t *) owner->node;
-      tc = m->elem_try_construct.value;
-    }
     else
     {
-      // FIXME: at least
-      //   typedef long arr_def[300];
-      //   typedef sequence<arr_def> seq_arr_def[2];
-      //   struct {
-      //     seq_arr_def f16;
-      //   }
-      // gets here with owner->node a declarator, and that probably means
-      // we may be missing a try_construct ...
-
-      //printf ("W %"PRIx64"\n", ((idl_node_t *) owner->node)->mask);
+      assert (idl_is_sequence (owner->node));
+      idl_sequence_t *m = (idl_sequence_t *) owner->node;
+      tc = m->elem_try_construct.value;
     }
     set_try_construct (&opcode, node, tc, false);
 
     off = ctype->instructions.count;
     if ((ret = stash_opcode(pstate, &ctype->instructions, nop, opcode, order)))
       return ret;
-    if ((ret = stash_offset(pstate, &ctype->instructions, nop, field)))
+    if ((ret = stash_offset(pstate, &ctype->instructions, nop, field, false)))
       return ret;
     if (idl_is_bounded(node)) {
       if ((ret = stash_single(pstate, &ctype->instructions, nop, idl_bound(node))))
@@ -2023,7 +1998,7 @@ emit_array(
     if ((ret = stash_opcode(pstate, &ctype->instructions, nop, opcode, order)))
       return ret;
     /* generate data field offset */
-    if ((ret = stash_offset(pstate, &ctype->instructions, nop, field)))
+    if ((ret = stash_offset(pstate, &ctype->instructions, nop, field, false)))
       return ret;
     /* generate data field alen */
     if ((ret = stash_single(pstate, &ctype->instructions, nop, dims)))
@@ -2231,9 +2206,8 @@ emit_declarator(
     /* generate data field opcode */
     if ((ret = stash_opcode(pstate, &ctype->instructions, nop, opcode, order)))
       return ret;
-    /* generate data field offset; for empty types the offset cannot be used
-       because the member is commented-out, so set to 0 in that case */
-    if ((ret = stash_offset(pstate, &ctype->instructions, nop, idl_is_empty(type_spec) ? NULL : field)))
+    /* Only inline empty fields are omitted from the C struct. */
+    if ((ret = stash_offset(pstate, &ctype->instructions, nop, field, idl_is_empty(type_spec) && !(opcode & DDS_OP_FLAG_EXT))))
       return ret;
     /* generate data field bound */
     if (idl_is_bounded_xstring(type_spec)) {
@@ -2328,9 +2302,10 @@ static int print_opcode(FILE *fp, const struct instruction *inst)
     if (inst->data.opcode.code & DDS_OP_FLAG_OPT)
       vec[len++] = " | DDS_OP_FLAG_OPT";
   } else if (opcode == DDS_OP_PLM) {
-    /* FLAG_BASE to indicate inheritance in PLM list */
     if (DDS_PLM_FLAGS(inst->data.opcode.code) & DDS_OP_FLAG_BASE)
       vec[len++] = " | (DDS_OP_FLAG_BASE << 16)";
+    if (DDS_PLM_FLAGS(inst->data.opcode.code) & DDS_PLM_FLAG_IMPLICIT_KEY)
+      vec[len++] = " | (DDS_PLM_FLAG_IMPLICIT_KEY << 16)";
   }
 
   if (opcode == DDS_OP_ADR || opcode == DDS_OP_JEQ4) {
@@ -2444,7 +2419,7 @@ static int print_offset(FILE *fp, const struct instruction *inst)
   type = inst->data.offset.type;
   member = inst->data.offset.member;
   assert((!type && !member) || (type && member));
-  if (!type)
+  if (!type || inst->data.offset.empty)
     return fputs("0u", fp);
   else
     return idl_fprintf(fp, "offsetof (%s, %s)", type, member);
@@ -2611,6 +2586,7 @@ static int print_opcodes(FILE *fp, const struct descriptor *descriptor, uint32_t
           brk = op + 2;
           break;
         }
+        case RESERVED:
         case KEY_OFFSET:
         case KEY_OFFSET_VAL:
         case MEMBER_ID:
@@ -2637,7 +2613,9 @@ static int print_opcodes(FILE *fp, const struct descriptor *descriptor, uint32_t
       }
       case KEY_OFFSET_VAL: {
         const struct instruction inst_single = { SINGLE, { .single = inst->data.key_offset_val.offs } };
-        if (fputs(sep, fp) < 0 || print_single(fp, &inst_single) < 0 || idl_fprintf(fp, " /* order: %"PRIu32" */", inst->data.key_offset_val.order) < 0)
+        const uint32_t order = inst->data.key_offset_val.order;
+        if (fputs(sep, fp) < 0 || print_single(fp, &inst_single) < 0 ||
+            (order == key_order_base ? fputs(" /* base */", fp) : idl_fprintf(fp, " /* order: %"PRIu32" */", order)) < 0)
           return -1;
         break;
       }
@@ -2721,15 +2699,16 @@ static void free_ctype_keys(struct constructed_type_key *key)
   }
 }
 
-static idl_retcode_t get_ctype_keys(const idl_pstate_t *pstate, struct descriptor *descriptor, struct constructed_type *ctype, struct constructed_type_key **keys, uint32_t *n_keys, bool parent_is_key, uint32_t base_type_ops_offs, bool in_collection);
+static idl_retcode_t get_ctype_keys(const idl_pstate_t *pstate, struct descriptor *descriptor, struct constructed_type *ctype, struct constructed_type_key **keys, uint32_t *n_keys, bool parent_is_key, uint32_t base_type_ops_offs, enum key_scope scope);
 
 
-static idl_retcode_t get_ctype_keys_adr(const idl_pstate_t *pstate, struct descriptor *descriptor, uint32_t offs, uint32_t base_type_ops_offs, struct instruction *inst, struct constructed_type *ctype, uint32_t *n_keys, struct constructed_type_key **ctype_keys, bool in_collection)
+static idl_retcode_t get_ctype_keys_adr(const idl_pstate_t *pstate, struct descriptor *descriptor, uint32_t offs, uint32_t base_type_ops_offs, struct instruction *inst, struct constructed_type *ctype, uint32_t *n_keys, struct constructed_type_key **ctype_keys, enum key_scope scope)
 {
   idl_retcode_t ret;
+  const bool collect_offsets = scope == KEY_OFFSETS;
 
-  assert(n_keys != NULL || in_collection);
-  assert(ctype_keys != NULL || in_collection);
+  assert(n_keys != NULL || !collect_offsets);
+  assert(ctype_keys != NULL || !collect_offsets);
   assert(DDS_OP(inst->data.opcode.code) == DDS_OP_ADR);
 
   /* get the name of the field from the offset instruction, which is the first after the ADR */
@@ -2740,48 +2719,52 @@ static idl_retcode_t get_ctype_keys_adr(const idl_pstate_t *pstate, struct descr
   assert((!type && !member) || (type && member));
   (void) member;
 
-  if (!in_collection && type == NULL)
+  /* A required external can own storage even when it contributes no offsets. */
+  const uint32_t opcode = inst->data.opcode.code;
+  if (dds_op_key_member_may_allocate (DDS_OP_TYPE(opcode), (DDS_OP_TYPE_FLAGS(opcode) & DDS_OP_FLAG_EXT) != 0))
+    descriptor->flags &= ~DDS_TOPIC_KEY_NO_ALLOC;
+
+  /* Empty structs contribute no bytes or leaf offsets to the key. */
+  if (collect_offsets && inst_offs->data.offset.empty)
+    return IDL_RETCODE_OK;
+  if (collect_offsets && type == NULL)
   {
-    /* Additional ADR for nested list-types (e.g. seq of seqs, seq of arrays, etc) are processed with their main ADR entry,
-       but because get_ctype_keys iterates over all instructions, it will also hit the additional ADRs and we need to skip
-       them here. */
+    /* The enclosing collection already processed this inline element instruction. */
     assert (DDS_OP_TYPE(inst->data.opcode.code) == DDS_OP_VAL_ARR || DDS_OP_TYPE(inst->data.opcode.code) == DDS_OP_VAL_SEQ || DDS_OP_TYPE(inst->data.opcode.code) == DDS_OP_VAL_BSQ);
     return IDL_RETCODE_OK;
   }
 
-  /* ADR entries must have the KEY flag set at this point, as a result of a key annotation or set because the ADR is
-     implicitly a key field. For nested list-types, the KEY flag is set before the current function is called recursively. */
-  assert((DDS_OP_FLAGS(inst->data.opcode.code) & DDS_OP_FLAG_KEY));
+  /* A selected union with an unkeyed discriminator contributes its active arm.
+     The enclosing member carries KEY, while UNI describes the discriminator. */
+  const bool whole_union = DDS_OP_TYPE(inst->data.opcode.code) == DDS_OP_VAL_UNI &&
+    !(inst->data.opcode.code & DDS_OP_FLAG_KEY);
+  assert(whole_union || (inst->data.opcode.code & DDS_OP_FLAG_KEY));
 
-  /* Members of aggregated types that are wrapped in a collection are not added as separate key entries
-     in the top-level type, so when inside a collection, no key meta-data is collected */
+  /* Struct members inside a collection or a union arm have no unconditional key offset. */
   struct constructed_type_key *key = NULL;
-  if (!in_collection)
+  if (collect_offsets)
   {
     key = idl_calloc (1, sizeof(*key));
     if (!key)
       return IDL_RETCODE_NO_MEMORY;
 
-    if (*ctype_keys == NULL)
-      *ctype_keys = key;
-    else {
-      struct constructed_type_key *last = *ctype_keys;
-      while (last->next)
-        last = last->next;
-      last->next = key;
-    }
+    while (*ctype_keys)
+      ctype_keys = &(*ctype_keys)->next;
+    *ctype_keys = key;
 
     key->ctype = ctype;
     key->offset = offs + base_type_ops_offs;
     key->order = inst->data.opcode.order;
-    if (!(key->name = idl_strdup(inst_offs->data.offset.member)))
+    /* A whole-union key's KOF still ends at UNI, but its public name is
+       the enclosing field. Only a discriminator-only key ends in ._d. */
+    if (!whole_union && !(key->name = idl_strdup(inst_offs->data.offset.member)))
       return IDL_RETCODE_NO_MEMORY;
   }
 
   switch (DDS_OP_TYPE(inst->data.opcode.code)) {
     case DDS_OP_VAL_BLN: case DDS_OP_VAL_1BY: case DDS_OP_VAL_WCHAR: case DDS_OP_VAL_2BY: case DDS_OP_VAL_4BY: case DDS_OP_VAL_8BY:
     case DDS_OP_VAL_ENU: case DDS_OP_VAL_BMK: case DDS_OP_VAL_BST: case DDS_OP_VAL_STR: case DDS_OP_VAL_BWSTR: case DDS_OP_VAL_WSTR: case DDS_OP_VAL_16BY:
-      if (!in_collection)
+      if (collect_offsets)
         (*n_keys)++;
       break;
 
@@ -2790,8 +2773,14 @@ static idl_retcode_t get_ctype_keys_adr(const idl_pstate_t *pstate, struct descr
       const idl_node_t *node = ctype->instructions.table[offs + 2].data.inst_offset.node;
       struct constructed_type *csubtype = find_ctype(descriptor, node);
       assert(csubtype);
-      if ((ret = get_ctype_keys(pstate, descriptor, csubtype, in_collection ? NULL : &key->sub, n_keys, true, 0, in_collection)))
+      if ((ret = get_ctype_keys(pstate, descriptor, csubtype, collect_offsets ? &key->sub : NULL, n_keys, true, 0, scope)))
         return ret;
+      /* A nonempty struct can still have no key leaves. Its path must
+         disappear as well, because a childless node denotes a leaf. */
+      if (collect_offsets && !key->sub) {
+        *ctype_keys = NULL;
+        free_ctype_keys(key);
+      }
       break;
     }
 
@@ -2812,7 +2801,7 @@ static idl_retcode_t get_ctype_keys_adr(const idl_pstate_t *pstate, struct descr
           if (!(DDS_OP_FLAGS(elem_insn->data.opcode.code) & DDS_OP_FLAG_KEY))
             elem_insn->data.opcode.code |= DDS_OP_FLAG_KEY;
 
-          if ((ret = get_ctype_keys_adr(pstate, descriptor, offs + elem_insn_offs, base_type_ops_offs, elem_insn, ctype, NULL, NULL, true)))
+          if ((ret = get_ctype_keys_adr(pstate, descriptor, offs + elem_insn_offs, base_type_ops_offs, elem_insn, ctype, NULL, NULL, KEY_PROJECTED)))
             return ret;
           break;
         }
@@ -2824,7 +2813,7 @@ static idl_retcode_t get_ctype_keys_adr(const idl_pstate_t *pstate, struct descr
           const idl_node_t *node = ctype->instructions.table[elem_offs].data.inst_offset.node;
           struct constructed_type *csubtype = find_ctype(descriptor, node);
           assert(csubtype);
-          if ((ret = get_ctype_keys(pstate, descriptor, csubtype, NULL, NULL, true, 0, true)))
+          if ((ret = get_ctype_keys(pstate, descriptor, csubtype, NULL, NULL, true, 0, KEY_PROJECTED)))
             return ret;
           break;
         }
@@ -2833,14 +2822,13 @@ static idl_retcode_t get_ctype_keys_adr(const idl_pstate_t *pstate, struct descr
           return IDL_RETCODE_BAD_PARAMETER;
       }
 
-      // Only when not handling a type wrapped in a collection, increase the key count
-      if (!in_collection)
+      if (collect_offsets)
         (*n_keys)++;
       break;
     }
 
     case DDS_OP_VAL_UNI:
-      if (!in_collection)
+      if (collect_offsets)
         (*n_keys)++;
       break;
 
@@ -2852,16 +2840,32 @@ static idl_retcode_t get_ctype_keys_adr(const idl_pstate_t *pstate, struct descr
   return IDL_RETCODE_OK;
 }
 
-static idl_retcode_t get_ctype_keys(const idl_pstate_t *pstate, struct descriptor *descriptor, struct constructed_type *ctype, struct constructed_type_key **keys, uint32_t *n_keys, bool parent_is_key, uint32_t base_type_ops_offs, bool in_collection)
+static idl_retcode_t get_ctype_keys(const idl_pstate_t *pstate, struct descriptor *descriptor, struct constructed_type *ctype, struct constructed_type_key **keys, uint32_t *n_keys, bool parent_is_key, uint32_t base_type_ops_offs, enum key_scope scope)
 {
   idl_retcode_t ret;
-  assert(n_keys != NULL || in_collection);
-  assert(keys != NULL || in_collection);
+  const bool collect_offsets = scope == KEY_OFFSETS;
+  assert(n_keys != NULL || !collect_offsets);
+  assert(keys != NULL || !collect_offsets);
   struct constructed_type_key *ctype_keys = NULL;
+  const bool is_union = idl_is_union(ctype->node);
+  const bool union_cases = is_union && parent_is_key && !((const idl_union_t *)ctype->node)->switch_type_spec->key.value;
+  /* Keylist paths are already marked on the member declarations. The keys
+     found while emitting this type can also be implicit in the first path. */
+  const bool implicit_struct = parent_is_key && !is_union && idl_is_keyless(ctype->node, false);
+  if (!collect_offsets && parent_is_key) {
+    if (ctype->projected_key)
+      return IDL_RETCODE_OK;
+    ctype->projected_key = true;
+  }
 
   for (uint32_t offs = 0; offs < ctype->instructions.count; offs++) {
     struct instruction *inst = &ctype->instructions.table[offs];
     switch (inst->type) {
+      case MEMBER_OFFSET:
+        if (implicit_struct)
+          inst->data.inst_offset.inst.opcode |= DDS_PLM_FLAG_IMPLICIT_KEY << 16;
+        break;
+
       case BASE_MEMBERS_OFFSET: {
         struct constructed_type *cbasetype = find_ctype(descriptor, inst->data.inst_offset.node);
         assert (cbasetype);
@@ -2870,27 +2874,57 @@ static idl_retcode_t get_ctype_keys(const idl_pstate_t *pstate, struct descripto
            (not allowed in IDL) and therefore is not in the offset list, the offset in this list is the offset
            of the key field in the base type. */
         uint32_t ops_offs = (uint32_t) base_type_ops_offs + (uint32_t) inst->data.inst_offset.addr_offs + (uint32_t) inst->data.inst_offset.elem_offs;
-        if ((ret = get_ctype_keys(pstate, descriptor, cbasetype, &ctype_keys, n_keys, false, ops_offs, in_collection)) != IDL_RETCODE_OK)
+        if ((ret = get_ctype_keys(pstate, descriptor, cbasetype, &ctype_keys, n_keys, implicit_struct || (parent_is_key && cbasetype->has_key_member), ops_offs, scope)) != IDL_RETCODE_OK)
           goto err;
         break;
       }
 
+      case JEQ_OFFSET:
+        if (union_cases) {
+          const idl_node_t *node = inst->data.inst_offset.node;
+          struct instruction *size = &ctype->instructions.table[offs + 3];
+          if (size->type == SINGLE && !idl_is_empty(node)) {
+            /* A key-only read may skip fields of the selected aggregate.
+               Its size lets the reader initialize a newly selected arm. */
+            assert(size->data.single == 0);
+            size->type = MEMBER_SIZE;
+            if (IDL_PRINT(&size->data.size.type, print_type, node) < 0) {
+              ret = IDL_RETCODE_NO_MEMORY;
+              goto err;
+            }
+          }
+          struct constructed_type *arm = find_ctype(descriptor, node);
+          assert(arm);
+          if ((ret = get_ctype_keys(pstate, descriptor, arm, NULL, NULL, true, 0, KEY_PROJECTED)))
+            goto err;
+        }
+        break;
+
       case OPCODE:
         if (DDS_OP(inst->data.opcode.code) == DDS_OP_ADR) {
+          if (is_union && DDS_OP_TYPE(inst->data.opcode.code) != DDS_OP_VAL_UNI) {
+            /* Inlined case instructions execute only for the selected arm;
+               they never add independent top-level key offsets. */
+            if (union_cases) {
+              inst->data.opcode.code |= DDS_OP_FLAG_KEY;
+              if ((ret = get_ctype_keys_adr(pstate, descriptor, offs, 0, inst, ctype, NULL, NULL, KEY_PROJECTED)))
+                goto err;
+            }
+            break;
+          }
           /* If the parent is a @key member and there are no specific key members in this ctype,
             add the key flag to all members in this type. The serializer will only use these
             key flags in case the top-level member (which is referring to this member)
             also has the key flag set. */
-          if (parent_is_key && !ctype->has_key_member
-              && (!idl_is_union(ctype->node) || DDS_OP_TYPE(inst->data.opcode.code) == DDS_OP_VAL_UNI))
+          if (implicit_struct)
             inst->data.opcode.code |= DDS_OP_FLAG_KEY;
-          if (inst->data.opcode.code & DDS_OP_FLAG_KEY) {
+          if (union_cases || (inst->data.opcode.code & DDS_OP_FLAG_KEY)) {
             if (inst->data.opcode.code & DDS_OP_FLAG_OPT) {
               idl_error (pstate, ctype->node, "A member that is part of a key (possibly nested inside a struct) cannot be optional");
               ret = IDL_RETCODE_SYNTAX_ERROR;
               goto err;
             }
-            if ((ret = get_ctype_keys_adr(pstate, descriptor, offs, base_type_ops_offs, inst, ctype, n_keys, &ctype_keys, in_collection)) != IDL_RETCODE_OK)
+            if ((ret = get_ctype_keys_adr(pstate, descriptor, offs, base_type_ops_offs, inst, ctype, n_keys, &ctype_keys, scope)) != IDL_RETCODE_OK)
               goto err;
           }
         }
@@ -2902,7 +2936,7 @@ static idl_retcode_t get_ctype_keys(const idl_pstate_t *pstate, struct descripto
 
   } /* end for loop through all the ctype's instructions */
 
-  if (!in_collection)
+  if (collect_offsets)
     *keys = ctype_keys;
   return IDL_RETCODE_OK;
 
@@ -2919,11 +2953,11 @@ static idl_retcode_t descriptor_add_key_recursive(const idl_pstate_t *pstate, st
 
   char *name1;
   while (key) {
-    if (idl_asprintf(&name1, "%s%s%s", name ? name : "", name ? "." : "", key->name) == -1) {
+    if (idl_asprintf(&name1, "%s%s%s", name ? name : "", name && key->name ? "." : "", key->name ? key->name : "") == -1) {
       ret = IDL_RETCODE_NO_MEMORY;
       goto err;
     }
-    offs->val[offs->n] = (uint16_t)key->offset;
+    offs->val[offs->n] = key->offset;
     offs->order[offs->n] = key->order;
     offs->n++;
     if (key->sub) {
@@ -3004,15 +3038,16 @@ static idl_retcode_t descriptor_init_keys(const idl_pstate_t *pstate, struct con
       assert(!strcmp(descriptor->keys[key_index].name, inst->data.key_offset.key_name));
       descriptor->keys[key_index].inst_offs = i;
       descriptor->keys[key_index].order = idl_calloc(offs_len, sizeof (*descriptor->keys[key_index].order));
-      descriptor->keys[key_index].n_order = offs_len;
       descriptor->keys[key_index].key_idx = key_index;
       key_index++;
     } else {
       assert(inst->type == KEY_OFFSET_VAL);
       assert(offs_len > 0);
       assert(key_index > 0);
-      uint32_t order = inst->data.key_offset_val.order;
-      descriptor->keys[key_index - 1].order[descriptor->keys[key_index - 1].n_order - offs_len] = order;
+      const uint32_t order = inst->data.key_offset_val.order;
+      struct key_meta_data *key = &descriptor->keys[key_index - 1];
+      if (order != key_order_base)
+        key->order[key->n_order++] = order;
       offs_len--;
     }
   }
@@ -3135,7 +3170,9 @@ static idl_retcode_t get_ctype_memberids_adr(const idl_pstate_t *pstate, struct 
 
   /* Mutable encoding does not need a MID table, because
      it uses PLM ops as part of the type's ops */
-  if ((inst->data.opcode.code & DDS_OP_FLAG_OPT) && !is_mutable_member)
+  const bool ordered_key_member = ctype->projected_key && idl_is_struct(ctype->node) &&
+    inst_offs->data.offset.member && (inst->data.opcode.code & DDS_OP_FLAG_KEY) && !(inst->data.opcode.code & DDS_OP_FLAG_BASE);
+  if (((inst->data.opcode.code & DDS_OP_FLAG_OPT) || ordered_key_member) && !is_mutable_member)
   {
     assert(offs <= INT16_MAX);
     if ((ret = add_ctype_memberid(ctype, ctype_mids, (int16_t) offs, inst_offs->data.offset.member_id, inst_offs->data.offset.type, inst_offs->data.offset.member)) != IDL_RETCODE_OK)
@@ -3209,7 +3246,15 @@ static idl_retcode_t get_ctype_memberids_adr(const idl_pstate_t *pstate, struct 
         }
         if (ctype->instructions.table[jeq_offs].type == OPCODE)
         {
-          // FIXME: SEQ/BSQ/ARR
+          const uint32_t jeq = ctype->instructions.table[jeq_offs].data.opcode.code;
+          const enum dds_stream_typecode armtype = DDS_JEQ_TYPE(jeq);
+          if (armtype == DDS_OP_VAL_SEQ || armtype == DDS_OP_VAL_BSQ || armtype == DDS_OP_VAL_ARR)
+          {
+            const uint32_t arm_offs = jeq_offs + (uint16_t) DDS_OP_JUMP(jeq);
+            struct instruction *arm = &ctype->instructions.table[arm_offs];
+            if ((ret = get_ctype_memberids_adr(pstate, descriptor, arm_offs, arm, ctype, ctype_mids, visited_ctypes, false)))
+              return ret;
+          }
         }
         else if (ctype->instructions.table[jeq_offs].type == JEQ_OFFSET)
         {
@@ -3249,7 +3294,8 @@ static idl_retcode_t get_ctype_memberids(const idl_pstate_t *pstate, struct desc
       vc = vc->next;
     else
     {
-      vc->next = idl_calloc (1, sizeof (*vc->next));
+      if (!(vc->next = idl_calloc (1, sizeof (*vc->next))))
+        return IDL_RETCODE_NO_MEMORY;
       vc->next->ctype = ctype;
       break;
     }
@@ -3261,14 +3307,17 @@ static idl_retcode_t get_ctype_memberids(const idl_pstate_t *pstate, struct desc
     if (inst->type == OPCODE && DDS_OP(inst->data.opcode.code) == DDS_OP_ADR)
     {
       if ((ret = get_ctype_memberids_adr(pstate, descriptor, offs, inst, ctype, ctype_mids, visited_ctypes, idl_is_extensible(ctype->node, IDL_MUTABLE))) != IDL_RETCODE_OK)
-        goto err;
+        return ret;
+    }
+    else if (inst->type == BASE_MEMBERS_OFFSET)
+    {
+      struct constructed_type *base = find_ctype(descriptor, inst->data.inst_offset.node);
+      assert(base);
+      if ((ret = get_ctype_memberids(pstate, descriptor, base, ctype_mids, visited_ctypes)) != IDL_RETCODE_OK)
+        return ret;
     }
   }
   return IDL_RETCODE_OK;
-
-err:
-  free_ctype_memberids(*ctype_mids);
-  return ret;
 }
 
 
@@ -3280,6 +3329,8 @@ static int print_flags(FILE *fp, struct descriptor *descriptor, bool type_info)
   const char *vec[MAX_FLAGS] = { NULL };
   size_t cnt, len = 0;
 
+  if (descriptor->flags & DDS_TOPIC_KEY_NO_ALLOC)
+    vec[len++] = "DDS_TOPIC_KEY_NO_ALLOC";
   if (descriptor->flags & DDS_TOPIC_RESTRICT_DATA_REPRESENTATION)
     vec[len++] = "DDS_TOPIC_RESTRICT_DATA_REPRESENTATION";
 
@@ -3427,9 +3478,37 @@ static int print_cdrstream_descriptor(FILE *fp, struct descriptor *descriptor, u
   return 0;
 }
 
+static void order_mutable_bases(struct descriptor *descriptor)
+{
+  if (!idl_is_struct(descriptor->topic) || idl_is_keyless(descriptor->topic, false))
+    return;
+
+  /* KOF skips mutable base links. Its unsigned offset must reach the
+     inherited member from the derived program even when an earlier field
+     already introduced the base. Keep the topic at instruction zero. */
+  struct constructed_type **deps = &descriptor->constructed_types->next;
+  for (struct constructed_type *type = *deps; type; type = type->next) {
+    if (!idl_is_struct(type->node) || !idl_is_extensible(type->node, IDL_MUTABLE))
+      continue;
+    const idl_inherit_spec_t *inherit = ((const idl_struct_t *)type->node)->inherit_spec;
+    if (!inherit)
+      continue;
+    struct constructed_type **prev = deps;
+    while (*prev != type && (*prev)->node != inherit->base)
+      prev = &(*prev)->next;
+    if (*prev != type) {
+      struct constructed_type *base = *prev;
+      *prev = base->next;
+      base->next = type->next;
+      type->next = base;
+    }
+  }
+}
+
 static idl_retcode_t
 resolve_offsets(struct descriptor *descriptor)
 {
+  order_mutable_bases(descriptor);
   /* set instruction offset for each type in descriptor */
   {
     uint32_t offs = 0;
@@ -3534,12 +3613,15 @@ generate_descriptor_impl(
 {
   idl_retcode_t ret;
   idl_visitor_t visitor;
+  struct visited_ctype visited_ctypes = { NULL, NULL };
+  struct constructed_type_memberid *ctype_mids = NULL;
 
   /* must be invoked for topics only, so structs and unions */
   assert(idl_is_struct(topic_node) || idl_is_union(topic_node));
 
   memset(descriptor, 0, sizeof(*descriptor));
   descriptor->topic = topic_node;
+  descriptor->flags = DDS_TOPIC_KEY_NO_ALLOC;
 
   memset(&visitor, 0, sizeof(visitor));
   visitor.visit = IDL_DECLARATOR | IDL_SEQUENCE | IDL_STRUCT | IDL_UNION | IDL_SWITCH_TYPE_SPEC | IDL_CASE | IDL_FORWARD | IDL_MEMBER | IDL_BITMASK | IDL_ENUM | IDL_INHERIT_SPEC;
@@ -3567,21 +3649,18 @@ generate_descriptor_impl(
   }
   if ((ret = resolve_offsets(descriptor)) < 0)
     goto err;
-  if ((ret = set_dlc_required_prefixes(descriptor)) < 0)
-    goto err;
-
   struct constructed_type_key *ctype_keys;
   struct constructed_type *ctype = find_ctype(descriptor, descriptor->topic);
   assert(ctype);
   uint32_t n_keys = 0;
-  if ((ret = get_ctype_keys(pstate, descriptor, ctype, &ctype_keys, &n_keys, false, 0, false)) != IDL_RETCODE_OK)
+  if ((ret = get_ctype_keys(pstate, descriptor, ctype, &ctype_keys, &n_keys, false, 0, KEY_OFFSETS)) != IDL_RETCODE_OK)
     goto err;
   if ((ret = descriptor_init_keys(pstate, ctype, ctype_keys, descriptor, n_keys, (pstate->config.flags & IDL_FLAG_KEYLIST) != 0)) < 0)
     goto err;
   free_ctype_keys(ctype_keys);
+  if ((ret = set_dlc_required_prefixes(descriptor)) < 0)
+    goto err;
 
-  struct visited_ctype visited_ctypes = { NULL, NULL };
-  struct constructed_type_memberid *ctype_mids = NULL;
   if ((ret = get_ctype_memberids(pstate, descriptor, ctype, &ctype_mids, &visited_ctypes)) != IDL_RETCODE_OK)
     goto err;
   for (struct constructed_type_memberid *mid = ctype_mids; mid != NULL; mid = mid->next)
@@ -3589,24 +3668,12 @@ generate_descriptor_impl(
     if ((ret = add_member_id_entry (pstate, descriptor, mid)) < 0)
       goto err;
   }
-  if (ctype_mids != NULL)
-  {
-    free_ctype_memberids(ctype_mids);
-    if ((ret = close_member_id_table (pstate, descriptor)) < 0)
-      goto err;
-  }
+  if (ctype_mids && (ret = close_member_id_table (pstate, descriptor)) < 0)
+    goto err;
   if ((ret = add_enum_metadata_entries (pstate, descriptor)) < 0)
     goto err;
   free_ctype_enummetas (descriptor->enum_metadata);
   descriptor->enum_metadata = NULL;
-  struct visited_ctype *vc = visited_ctypes.next;
-  while (vc != NULL)
-  {
-    struct visited_ctype *vcn = vc->next;
-    idl_free (vc);
-    vc = vcn;
-  }
-
   /* set data representation restriction flag and mask (ignore unsupported data representations) */
   allowable_data_representations_t dr = idl_allowable_data_representations(descriptor->topic);
   if (dr != IDL_ALLOWABLE_DATAREPRESENTATION_DEFAULT && (dr & (IDL_DATAREPRESENTATION_FLAG_XCDR1 | IDL_DATAREPRESENTATION_FLAG_XCDR2))) {
@@ -3615,6 +3682,13 @@ generate_descriptor_impl(
   }
 
 err:
+  free_ctype_memberids(ctype_mids);
+  while (visited_ctypes.next)
+  {
+    struct visited_ctype *vc = visited_ctypes.next;
+    visited_ctypes.next = vc->next;
+    idl_free(vc);
+  }
   if (ret < 0)
     descriptor_fini(descriptor);
   return ret;

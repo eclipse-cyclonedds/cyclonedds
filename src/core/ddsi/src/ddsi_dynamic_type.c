@@ -18,9 +18,12 @@
 #include "dds/ddsi/ddsi_entity.h"
 #include "dds/ddsi/ddsi_typelib.h"
 #include "dds/ddsi/ddsi_dynamic_type.h"
+#include "dds/ddsi/ddsi_proxy_endpoint.h"
+#include "ddsi__entity.h"
 #include "ddsi__xt_impl.h"
 #include "ddsi__typewrap.h"
 #include "ddsi__dynamic_type.h"
+#include "ddsi__thread.h"
 
 static dds_return_t dynamic_type_mark_completing_locked (struct ddsi_type **type);
 
@@ -32,7 +35,13 @@ struct dynamic_type_replaced_node {
   struct dynamic_type_replaced_node *next;
 };
 
-static dds_return_t dynamic_type_finalize_locked (struct ddsi_type **type, struct ddsrt_hh *visited, struct dynamic_type_replaced_node **replaced);
+struct dynamic_type_finalize_state {
+  struct ddsrt_hh *visited;
+  struct dynamic_type_replaced_node *replaced;
+  bool validation_deferred;
+};
+
+static dds_return_t dynamic_type_finalize_locked (struct ddsi_type **type, struct dynamic_type_finalize_state *state);
 
 /* Completion is split in two walks.  The mark pass performs local finalization
    such as enum defaults before any TypeIdentifier is hashed.  The finalize pass
@@ -74,35 +83,35 @@ static dds_return_t dynamic_type_mark_deps_completing_locked (struct ddsi_type *
   return ret;
 }
 
-static dds_return_t dynamic_type_finalize_deps_locked (struct ddsi_type *type, struct ddsrt_hh *visited, struct dynamic_type_replaced_node **replaced)
+static dds_return_t dynamic_type_finalize_deps_locked (struct ddsi_type *type, struct dynamic_type_finalize_state *state)
 {
   dds_return_t ret = DDS_RETCODE_OK;
   switch (type->xt._d)
   {
     case DDS_XTypes_TK_ALIAS:
-      ret = dynamic_type_finalize_locked (&type->xt._u.alias.related_type, visited, replaced);
+      ret = dynamic_type_finalize_locked (&type->xt._u.alias.related_type, state);
       break;
     case DDS_XTypes_TK_SEQUENCE:
-      ret = dynamic_type_finalize_locked (&type->xt._u.seq.c.element_type, visited, replaced);
+      ret = dynamic_type_finalize_locked (&type->xt._u.seq.c.element_type, state);
       break;
     case DDS_XTypes_TK_ARRAY:
-      ret = dynamic_type_finalize_locked (&type->xt._u.array.c.element_type, visited, replaced);
+      ret = dynamic_type_finalize_locked (&type->xt._u.array.c.element_type, state);
       break;
     case DDS_XTypes_TK_MAP:
-      if ((ret = dynamic_type_finalize_locked (&type->xt._u.map.key_type, visited, replaced)) == DDS_RETCODE_OK)
-        ret = dynamic_type_finalize_locked (&type->xt._u.map.c.element_type, visited, replaced);
+      if ((ret = dynamic_type_finalize_locked (&type->xt._u.map.key_type, state)) == DDS_RETCODE_OK)
+        ret = dynamic_type_finalize_locked (&type->xt._u.map.c.element_type, state);
       break;
     case DDS_XTypes_TK_STRUCTURE:
-      if (type->xt._u.structure.base_type && (ret = dynamic_type_finalize_locked (&type->xt._u.structure.base_type, visited, replaced)) != DDS_RETCODE_OK)
+      if (type->xt._u.structure.base_type && (ret = dynamic_type_finalize_locked (&type->xt._u.structure.base_type, state)) != DDS_RETCODE_OK)
         break;
       for (uint32_t m = 0; m < type->xt._u.structure.members.length && ret == DDS_RETCODE_OK; m++)
-        ret = dynamic_type_finalize_locked (&type->xt._u.structure.members.seq[m].type, visited, replaced);
+        ret = dynamic_type_finalize_locked (&type->xt._u.structure.members.seq[m].type, state);
       break;
     case DDS_XTypes_TK_UNION:
-      if ((ret = dynamic_type_finalize_locked (&type->xt._u.union_type.disc_type, visited, replaced)) != DDS_RETCODE_OK)
+      if ((ret = dynamic_type_finalize_locked (&type->xt._u.union_type.disc_type, state)) != DDS_RETCODE_OK)
         break;
       for (uint32_t m = 0; m < type->xt._u.union_type.members.length && ret == DDS_RETCODE_OK; m++)
-        ret = dynamic_type_finalize_locked (&type->xt._u.union_type.members.seq[m].type, visited, replaced);
+        ret = dynamic_type_finalize_locked (&type->xt._u.union_type.members.seq[m].type, state);
       break;
     default:
       break;
@@ -339,7 +348,7 @@ static void dynamic_type_replace_locked (struct ddsi_type **type, struct ddsi_ty
   ddsi_type_unref_locked (gv, old_type);
 }
 
-static dds_return_t dynamic_type_finalize_locked (struct ddsi_type **type, struct ddsrt_hh *visited, struct dynamic_type_replaced_node **replaced)
+static dds_return_t dynamic_type_finalize_locked (struct ddsi_type **type, struct dynamic_type_finalize_state *state)
 {
   dds_return_t ret = DDS_RETCODE_OK;
   struct ddsi_domaingv *gv = (*type)->gv;
@@ -353,7 +362,7 @@ static dds_return_t dynamic_type_finalize_locked (struct ddsi_type **type, struc
     return ret;
   }
 
-  if (ddsi_type_visit_seen (visited, *type))
+  if (ddsi_type_visit_seen (state->visited, *type))
     return ret;
 
   struct DDS_XTypes_TypeIdentifier ti;
@@ -362,11 +371,16 @@ static dds_return_t dynamic_type_finalize_locked (struct ddsi_type **type, struc
   struct ddsi_type *ref_type = ddsi_type_lookup_locked_impl (gv, &ti);
   if (ref_type && ddsi_type_resolved_locked (gv, ref_type, DDSI_TYPE_IGNORE_DEPS))
   {
+    /* A known definition can still depend on a missing TypeObject. Install
+       the dependencies supplied by the new graph before discarding it. */
+    if (ref_type->state == DDSI_TYPE_PARTIAL_RESOLVED &&
+        (ret = dynamic_type_finalize_deps_locked (*type, state)) != DDS_RETCODE_OK)
+      goto err_typeid;
     /* The constructed type exists in the type library and is resolved, so replace the type
        pointer with the existing type. Other dynamic type handles can still reference
        the constructed object, so it remains as a forwarding record until those refs
        are released or canonicalized. */
-    if ((ret = dynamic_type_track_replaced_locked (gv, replaced, *type)) != DDS_RETCODE_OK)
+    if ((ret = dynamic_type_track_replaced_locked (gv, &state->replaced, *type)) != DDS_RETCODE_OK)
       goto err_typeid;
     dynamic_type_replace_locked (type, ref_type);
   }
@@ -380,7 +394,7 @@ static dds_return_t dynamic_type_finalize_locked (struct ddsi_type **type, struc
     if (ref_type != NULL)
     {
       /* The constructed type exists in the type library, but is not (fully) resolved. */
-      if ((ret = dynamic_type_track_replaced_locked (gv, replaced, *type)) != DDS_RETCODE_OK)
+      if ((ret = dynamic_type_track_replaced_locked (gv, &state->replaced, *type)) != DDS_RETCODE_OK)
         goto err_typeid;
       if (ddsi_xt_missing_definition (&ref_type->xt))
       {
@@ -393,7 +407,7 @@ static dds_return_t dynamic_type_finalize_locked (struct ddsi_type **type, struc
         ref_type->xt.kind = ddsi_typeid_kind (&ref_type->xt.id);
       }
       dynamic_type_replace_locked (type, ref_type);
-      (void) ddsi_type_visit_seen (visited, *type);
+      (void) ddsi_type_visit_seen (state->visited, *type);
     }
 
     if (ref_type == NULL)
@@ -411,12 +425,7 @@ static dds_return_t dynamic_type_finalize_locked (struct ddsi_type **type, struc
       if (ref_type == NULL)
         ddsrt_avl_insert (&ddsi_typelib_treedef, &gv->typelib, *type);
 
-      if ((ret = dynamic_type_finalize_deps_locked (*type, visited, replaced)) != DDS_RETCODE_OK)
-      {
-        assert (ref_type == NULL); // if a valid type with same ID exists, the constructed type can't be invalid
-        (*type)->state = DDSI_TYPE_INVALID;
-      }
-      else if ((ret = ddsi_xt_validate (gv, *type)) != DDS_RETCODE_OK)
+      if ((ret = dynamic_type_finalize_deps_locked (*type, state)) != DDS_RETCODE_OK)
       {
         assert (ref_type == NULL); // if a valid type with same ID exists, the constructed type can't be invalid
         (*type)->state = DDSI_TYPE_INVALID;
@@ -429,7 +438,16 @@ static dds_return_t dynamic_type_finalize_locked (struct ddsi_type **type, struc
       else
       {
         (*type)->state = DDSI_TYPE_PARTIAL_RESOLVED;
-        ddsi_type_update_state_locked (gv, *type);
+        /* Registration checks the constructed graph before hashing and the
+           state update validates its canonical definition before publishing.
+           A scratch allocation failure leaves a complete definition available
+           for retry. Finish installing its parents and their dependency edges. */
+        ret = ddsi_type_update_state_locked (gv, *type);
+        if (ret == DDS_RETCODE_OUT_OF_RESOURCES)
+        {
+          state->validation_deferred = true;
+          ret = DDS_RETCODE_OK;
+        }
       }
     }
     else
@@ -464,15 +482,19 @@ static dds_return_t dynamic_type_complete_locked (struct ddsi_type **type)
   if ((ret = dynamic_type_mark_completing_locked (type)) != DDS_RETCODE_OK ||
       (ret = ddsi_xt_validate (gv, *type)) != DDS_RETCODE_OK)
   {
+    /* A validation scratch allocation can also fail here. Aborting then
+       invalidates even unidentified children held by another public handle;
+       retrying after such a failure requires rebuilding those types. */
     dynamic_type_abort_unidentified_graph_locked (*type);
     return ret;
   }
 
-  struct ddsrt_hh *visited = ddsi_type_visit_new ();
-  struct dynamic_type_replaced_node *replaced = NULL;
-  ret = dynamic_type_finalize_locked (type, visited, &replaced);
-  ddsi_type_visit_free (visited);
-  dynamic_type_free_replaced_locked (gv, replaced, ret == DDS_RETCODE_OK);
+  struct dynamic_type_finalize_state state = { .visited = ddsi_type_visit_new () };
+  ret = dynamic_type_finalize_locked (type, &state);
+  ddsi_type_visit_free (state.visited);
+  dynamic_type_free_replaced_locked (gv, state.replaced, ret == DDS_RETCODE_OK);
+  if (ret == DDS_RETCODE_OK && state.validation_deferred && (*type)->state != DDSI_TYPE_RESOLVED)
+    ret = DDS_RETCODE_OUT_OF_RESOURCES;
   return ret;
 }
 
@@ -1299,12 +1321,34 @@ dds_return_t ddsi_dynamic_type_set_try_construct (struct ddsi_type *type, enum d
   return DDS_RETCODE_OK;
 }
 
+/* A previously installed graph can still be awaiting validation. Registration
+   publishes TypeInformation only after both representations have resolved. */
+static dds_return_t dynamic_type_require_resolved_locked (struct ddsi_domaingv *gv, struct ddsi_type *type,
+    struct ddsi_type_match_updates *matches)
+{
+  if (type->state == DDSI_TYPE_PARTIAL_RESOLVED)
+  {
+    dds_return_t ret = ddsi_type_retry_validation_locked (gv, type, &matches->endpoints, &matches->count);
+    if (ret != DDS_RETCODE_OK)
+      return ret;
+  }
+  return type->state == DDSI_TYPE_RESOLVED ? DDS_RETCODE_OK : DDS_RETCODE_PRECONDITION_NOT_MET;
+}
+
 dds_return_t ddsi_dynamic_type_register (struct ddsi_type **type_c, struct ddsi_type **type_m, ddsi_typeinfo_t **type_info)
 {
   dds_return_t ret;
   struct ddsi_domaingv *gv = (*type_c)->gv;
+  struct ddsi_type_match_updates matches = { 0 };
+  struct ddsi_thread_state *thrst = ddsi_lookup_thread_state ();
+  ddsi_thread_state_awake (thrst, gv);
   ddsrt_mutex_lock (&gv->typelib_lock);
-  if ((ret = dynamic_type_complete_locked (type_c)) != DDS_RETCODE_OK)
+  /* Both completion and minimal TypeObject generation can resolve existing
+     proxy types, including a different parent that shares a dependency. */
+  assert (gv->typelib_match_updates == NULL);
+  gv->typelib_match_updates = &matches;
+  if ((ret = dynamic_type_complete_locked (type_c)) != DDS_RETCODE_OK ||
+      (ret = dynamic_type_require_resolved_locked (gv, *type_c, &matches)) != DDS_RETCODE_OK)
     goto err;
   ddsi_typeinfo_t *result = ddsrt_malloc (sizeof (*result));
   if (result == NULL)
@@ -1312,20 +1356,33 @@ dds_return_t ddsi_dynamic_type_register (struct ddsi_type **type_c, struct ddsi_
     ret = DDS_RETCODE_OUT_OF_RESOURCES;
     goto err;
   }
-  if ((ret = ddsi_type_get_typeinfo_locked (gv, *type_c, result, type_m)) != DDS_RETCODE_OK)
+  struct ddsi_type *minimal;
+  if ((ret = ddsi_type_get_typeinfo_locked (gv, *type_c, result, &minimal)) != DDS_RETCODE_OK)
   {
     ddsrt_free (result);
     goto err;
   }
 
-  /* A dynamic type has a ref to the complete type. ddsi_type_get_typeinfo increases
-     the complete refcount and returns a minimal ref that is transferred to the
-     dynamic type. Release the extra complete ref. */
+  /* The handle already owns its complete reference. Transfer the generated
+     minimal reference only once the entire registration has succeeded. */
   ddsi_type_unref_locked (gv, *type_c);
-  *type_info = result;
+  if ((ret = dynamic_type_require_resolved_locked (gv, minimal, &matches)) == DDS_RETCODE_OK)
+  {
+    ddsi_type_unref_locked (gv, *type_m);
+    *type_m = minimal;
+    *type_info = result;
+  }
+  else
+  {
+    ddsi_type_unref_locked (gv, minimal);
+    ddsi_typeinfo_free (result);
+  }
 
 err:
+  gv->typelib_match_updates = NULL;
   ddsrt_mutex_unlock (&gv->typelib_lock);
+  ddsi_type_rematch_endpoints (gv, &matches);
+  ddsi_thread_state_asleep (thrst);
   return ret;
 }
 

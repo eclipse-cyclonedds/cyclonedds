@@ -25,6 +25,9 @@ extern "C" {
 
 struct ddsi_xmsg;
 
+/* Defaults for omitted reader QoS in discovery, distinct from local defaults. */
+extern const dds_qos_t ddsi_default_qos_reader_discovery;
+
 /**
  * @brief Replace any memory "xqos" aliases by copies it owns
  * @component qos_handling

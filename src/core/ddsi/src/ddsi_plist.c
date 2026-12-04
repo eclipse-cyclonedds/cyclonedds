@@ -62,32 +62,6 @@ DDSRT_STATIC_ASSERT(DDS_LENGTH_UNLIMITED == -1);
    disappears if we use this alternative form. */
 #define plist_alignof(ty_) (offsetof(struct {char c_; ty_ t;}, t))
 
-/* These are internal to the parameter list processing. We never
-   generate them, and we never want to do see them anywhere outside
-   the actual parsing of an incoming parameter list. (There are
-   entries in ddsi_plist, but they are never to be inspected and
-   the bits corresponding to them must be 0 except while processing an
-   incoming parameter list.) */
-#define PPTMP_MULTICAST_IPADDRESS               (1 << 0)
-#define PPTMP_DEFAULT_UNICAST_IPADDRESS         (1 << 1)
-#define PPTMP_DEFAULT_UNICAST_PORT              (1 << 2)
-#define PPTMP_METATRAFFIC_UNICAST_IPADDRESS     (1 << 3)
-#define PPTMP_METATRAFFIC_UNICAST_PORT          (1 << 4)
-#define PPTMP_METATRAFFIC_MULTICAST_IPADDRESS   (1 << 5)
-#define PPTMP_METATRAFFIC_MULTICAST_PORT        (1 << 6)
-
-typedef struct ddsi_ipaddress_params_tmp {
-  uint32_t present;
-
-  ddsi_ipv4address_t multicast_ipaddress;
-  ddsi_ipv4address_t default_unicast_ipaddress;
-  ddsi_port_t default_unicast_port;
-  ddsi_ipv4address_t metatraffic_unicast_ipaddress;
-  ddsi_port_t metatraffic_unicast_port;
-  ddsi_ipv4address_t metatraffic_multicast_ipaddress;
-  ddsi_port_t metatraffic_multicast_port;
-} ddsi_ipaddress_params_tmp_t;
-
 struct dd {
   const unsigned char *buf;
   size_t bufsz;
@@ -539,6 +513,17 @@ static bool print_locator (char * restrict *buf, size_t * restrict bufsize, cons
   return prtf (buf, bufsize, "}");
 }
 
+void ddsi_apply_type_consistency_kind (dds_type_consistency_enforcement_qospolicy_t *tce)
+{
+  if (tce->kind == DDS_TYPE_CONSISTENCY_DISALLOW_TYPE_COERCION)
+  {
+    tce->ignore_sequence_bounds = false;
+    tce->ignore_string_bounds = false;
+    tce->ignore_member_names = false;
+    tce->prevent_type_widening = true;
+  }
+}
+
 static dds_return_t deser_type_consistency (void * restrict dst, struct flagset *flagset, uint64_t flag, const struct dd *dd, struct ddsi_domaingv const * const gv)
 {
   DDSRT_STATIC_ASSERT (DDS_TYPE_CONSISTENCY_DISALLOW_TYPE_COERCION == 0 && DDS_TYPE_CONSISTENCY_ALLOW_TYPE_COERCION == 1);
@@ -555,10 +540,10 @@ static dds_return_t deser_type_consistency (void * restrict dst, struct flagset 
   if (dd->bufsz - srcoff < option_count)
   {
     /* set defaults as described in clause 7.6.3.4.1 of the xtypes spec */
-    x->ignore_sequence_bounds = x->kind != DDS_TYPE_CONSISTENCY_DISALLOW_TYPE_COERCION;
-    x->ignore_string_bounds = x->kind != DDS_TYPE_CONSISTENCY_DISALLOW_TYPE_COERCION;
+    x->ignore_sequence_bounds = true;
+    x->ignore_string_bounds = true;
     x->ignore_member_names = false;
-    x->prevent_type_widening = x->kind == DDS_TYPE_CONSISTENCY_DISALLOW_TYPE_COERCION;
+    x->prevent_type_widening = false;
     x->force_type_validation = false;
   }
   else
@@ -566,23 +551,13 @@ static dds_return_t deser_type_consistency (void * restrict dst, struct flagset 
     for (uint32_t i = 0; i < option_count; i++)
       if (dd->buf[srcoff + i] > 1)
         return DDS_RETCODE_BAD_PARAMETER;
+    x->ignore_sequence_bounds = (bool) dd->buf[srcoff + 0];
+    x->ignore_string_bounds = (bool) dd->buf[srcoff + 1];
+    x->ignore_member_names = (bool) dd->buf[srcoff + 2];
+    x->prevent_type_widening = (bool) dd->buf[srcoff + 3];
     x->force_type_validation = (bool) dd->buf[srcoff + 4];
-    if (x->kind == DDS_TYPE_CONSISTENCY_DISALLOW_TYPE_COERCION)
-    {
-      /* set values for options that do not apply (xtypes spec 7.6.3.4.1) */
-      x->ignore_sequence_bounds = false;
-      x->ignore_string_bounds = false;
-      x->ignore_member_names = false;
-      x->prevent_type_widening = true;
-    }
-    else
-    {
-      x->ignore_sequence_bounds = (bool) dd->buf[srcoff + 0];
-      x->ignore_string_bounds = (bool) dd->buf[srcoff + 1];
-      x->ignore_member_names = (bool) dd->buf[srcoff + 2];
-      x->prevent_type_widening = (bool) dd->buf[srcoff + 3];
-    }
   }
+  ddsi_apply_type_consistency_kind (x);
   *flagset->present |= flag;
   return 0;
 }
@@ -617,11 +592,12 @@ static bool equal_type_consistency (const void *srcx, const void *srcy, size_t s
   dds_type_consistency_enforcement_qospolicy_t const * const x = deser_generic_src (srcx, &srcoff, plist_alignof (dds_type_consistency_enforcement_qospolicy_t));
   dds_type_consistency_enforcement_qospolicy_t const * const y = deser_generic_src (srcy, &srcoff, plist_alignof (dds_type_consistency_enforcement_qospolicy_t));
   return x->kind == y->kind
-    && x->ignore_sequence_bounds == y->ignore_sequence_bounds
-    && x->ignore_string_bounds== y->ignore_string_bounds
-    && x->ignore_member_names == y->ignore_member_names
-    && x->prevent_type_widening == y->prevent_type_widening
-    && x->force_type_validation == y->force_type_validation;
+    && x->force_type_validation == y->force_type_validation
+    && (x->kind == DDS_TYPE_CONSISTENCY_DISALLOW_TYPE_COERCION
+        || (x->ignore_sequence_bounds == y->ignore_sequence_bounds
+            && x->ignore_string_bounds == y->ignore_string_bounds
+            && x->ignore_member_names == y->ignore_member_names
+            && x->prevent_type_widening == y->prevent_type_widening));
 }
 
 static bool print_type_consistency (char * restrict *buf, size_t * restrict bufsize, const void *src, size_t srcoff)
@@ -2935,133 +2911,6 @@ static enum do_locator_result do_locator (ddsi_locators_t *ls, uint64_t present,
   return DOLOC_ACCEPTED;
 }
 
-static void locator_from_ipv4address_port (ddsi_locator_t *loc, const ddsi_ipv4address_t *a, const ddsi_port_t *p)
-{
-  loc->kind = DDSI_LOCATOR_KIND_UDPv4;
-  loc->port = *p;
-  memset (loc->address, 0, 12);
-  memcpy (loc->address + 12, a, 4);
-}
-
-static dds_return_t do_ipv4address (ddsi_plist_t *dest, ddsi_ipaddress_params_tmp_t *dest_tmp, uint64_t wanted, uint32_t fl_tmp, const struct dd *dd)
-{
-  ddsi_ipv4address_t *a;
-  ddsi_port_t *p;
-  ddsi_locators_t *ls;
-  uint32_t fl1_tmp;
-  uint64_t fldest;
-  if (dd->bufsz < sizeof (*a))
-    return DDS_RETCODE_BAD_PARAMETER;
-  switch (fl_tmp)
-  {
-    case PPTMP_MULTICAST_IPADDRESS:
-      a = &dest_tmp->multicast_ipaddress;
-      p = NULL; /* don't know which port to use ... */
-      fl1_tmp = 0;
-      fldest = PP_MULTICAST_LOCATOR;
-      ls = &dest->multicast_locators;
-      break;
-    case PPTMP_DEFAULT_UNICAST_IPADDRESS:
-      a = &dest_tmp->default_unicast_ipaddress;
-      p = &dest_tmp->default_unicast_port;
-      fl1_tmp = PPTMP_DEFAULT_UNICAST_PORT;
-      fldest = PP_DEFAULT_UNICAST_LOCATOR;
-      ls = &dest->unicast_locators;
-      break;
-    case PPTMP_METATRAFFIC_UNICAST_IPADDRESS:
-      a = &dest_tmp->metatraffic_unicast_ipaddress;
-      p = &dest_tmp->metatraffic_unicast_port;
-      fl1_tmp = PPTMP_METATRAFFIC_UNICAST_PORT;
-      fldest = PP_METATRAFFIC_UNICAST_LOCATOR;
-      ls = &dest->metatraffic_unicast_locators;
-      break;
-    case PPTMP_METATRAFFIC_MULTICAST_IPADDRESS:
-      a = &dest_tmp->metatraffic_multicast_ipaddress;
-      p = &dest_tmp->metatraffic_multicast_port;
-      fl1_tmp = PPTMP_METATRAFFIC_MULTICAST_PORT;
-      fldest = PP_METATRAFFIC_MULTICAST_LOCATOR;
-      ls = &dest->metatraffic_multicast_locators;
-      break;
-    default:
-      return DDS_RETCODE_BAD_PARAMETER;
-  }
-  memcpy (a, dd->buf, sizeof (*a));
-  dest_tmp->present |= fl_tmp;
-
-  /* PPTMP_MULTICAST_IPADDRESS must fail because we don't have a port.
-     (There are of course other ways of failing ...)  Option 1: set
-     fl1 to a value to bit that's never set; option 2: explicit check.
-     Since this code hardly ever gets executed, use option 2. */
-
-  if (fl1_tmp && ((dest_tmp->present & (fl_tmp | fl1_tmp)) == (fl_tmp | fl1_tmp)))
-  {
-    /* If port already known, add corresponding locator and discard
-       both address & port from the set of present plist: this
-       allows adding another pair. */
-    ddsi_locator_t loc;
-    locator_from_ipv4address_port (&loc, a, p);
-    add_locator (ls, dest->present, wanted, fldest, &loc);
-    dest_tmp->present &= ~(fl_tmp | fl1_tmp);
-    dest->present |= fldest;
-  }
-  return 0;
-}
-
-static dds_return_t do_port (ddsi_plist_t *dest, ddsi_ipaddress_params_tmp_t *dest_tmp, uint64_t wanted, uint32_t fl_tmp, const struct dd *dd)
-{
-  ddsi_ipv4address_t *a;
-  ddsi_port_t *p;
-  ddsi_locators_t *ls;
-  uint64_t fldest;
-  uint32_t fl1_tmp;
-  if (dd->bufsz < sizeof (*p))
-    return DDS_RETCODE_BAD_PARAMETER;
-  switch (fl_tmp)
-  {
-    case PPTMP_DEFAULT_UNICAST_PORT:
-      a = &dest_tmp->default_unicast_ipaddress;
-      p = &dest_tmp->default_unicast_port;
-      fl1_tmp = PPTMP_DEFAULT_UNICAST_IPADDRESS;
-      fldest = PP_DEFAULT_UNICAST_LOCATOR;
-      ls = &dest->unicast_locators;
-      break;
-    case PPTMP_METATRAFFIC_UNICAST_PORT:
-      a = &dest_tmp->metatraffic_unicast_ipaddress;
-      p = &dest_tmp->metatraffic_unicast_port;
-      fl1_tmp = PPTMP_METATRAFFIC_UNICAST_IPADDRESS;
-      fldest = PP_METATRAFFIC_UNICAST_LOCATOR;
-      ls = &dest->metatraffic_unicast_locators;
-      break;
-    case PPTMP_METATRAFFIC_MULTICAST_PORT:
-      a = &dest_tmp->metatraffic_multicast_ipaddress;
-      p = &dest_tmp->metatraffic_multicast_port;
-      fl1_tmp = PPTMP_METATRAFFIC_MULTICAST_IPADDRESS;
-      fldest = PP_METATRAFFIC_MULTICAST_LOCATOR;
-      ls = &dest->metatraffic_multicast_locators;
-      break;
-    default:
-      return DDS_RETCODE_BAD_PARAMETER;
-  }
-  memcpy (p, dd->buf, sizeof (*p));
-  if (dd->bswap)
-    *p = ddsrt_bswap4u (*p);
-  if (*p <= 0 || *p > 65535)
-    return DDS_RETCODE_BAD_PARAMETER;
-  dest_tmp->present |= fl_tmp;
-  if ((dest_tmp->present & (fl_tmp | fl1_tmp)) == (fl_tmp | fl1_tmp))
-  {
-    /* If port already known, add corresponding locator and discard
-       both address & port from the set of present plist: this
-       allows adding another pair. */
-    ddsi_locator_t loc;
-    locator_from_ipv4address_port (&loc, a, p);
-    add_locator (ls, dest->present, wanted, fldest, &loc);
-    dest_tmp->present &= ~(fl_tmp | fl1_tmp);
-    dest->present |= fldest;
-  }
-  return 0;
-}
-
 static dds_return_t return_unrecognized_pid (ddsi_plist_t *plist, ddsi_parameterid_t pid)
 {
   if (!(pid & DDSI_PID_UNRECOGNIZED_INCOMPATIBLE_FLAG))
@@ -3073,7 +2922,7 @@ static dds_return_t return_unrecognized_pid (ddsi_plist_t *plist, ddsi_parameter
   }
 }
 
-static dds_return_t init_one_parameter (ddsi_plist_t *plist, ddsi_ipaddress_params_tmp_t *dest_tmp, uint64_t pwanted, uint64_t qwanted, uint16_t pid, const struct dd *dd, struct ddsi_domaingv const * const gv)
+static dds_return_t init_one_parameter (ddsi_plist_t *plist, uint64_t pwanted, uint64_t qwanted, uint16_t pid, const struct dd *dd, struct ddsi_domaingv const * const gv)
 {
   /* PID_LIVELINESS and PID_PARTICIPANT_LEASE_DURATION need some preprocessing because
      they are both considered "liveliness" by Cyclone, but the spec has the former not
@@ -3094,23 +2943,6 @@ static dds_return_t init_one_parameter (ddsi_plist_t *plist, ddsi_ipaddress_para
       break;
     case DDSI_PLIST_CONTEXT_QOS_DISALLOWED:
       return DDS_RETCODE_BAD_PARAMETER;
-  }
-
-  /* special-cased ipv4address and port, because they have state beyond that what gets
-     passed into the generic code */
-  switch (pid)
-  {
-#define XA(NAME_) case DDSI_PID_##NAME_##_IPADDRESS: return do_ipv4address (plist, dest_tmp, pwanted, PPTMP_##NAME_##_IPADDRESS, dd)
-#define XP(NAME_) case DDSI_PID_##NAME_##_PORT: return do_port (plist, dest_tmp, pwanted, PPTMP_##NAME_##_PORT, dd)
-    XA (MULTICAST);
-    XA (DEFAULT_UNICAST);
-    XP (DEFAULT_UNICAST);
-    XA (METATRAFFIC_UNICAST);
-    XP (METATRAFFIC_UNICAST);
-    XA (METATRAFFIC_MULTICAST);
-    XP (METATRAFFIC_MULTICAST);
-#undef XP
-#undef XA
   }
 
   const struct piddesc_index *index;
@@ -3314,7 +3146,6 @@ dds_return_t ddsi_plist_init_frommsg (ddsi_plist_t *dest, char **nextafterplist,
 {
   const unsigned char *pl;
   struct dd dd;
-  ddsi_ipaddress_params_tmp_t dest_tmp;
 
 #ifndef NDEBUG
   memset (dest, 0, sizeof (*dest));
@@ -3347,7 +3178,6 @@ dds_return_t ddsi_plist_init_frommsg (ddsi_plist_t *dest, char **nextafterplist,
       return DDS_RETCODE_BAD_PARAMETER;
   }
   ddsi_plist_init_empty (dest);
-  dest_tmp.present = 0;
 
   GVLOG (DDS_LC_PLIST, "DDSI_PLIST_INIT (bswap %d)\n", dd.bswap);
 
@@ -3431,7 +3261,7 @@ dds_return_t ddsi_plist_init_frommsg (ddsi_plist_t *dest, char **nextafterplist,
 
     dd.buf = (const unsigned char *) (par + 1);
     dd.bufsz = length;
-    if ((res = init_one_parameter (dest, &dest_tmp, pwanted, qwanted, pid, &dd, gv)) < 0)
+    if ((res = init_one_parameter (dest, pwanted, qwanted, pid, &dd, gv)) < 0)
     {
       /* make sure we print a trace message on error */
       GVTRACE ("plist(vendor %u.%u): failed at pid=%"PRIx16"\n", src->vendorid.id[0], src->vendorid.id[1], pid);
@@ -3604,49 +3434,59 @@ void ddsi_xqos_init_empty (dds_qos_t *dest)
   dest->present = dest->aliased = 0;
 }
 
-const dds_qos_t ddsi_default_qos_reader = {
-  .present = DDSI_QP_PRESENTATION | DDSI_QP_DURABILITY | DDSI_QP_DEADLINE | DDSI_QP_LATENCY_BUDGET | DDSI_QP_LIVELINESS | DDSI_QP_DESTINATION_ORDER | DDSI_QP_HISTORY | DDSI_QP_RESOURCE_LIMITS | DDSI_QP_OWNERSHIP | DDSI_QP_CYCLONE_IGNORELOCAL | DDSI_QP_TOPIC_DATA | DDSI_QP_GROUP_DATA | DDSI_QP_USER_DATA | DDSI_QP_PARTITION | DDSI_QP_RELIABILITY | DDSI_QP_TIME_BASED_FILTER | DDSI_QP_ADLINK_READER_DATA_LIFECYCLE | DDSI_QP_ADLINK_READER_LIFESPAN | DDSI_QP_TYPE_CONSISTENCY_ENFORCEMENT | DDSI_QP_DATA_REPRESENTATION,
-  .aliased = DDSI_QP_DATA_REPRESENTATION,
-  .presentation.access_scope = DDS_PRESENTATION_INSTANCE,
-  .presentation.coherent_access = 0,
-  .presentation.ordered_access = 0,
-  .durability.kind = DDS_DURABILITY_VOLATILE,
-  .deadline.deadline = DDS_INFINITY,
-  .latency_budget.duration = 0,
-  .liveliness.kind = DDS_LIVELINESS_AUTOMATIC,
-  .liveliness.lease_duration = DDS_INFINITY,
-  .destination_order.kind = DDS_DESTINATIONORDER_BY_RECEPTION_TIMESTAMP,
-  .history.kind = DDS_HISTORY_KEEP_LAST,
-  .history.depth = 1,
-  .resource_limits.max_samples = DDS_LENGTH_UNLIMITED,
-  .resource_limits.max_instances = DDS_LENGTH_UNLIMITED,
-  .resource_limits.max_samples_per_instance = DDS_LENGTH_UNLIMITED,
-  .ownership.kind = DDS_OWNERSHIP_SHARED,
-  .ignorelocal.value = DDS_IGNORELOCAL_NONE,
-  .topic_data.length = 0,
-  .topic_data.value = NULL,
-  .group_data.length = 0,
-  .group_data.value = NULL,
-  .user_data.length = 0,
-  .user_data.value = NULL,
-  .partition.n = 0,
-  .partition.strs = NULL,
-  .reliability.kind = DDS_RELIABILITY_BEST_EFFORT,
-  .reliability.max_blocking_time = DDS_MSECS (100),
-  .time_based_filter.minimum_separation = 0,
-  .reader_data_lifecycle.autopurge_nowriter_samples_delay = DDS_INFINITY,
-  .reader_data_lifecycle.autopurge_disposed_samples_delay = DDS_INFINITY,
-  .reader_lifespan.use_lifespan = 0,
-  .reader_lifespan.duration = DDS_INFINITY,
-  .type_consistency.kind = DDS_TYPE_CONSISTENCY_ALLOW_TYPE_COERCION,
-  .type_consistency.ignore_sequence_bounds = true,
-  .type_consistency.ignore_string_bounds = true,
-  .type_consistency.ignore_member_names = false,
-  .type_consistency.prevent_type_widening = false,
-  .type_consistency.force_type_validation = false,
-  .data_representation.value.n = 1,
-  .data_representation.value.ids = (dds_data_representation_id_t []) { DDS_DATA_REPRESENTATION_XCDR1 }
-};
+/* DDS-XTypes 1.3, 7.6.3.4.1: local readers default to allowing coercion,
+   but an omitted policy in discovery means coercion is disallowed. Share the
+   remaining defaults so local and discovery QoS differ only in this policy. */
+#define DEFAULT_QOS_READER(tce_kind) { \
+  .present = DDSI_QP_PRESENTATION | DDSI_QP_DURABILITY | DDSI_QP_DEADLINE | DDSI_QP_LATENCY_BUDGET | DDSI_QP_LIVELINESS | DDSI_QP_DESTINATION_ORDER | DDSI_QP_HISTORY | DDSI_QP_RESOURCE_LIMITS | DDSI_QP_OWNERSHIP | DDSI_QP_CYCLONE_IGNORELOCAL | DDSI_QP_TOPIC_DATA | DDSI_QP_GROUP_DATA | DDSI_QP_USER_DATA | DDSI_QP_PARTITION | DDSI_QP_RELIABILITY | DDSI_QP_TIME_BASED_FILTER | DDSI_QP_ADLINK_READER_DATA_LIFECYCLE | DDSI_QP_ADLINK_READER_LIFESPAN | DDSI_QP_TYPE_CONSISTENCY_ENFORCEMENT | DDSI_QP_DATA_REPRESENTATION, \
+  .aliased = DDSI_QP_DATA_REPRESENTATION, \
+  .presentation.access_scope = DDS_PRESENTATION_INSTANCE, \
+  .presentation.coherent_access = 0, \
+  .presentation.ordered_access = 0, \
+  .durability.kind = DDS_DURABILITY_VOLATILE, \
+  .deadline.deadline = DDS_INFINITY, \
+  .latency_budget.duration = 0, \
+  .liveliness.kind = DDS_LIVELINESS_AUTOMATIC, \
+  .liveliness.lease_duration = DDS_INFINITY, \
+  .destination_order.kind = DDS_DESTINATIONORDER_BY_RECEPTION_TIMESTAMP, \
+  .history.kind = DDS_HISTORY_KEEP_LAST, \
+  .history.depth = 1, \
+  .resource_limits.max_samples = DDS_LENGTH_UNLIMITED, \
+  .resource_limits.max_instances = DDS_LENGTH_UNLIMITED, \
+  .resource_limits.max_samples_per_instance = DDS_LENGTH_UNLIMITED, \
+  .ownership.kind = DDS_OWNERSHIP_SHARED, \
+  .ignorelocal.value = DDS_IGNORELOCAL_NONE, \
+  .topic_data.length = 0, \
+  .topic_data.value = NULL, \
+  .group_data.length = 0, \
+  .group_data.value = NULL, \
+  .user_data.length = 0, \
+  .user_data.value = NULL, \
+  .partition.n = 0, \
+  .partition.strs = NULL, \
+  .reliability.kind = DDS_RELIABILITY_BEST_EFFORT, \
+  .reliability.max_blocking_time = DDS_MSECS (100), \
+  .time_based_filter.minimum_separation = 0, \
+  .reader_data_lifecycle.autopurge_nowriter_samples_delay = DDS_INFINITY, \
+  .reader_data_lifecycle.autopurge_disposed_samples_delay = DDS_INFINITY, \
+  .reader_lifespan.use_lifespan = 0, \
+  .reader_lifespan.duration = DDS_INFINITY, \
+  .type_consistency.kind = (tce_kind), \
+  .type_consistency.ignore_sequence_bounds = ((tce_kind) == DDS_TYPE_CONSISTENCY_ALLOW_TYPE_COERCION), \
+  .type_consistency.ignore_string_bounds = ((tce_kind) == DDS_TYPE_CONSISTENCY_ALLOW_TYPE_COERCION), \
+  .type_consistency.ignore_member_names = false, \
+  .type_consistency.prevent_type_widening = ((tce_kind) == DDS_TYPE_CONSISTENCY_DISALLOW_TYPE_COERCION), \
+  .type_consistency.force_type_validation = false, \
+  .data_representation.value.n = 1, \
+  .data_representation.value.ids = (dds_data_representation_id_t []) { DDS_DATA_REPRESENTATION_XCDR1 } \
+}
+
+const dds_qos_t ddsi_default_qos_reader =
+  DEFAULT_QOS_READER (DDS_TYPE_CONSISTENCY_ALLOW_TYPE_COERCION);
+const dds_qos_t ddsi_default_qos_reader_discovery =
+  DEFAULT_QOS_READER (DDS_TYPE_CONSISTENCY_DISALLOW_TYPE_COERCION);
+
+#undef DEFAULT_QOS_READER
 
 const dds_qos_t ddsi_default_qos_writer = {
   .present = DDSI_QP_PRESENTATION | DDSI_QP_DURABILITY | DDSI_QP_DEADLINE | DDSI_QP_LATENCY_BUDGET | DDSI_QP_LIVELINESS | DDSI_QP_DESTINATION_ORDER | DDSI_QP_HISTORY | DDSI_QP_RESOURCE_LIMITS | DDSI_QP_OWNERSHIP | DDSI_QP_CYCLONE_IGNORELOCAL | DDSI_QP_TOPIC_DATA | DDSI_QP_GROUP_DATA | DDSI_QP_USER_DATA | DDSI_QP_PARTITION | DDSI_QP_DURABILITY_SERVICE | DDSI_QP_RELIABILITY | DDSI_QP_OWNERSHIP_STRENGTH | DDSI_QP_TRANSPORT_PRIORITY | DDSI_QP_LIFESPAN | DDSI_QP_ADLINK_WRITER_DATA_LIFECYCLE | DDSI_QP_DATA_REPRESENTATION | DDSI_QP_CYCLONE_WRITER_BATCHING,
@@ -4116,6 +3956,9 @@ void ddsi_plist_log (uint32_t cat, const struct ddsrt_log_cfg *logcfg, const dds
 size_t ddsi_plist_print_generic (char *buf, size_t bufsize, const void *src, const enum ddsi_pserop *desc)
 {
   const size_t bufsize_in = bufsize;
-  (void) print_generic (&buf, &bufsize, src, 0, desc);
+  if (bufsize > 0)
+    buf[0] = 0;
+  if (desc != NULL)
+    (void) print_generic (&buf, &bufsize, src, 0, desc);
   return bufsize_in - bufsize;
 }

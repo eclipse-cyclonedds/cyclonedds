@@ -90,6 +90,7 @@ typedef struct restrict_ostreamLE {
 #define ddsrt_to2u(n) (n)
 #define ddsrt_to4u(n) (n)
 #define ddsrt_to8u(n) (n)
+#define to_BO2u NAME2_BYTE_ORDER(ddsrt_to, 2u)
 #define to_BO4u NAME2_BYTE_ORDER(ddsrt_to, 4u)
 
 #define dds_os_put1BO                                       NAME_BYTE_ORDER(dds_os_put1)
@@ -143,12 +144,26 @@ typedef struct restrict_ostreamLE {
 #define dds_stream_extract_keyBO_from_data1                 NAME2_BYTE_ORDER(dds_stream_extract_key, _from_data1)
 #define dds_stream_extract_keyBO_from_data_adr              NAME2_BYTE_ORDER(dds_stream_extract_key, _from_data_adr)
 #define dds_stream_extract_keyBO_from_key_prim_op           NAME2_BYTE_ORDER(dds_stream_extract_key, _from_key_prim_op)
-#define dds_stream_extract_keyBO_from_data_skip_delimited   NAME2_BYTE_ORDER(dds_stream_extract_key, _from_data_skip_delimited)
 #define dds_stream_extract_keyBO_from_key_impl              NAME2_BYTE_ORDER(dds_stream_extract_key, _from_key_impl)
 #define dds_stream_extract_keyBO_from_key_optimized         NAME2_BYTE_ORDER(dds_stream_extract_key, _from_key_optimized)
 #define dds_stream_extract_keyBO_from_key                   NAME2_BYTE_ORDER(dds_stream_extract_key, _from_key)
 
+struct key_size_path {
+  const uint32_t *element_ops;
+  const struct key_size_path *parent;
+};
+
+struct keyholder_builder {
+  struct dds_cdrstream_desc_mid_table *table;
+  const struct dds_cdrstream_allocator *allocator;
+  dds_return_t ret;
+};
+
 struct key_props {
+  const struct dds_cdrstream_desc_mid_table *mid_table; /* canonical KeyHash sizing */
+  struct keyholder_builder *builder; /* prepare projected struct layouts on descriptor initialization */
+  const struct key_size_path *path;
+  struct ddsrt_ehh *union_arms;
   uint32_t sz_xcdrv1;
   uint32_t sz_xcdrv2;
   uint32_t supported_data_representations;
@@ -157,11 +172,22 @@ struct key_props {
   bool is_sequence;
   bool is_array_nonprim;
   bool is_union;
+  bool stripped_union_header;
+  bool has_key_leaf;
+};
+
+/* A selected union is a value reached from a keyed member, an element, or
+   a selected case. Its discriminator's KEY flag selects its projection. */
+enum cdr_member_scope {
+  CDR_FIELDS,
+  CDR_PL_MEMBER,
+  CDR_SELECTED_UNION
 };
 
 enum cdr_data_kind {
   CDR_KIND_DATA,
-  CDR_KIND_KEY
+  CDR_KIND_KEY,
+  CDR_KIND_KEYHASH
 };
 
 #define DDS_TOPIC_KEY_USE_REGULAR (DDS_TOPIC_KEY_APPENDABLE | DDS_TOPIC_KEY_MUTABLE | DDS_TOPIC_KEY_SEQUENCE | DDS_TOPIC_KEY_ARRAY_NONPRIM | DDS_TOPIC_KEY_UNION)
@@ -177,7 +203,9 @@ enum cdr_data_kind {
  */
 enum sample_data_state {
   SAMPLE_DATA_INITIALIZED,
-  SAMPLE_DATA_UNINITIALIZED
+  SAMPLE_DATA_UNINITIALIZED,
+  /* Default an omitted union arm without allocating any non-key storage. */
+  SAMPLE_DATA_KEY_DEFAULT
 };
 
 struct dds_cdrstream_ops_info {
@@ -187,6 +215,7 @@ struct dds_cdrstream_ops_info {
   uint32_t supported_data_representations;
   uint32_t descriptor_flags;
   bool mutable_member_counts_within_limit;
+  struct ddsrt_ehh *union_arms;
 };
 
 enum tryconstruct {
@@ -197,6 +226,7 @@ enum tryconstruct {
 };
 
 #define NORMALIZE_MAX_DEPTH 100   // max nesting for recursive types in normalize (also limits TypeObject nesting)
+#define KEYHASH_EMPTY_SEQUENCE_BYTES (64u * 1024u)
 /* Descriptor initialization bounds each mutable type, including inherited
    members, so its required-member and duplicate-detection masks always fit. */
 #define MUTABLE_MEMBER_LIMIT 512
@@ -208,10 +238,13 @@ struct normalize_state {
   uint32_t depth;                 // recursion depth for recursive types
   bool bswap;                     // whether byteswap is needed
   bool dheader;                   // whether size is constrained because of a dheader
+  bool outside_key;               // a containing field or union arm is excluded from the topic key
   uint32_t max_align_lg2;         // lg2 of max align in stream (3 for XCDR1, 2 for XCDR2)
   enum dds_cdr_enc_version xcdr_version; // CDR version (XCDR1 or XCDR2)
   enum cdr_data_kind cdr_kind;    // key or data
   uint32_t normalize_flags;
+  uint32_t *empty_sequence_budget; // shared by nested scopes during direct KeyHash recovery
+  uint32_t *sequence_element_size; // native bytes including any external aggregate members
   const struct dds_cdrstream_desc_mid_table *mid_table;
 #ifndef NDEBUG
   const void *stack_witness;
@@ -226,23 +259,20 @@ static const uint32_t *dds_stream_skip_adr_insns (uint32_t insn, const uint32_t 
 static const uint32_t *dds_stream_skip_insns_default (char * restrict data, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc_mid_table *mid_table, const uint32_t *ops, enum sample_data_state sample_state)
   ddsrt_nonnull_all;
 
-static const uint32_t *dds_stream_extract_key_from_data1 (dds_istream_t *is, restrict_ostream_t *os, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc_mid_table *mid_table,
-  const uint32_t *ops, bool mutable_member, uint32_t n_keys, uint32_t * restrict keys_remaining)
-  ddsrt_nonnull ((1, 3, 4, 5, 8));
+static void dds_stream_extract_key_from_data1 (dds_istream_t *is, restrict_ostream_t *os, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc_mid_table *mid_table,
+  const uint32_t *ops, uint32_t * restrict keys_remaining)
+  ddsrt_nonnull_all;
 
 #if DDSRT_ENDIAN == DDSRT_LITTLE_ENDIAN
-static const uint32_t *dds_stream_extract_keyBE_from_data1 (dds_istream_t *is, restrict_ostreamBE_t *os, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc_mid_table *mid_table,
-  const uint32_t *ops, bool mutable_member, uint32_t n_keys, uint32_t * restrict keys_remaining)
-  ddsrt_nonnull ((1, 3, 4, 5, 8));
+static void dds_stream_extract_keyBE_from_data1 (dds_istream_t *is, restrict_ostreamBE_t *os, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc_mid_table *mid_table,
+  const uint32_t *ops, uint32_t * restrict keys_remaining)
+  ddsrt_nonnull_all;
 #endif
 
-static enum dds_stream_normalize_result stream_normalize_adr_impl (struct normalize_state const * const st, uint32_t * restrict const off, uint32_t const * * const ops)
+static enum dds_stream_normalize_result stream_normalize_data_impl (struct normalize_state const * restrict const st, uint32_t * restrict const off, const uint32_t **ops, enum cdr_member_scope scope)
   ddsrt_attribute_warn_unused_result ddsrt_nonnull_all;
 
-static enum dds_stream_normalize_result stream_normalize_data_impl (struct normalize_state const * restrict const st, uint32_t * restrict const off, const uint32_t **ops, bool is_mutable_member)
-  ddsrt_attribute_warn_unused_result ddsrt_nonnull_all;
-
-static const uint32_t *dds_stream_read_impl (dds_istream_t *is, char * restrict data, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc_mid_table *mid_table, const uint32_t *ops, bool is_mutable_member, enum cdr_data_kind cdr_kind, enum sample_data_state sample_state)
+static const uint32_t *dds_stream_read_impl (dds_istream_t *is, char * restrict data, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc_mid_table *mid_table, const uint32_t *ops, enum cdr_member_scope scope, enum cdr_data_kind cdr_kind, enum sample_data_state sample_state)
   ddsrt_nonnull_all;
 
 static uint32_t dds_stream_enum_default_value (const struct dds_cdrstream_desc_mid_table *mid_table, const uint32_t *op, uint32_t max)
@@ -266,22 +296,22 @@ static bool dds_stream_enum_value_image_from_memory (const uint32_t *op, uint32_
 static enum tryconstruct tryconstruct_mode (uint32_t insn, bool for_subtype)
   ddsrt_attribute_warn_unused_result;
 
-static const uint32_t *stream_free_sample_adr (uint32_t insn, void * restrict data, const struct dds_cdrstream_allocator *allocator, const uint32_t *ops)
+static const uint32_t *stream_free_sample_adr (uint32_t insn, void * restrict data, const struct dds_cdrstream_allocator *allocator, const uint32_t *ops, enum cdr_data_kind cdr_kind)
   ddsrt_attribute_warn_unused_result ddsrt_nonnull_all;
 
 static const uint32_t *dds_stream_skip_adr_insns_default (uint32_t insn, char * restrict data, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc_mid_table *mid_table, const uint32_t *ops, enum sample_data_state sample_state)
   ddsrt_attribute_warn_unused_result ddsrt_nonnull_all;
 
-static const uint32_t *dds_stream_key_size (const uint32_t *ops, struct key_props *k)
+static const uint32_t *dds_stream_key_size (const uint32_t *ops, struct key_props *k, enum cdr_member_scope scope)
   ddsrt_nonnull_all;
 
-static const uint32_t *dds_stream_free_sample_uni (char * restrict discaddr, char * restrict baseaddr, const struct dds_cdrstream_allocator *allocator, const uint32_t *ops, uint32_t insn)
+static const uint32_t *dds_stream_free_sample_uni (char * restrict discaddr, char * restrict baseaddr, const struct dds_cdrstream_allocator *allocator, const uint32_t *ops, uint32_t insn, enum cdr_data_kind cdr_kind)
   ddsrt_nonnull_all;
 
-static const uint32_t *dds_stream_write_implLE (restrict_ostreamLE_t *os, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc_mid_table *mid_table, const char *data, const uint32_t *ops, bool is_mutable_member, enum cdr_data_kind cdr_kind)
+static const uint32_t *dds_stream_write_implLE (restrict_ostreamLE_t *os, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc_mid_table *mid_table, const char *data, const uint32_t *ops, enum cdr_member_scope scope, enum cdr_data_kind cdr_kind)
   ddsrt_attribute_warn_unused_result ddsrt_nonnull ((1, 2, 3, 4, 5));
 
-static const uint32_t *dds_stream_write_implBE (restrict_ostreamBE_t *os, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc_mid_table *mid_table, const char *data, const uint32_t *ops, bool is_mutable_member, enum cdr_data_kind cdr_kind)
+static const uint32_t *dds_stream_write_implBE (restrict_ostreamBE_t *os, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc_mid_table *mid_table, const char *data, const uint32_t *ops, enum cdr_member_scope scope, enum cdr_data_kind cdr_kind)
   ddsrt_attribute_warn_unused_result ddsrt_nonnull ((1, 2, 3, 4, 5));
 
 #ifndef NDEBUG
@@ -917,6 +947,51 @@ static inline bool op_is_union_adr (const uint32_t insn)
   return DDS_OP (insn) == DDS_OP_ADR && DDS_OP_TYPE (insn) == DDS_SOP_VAL_UNI;
 }
 
+static inline bool union_has_serialized_case (uint32_t insn, enum cdr_data_kind cdr_kind)
+{
+  return cdr_kind == CDR_KIND_DATA || !(insn & DDS_OP_FLAG_KEY);
+}
+
+/* In a canonical key the union has final extensibility even when the sample
+   representation uses a delimiter or parameter list. */
+static inline const uint32_t *keyhash_union_body (const uint32_t *ops)
+{
+  if ((DDS_OP (*ops) == DDS_OP_DLC || DDS_OP (*ops) == DDS_OP_PLC) &&
+      op_is_union_adr (ops[1]))
+    return ops + 1;
+  return ops;
+}
+
+/* EXT references may name a struct or a union. In a union value the UNI
+   instruction covers the entire body, including its case subprograms. */
+static inline const uint32_t *union_value_adr (const uint32_t *ops)
+{
+  const uint32_t *body = keyhash_union_body (ops);
+  return op_is_union_adr (*body) && body[DDS_OP_ADR_JMP (body[3])] == DDS_OP_RTS ? body : NULL;
+}
+
+static inline enum cdr_member_scope key_scope_for_value (enum cdr_data_kind kind, const uint32_t *ops)
+{
+  return kind != CDR_KIND_DATA && union_value_adr (ops) != NULL ? CDR_SELECTED_UNION : CDR_FIELDS;
+}
+
+static inline enum cdr_member_scope key_scope_for_type (enum dds_stream_typecode type)
+{
+  return type == DDS_SOP_VAL_UNI ? CDR_SELECTED_UNION : CDR_FIELDS;
+}
+
+/* A delimiter opens the enclosed type. Its members follow that type's
+   encoding even if the containing member belongs to a parameter list. */
+static inline enum cdr_member_scope delimited_scope (enum cdr_member_scope scope)
+{
+  return scope == CDR_PL_MEMBER ? CDR_FIELDS : scope;
+}
+
+static inline bool member_is_selected_key (uint32_t insn, enum cdr_member_scope scope)
+{
+  return (insn & DDS_OP_FLAG_KEY) || (scope == CDR_SELECTED_UNION && op_is_union_adr (insn));
+}
+
 static inline const uint32_t *plc_unwrap_union_member (const uint32_t *ops)
 {
   return DDS_OP (ops[0]) == DDS_OP_PLC && op_is_union_adr (ops[1]) ? ops + 1 : ops;
@@ -1033,6 +1108,33 @@ size_t dds_stream_check_optimize (const struct dds_cdrstream_desc *desc, enum dd
 #define XCDR1_REP DDS_DATA_REPRESENTATION_FLAG_XCDR1
 #define XCDR2_REP DDS_DATA_REPRESENTATION_FLAG_XCDR2
 #define XCDR12_REP (XCDR1_REP | XCDR2_REP)
+
+/* Union labels may share an entire nested program. Each descriptor pass owns
+   its cache, so a sizing result is valid for one representation and layout. */
+struct union_arm_visit {
+  const uint32_t *ops;
+  uint32_t context;
+  uint32_t end1, end2;
+};
+
+static uint32_t union_arm_hash (const void *v)
+{
+  const struct union_arm_visit *a = v;
+  return ddsrt_mh3 (&a->ops, sizeof (a->ops), a->context);
+}
+
+static bool union_arm_equal (const void *va, const void *vb)
+{
+  const struct union_arm_visit *a = va, *b = vb;
+  return a->ops == b->ops && a->context == b->context;
+}
+
+static struct ddsrt_ehh *union_arm_cache (struct ddsrt_ehh **cache, uint32_t nlabels)
+{
+  if (*cache == NULL && nlabels > 1)
+    *cache = ddsrt_ehh_new (sizeof (struct union_arm_visit), 1, union_arm_hash, union_arm_equal);
+  return *cache;
+}
 
 ddsrt_nonnull_all
 static void dds_stream_get_ops_info1 (const uint32_t *ops, bool top_level_key_scope, struct dds_cdrstream_ops_info *info, bool in_xcdr1_delimited_scope, uint32_t value_bound_xcdrv, uint32_t tail_bound_xcdrv, bool in_recursive);
@@ -1166,9 +1268,16 @@ static const uint32_t *dds_stream_get_ops_info_uni (const uint32_t *ops, bool to
         /* fall through */
       case DDS_SOP_VAL_STU: case DDS_SOP_VAL_BST: case DDS_SOP_VAL_BWSTR:
       case DDS_SOP_VAL_ARR: case DDS_SOP_VAL_UNI: case DDS_SOP_VAL_BMK: {
-        bool recursive = DDS_OP_ADR_JSR (jeq_op[0]) <= 0;
         if (!in_recursive)
-          dds_stream_get_ops_info1 (jeq_op + DDS_OP_ADR_JSR (jeq_op[0]), top_level_key_scope && !(valtype == DDS_SOP_VAL_UNI || valtype == DDS_SOP_VAL_STU), info, false, 0, union_bound_xcdrv, recursive);
+        {
+          const uint32_t *target = jeq_op + DDS_OP_ADR_JSR (jeq_op[0]);
+          const bool recursive = DDS_OP_ADR_JSR (jeq_op[0]) <= 0;
+          const bool key_scope = top_level_key_scope && !(valtype == DDS_SOP_VAL_UNI || valtype == DDS_SOP_VAL_STU);
+          const struct union_arm_visit visit = { .ops = target, .context = (union_bound_xcdrv << 2) | ((uint32_t) key_scope << 1) | (uint32_t) recursive };
+          struct ddsrt_ehh *cache = union_arm_cache (&info->union_arms, numcases);
+          if (cache == NULL || ddsrt_ehh_add (cache, &visit))
+            dds_stream_get_ops_info1 (target, key_scope, info, false, 0, union_bound_xcdrv, recursive);
+        }
         break;
       }
       case DDS_SOP_VAL_EXT:
@@ -1254,6 +1363,7 @@ static void dds_stream_get_ops_info1 (const uint32_t *ops, bool top_level_key_sc
   uint32_t insn;
   while ((insn = *ops) != DDS_OP_RTS)
   {
+    const uint32_t * const prev_ops = ops;
     switch (DDS_OP (insn))
     {
       case DDS_SOP_ADR: {
@@ -1349,21 +1459,23 @@ static void dds_stream_get_ops_info1 (const uint32_t *ops, bool top_level_key_sc
         break;
       }
     }
+    /* An unknown opcode or type code can fall through the switches above. */
+    if (ops == prev_ops)
+      abort ();
   }
   ++ops; /* skip RTS op */
   if (ops > info->ops_end)
     info->ops_end = ops;
 }
 
-ddsrt_nonnull_all
-static void dds_stream_countops_keyoffset (const uint32_t *ops, const dds_key_descriptor_t *key, const uint32_t **ops_end)
+ddsrt_nonnull ((1, 3))
+static void dds_stream_countops_keyoffset (const uint32_t *ops, uint32_t key_offset, const uint32_t **ops_end)
 {
-  assert (key);
   assert (*ops_end);
-  if (key->m_offset >= (uint32_t) (*ops_end - ops))
+  if (key_offset >= (uint32_t) (*ops_end - ops))
   {
-    assert (DDS_OP (ops[key->m_offset]) == DDS_OP_KOF);
-    *ops_end = ops + key->m_offset + 1 + DDS_OP_LENGTH (ops[key->m_offset]);
+    assert (DDS_OP (ops[key_offset]) == DDS_OP_KOF);
+    *ops_end = ops + key_offset + 1 + DDS_OP_LENGTH (ops[key_offset]);
   }
 }
 
@@ -1376,7 +1488,10 @@ static void dds_stream_get_ops_info (const uint32_t *ops, struct dds_cdrstream_o
   info->supported_data_representations = XCDR12_REP;
   info->descriptor_flags = DDS_TOPIC_FIXED_SIZE;
   info->mutable_member_counts_within_limit = true;
+  info->union_arms = NULL;
   dds_stream_get_ops_info1 (ops, true, info, true, 0, XCDR12_REP, false);
+  if (info->union_arms)
+    ddsrt_ehh_free (info->union_arms);
 }
 
 #ifndef NDEBUG
@@ -1422,18 +1537,22 @@ static char *dds_stream_reuse_string (dds_istream_t *is, char * restrict str, co
   return str;
 }
 
-ddsrt_nonnull ((2))
-static char *dds_stream_reuse_string_empty (char * restrict str, const struct dds_cdrstream_allocator *allocator, enum sample_data_state sample_state)
+ddsrt_nonnull_all
+static void dds_stream_default_string (char **slot, const struct dds_cdrstream_allocator *allocator, enum sample_data_state sample_state)
 {
-  if (sample_state == SAMPLE_DATA_INITIALIZED && str != NULL)
+  if (sample_state == SAMPLE_DATA_KEY_DEFAULT)
   {
-    if (str[0] == '\0')
-      return str;
-    allocator->free (str);
+    *slot = NULL;
+    return;
   }
-  str = allocator->malloc (1);
-  str[0] = '\0';
-  return str;
+  if (sample_state == SAMPLE_DATA_INITIALIZED && *slot != NULL)
+  {
+    if ((*slot)[0] == '\0')
+      return;
+    allocator->free (*slot);
+  }
+  *slot = allocator->malloc (sizeof (**slot));
+  (*slot)[0] = '\0';
 }
 
 ddsrt_nonnull_all
@@ -1519,18 +1638,22 @@ static wchar_t *dds_stream_reuse_wstring (dds_istream_t *is, wchar_t * restrict 
   return str;
 }
 
-ddsrt_attribute_warn_unused_result ddsrt_nonnull ((2))
-static wchar_t *dds_stream_reuse_wstring_empty (wchar_t * restrict str, const struct dds_cdrstream_allocator *allocator, enum sample_data_state sample_state)
+ddsrt_nonnull_all
+static void dds_stream_default_wstring (wchar_t **slot, const struct dds_cdrstream_allocator *allocator, enum sample_data_state sample_state)
 {
-  if (sample_state == SAMPLE_DATA_INITIALIZED && str != NULL)
+  if (sample_state == SAMPLE_DATA_KEY_DEFAULT)
   {
-    if (str[0] == L'\0')
-      return str;
-    allocator->free (str);
+    *slot = NULL;
+    return;
   }
-  str = allocator->malloc (sizeof (wchar_t));
-  str[0] = L'\0';
-  return str;
+  if (sample_state == SAMPLE_DATA_INITIALIZED && *slot != NULL)
+  {
+    if ((*slot)[0] == L'\0')
+      return;
+    allocator->free (*slot);
+  }
+  *slot = allocator->malloc (sizeof (**slot));
+  (*slot)[0] = L'\0';
 }
 
 ddsrt_nonnull_all
@@ -1553,6 +1676,11 @@ static void dds_stream_skip_wstring (dds_istream_t *is)
   const uint32_t length = dds_is_get4 (is);
   dds_stream_skip_forward (is, length, 1);
 }
+
+/* Standalone idlc descriptors contain the immutable program and key offsets.
+   A key operation borrows those and prepares its derived metadata once. */
+static bool prepare_standalone_keys (struct dds_cdrstream_desc *tmp, const struct dds_cdrstream_desc *desc, const struct dds_cdrstream_allocator *allocator);
+static void fini_standalone_keys (struct dds_cdrstream_desc *tmp, const struct dds_cdrstream_allocator *allocator);
 
 #ifndef NDEBUG
 static bool key_optimized_allowed (uint32_t insn)
@@ -1766,13 +1894,13 @@ static const uint32_t *skip_array_insns_default (uint32_t insn, char * restrict 
     case DDS_SOP_VAL_STR: {
       char **ptr = (char **) data;
       for (uint32_t i = 0; i < num; i++)
-        ptr[i] = dds_stream_reuse_string_empty (ptr[i], allocator, sample_state);
+        dds_stream_default_string (&ptr[i], allocator, sample_state);
       return ops + 3;
     }
     case DDS_SOP_VAL_WSTR: {
       wchar_t **ptr = (wchar_t **) data;
       for (uint32_t i = 0; i < num; i++)
-        ptr[i] = dds_stream_reuse_wstring_empty (ptr[i], allocator, sample_state);
+        dds_stream_default_wstring (&ptr[i], allocator, sample_state);
       return ops + 3;
     }
     case DDS_SOP_VAL_BST: {
@@ -1805,6 +1933,27 @@ static const uint32_t *skip_array_insns_default (uint32_t insn, char * restrict 
   return NULL;
 }
 
+static uint64_t load_union_discriminant (const char *discaddr, uint32_t insn)
+{
+  switch (DDS_OP_SUBTYPE (insn))
+  {
+    case DDS_SOP_VAL_BLN: case DDS_SOP_VAL_1BY: return *((const uint8_t *) discaddr);
+    case DDS_SOP_VAL_2BY: return *((const uint16_t *) discaddr);
+    case DDS_SOP_VAL_4BY: return *((const uint32_t *) discaddr);
+    case DDS_SOP_VAL_8BY: return *((const uint64_t *) discaddr);
+    case DDS_SOP_VAL_ENU: return dds_stream_enum_value_image (&insn, *((const uint32_t *) discaddr));
+    case DDS_SOP_VAL_BMK:
+      switch (DDS_OP_TYPE_SZ (insn))
+      {
+        case 1: return *((const uint8_t *) discaddr);
+        case 2: return *((const uint16_t *) discaddr);
+        case 4: return *((const uint32_t *) discaddr);
+        default: /* case 8: */ return *((const uint64_t *) discaddr);
+      }
+    default: abort ();
+  }
+}
+
 ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
 static inline uint32_t const * stream_union_switch_case (uint32_t insn, uint64_t disc, char * restrict discaddr, char * restrict baseaddr, const struct dds_cdrstream_allocator *allocator, const uint32_t *ops, enum sample_data_state *sample_state)
 {
@@ -1815,7 +1964,7 @@ static inline uint32_t const * stream_union_switch_case (uint32_t insn, uint64_t
      from read-to-read, at the somewhat reasonable price of a slower deserialization. */
   if (*sample_state == SAMPLE_DATA_INITIALIZED)
   {
-    dds_stream_free_sample_uni (discaddr, baseaddr, allocator, ops, insn);
+    dds_stream_free_sample_uni (discaddr, baseaddr, allocator, ops, insn, CDR_KIND_DATA);
     *sample_state = SAMPLE_DATA_UNINITIALIZED;
   }
 
@@ -1872,7 +2021,14 @@ static void dds_stream_default_union_case (char * restrict baseaddr, const struc
   void *valaddr = baseaddr + jeq_op[2];
 
   if (op_type_external (jeq_op[0]))
+  {
+    if (sample_state == SAMPLE_DATA_KEY_DEFAULT)
+    {
+      *(void **) valaddr = NULL;
+      return;
+    }
     dds_stream_union_member_alloc_external (jeq_op, valtype, &valaddr, allocator, &sample_state);
+  }
 
   switch (valtype)
   {
@@ -1882,8 +2038,8 @@ static void dds_stream_default_union_case (char * restrict baseaddr, const struc
     case DDS_SOP_VAL_ENU: *((uint32_t *) valaddr) = dds_stream_enum_default_value (mid_table, jeq_op, jeq_op[3]); break;
     case DDS_SOP_VAL_8BY: *((uint64_t *) valaddr) = 0; break;
     case DDS_SOP_VAL_16BY: memset (valaddr, 0, 16); break;
-    case DDS_SOP_VAL_STR: *(char **) valaddr = dds_stream_reuse_string_empty (*((char **) valaddr), allocator, sample_state); break;
-    case DDS_SOP_VAL_WSTR: *(wchar_t **) valaddr = dds_stream_reuse_wstring_empty (*((wchar_t **) valaddr), allocator, sample_state); break;
+    case DDS_SOP_VAL_STR: dds_stream_default_string (valaddr, allocator, sample_state); break;
+    case DDS_SOP_VAL_WSTR: dds_stream_default_wstring (valaddr, allocator, sample_state); break;
     case DDS_SOP_VAL_WCHAR: *((wchar_t *) valaddr) = L'\0'; break;
     case DDS_SOP_VAL_BST: case DDS_SOP_VAL_BWSTR: case DDS_SOP_VAL_SEQ: case DDS_SOP_VAL_BSQ: case DDS_SOP_VAL_ARR: case DDS_SOP_VAL_UNI: case DDS_SOP_VAL_STU: case DDS_SOP_VAL_BMK:
       (void) dds_stream_skip_insns_default (valaddr, allocator, mid_table, jeq_op + DDS_OP_ADR_JSR (jeq_op[0]), sample_state);
@@ -2058,6 +2214,31 @@ static bool find_member_id (const struct dds_cdrstream_desc_mid_table *mid_table
   return m != NULL && m->mid != UINT32_MAX;
 }
 
+/* A struct selected by a union arm has no unconditional path in the topic's
+   sorted KOF list. Keep its projected members in ID order for the canonical
+   KeyHash representation. Sample CDR continues to use the original program. */
+struct keyholder_member {
+  const uint32_t *op;
+  uint32_t base_offset;
+  uint32_t id;
+};
+
+struct dds_cdrstream_keyholder_layout {
+  const uint32_t *end;
+  uint32_t n;
+  struct keyholder_member members[];
+};
+
+static inline const struct dds_cdrstream_keyholder_layout *keyholder_layout (
+    const struct dds_cdrstream_desc_mid_table *table, const uint32_t *ops)
+{
+  if (!table->has_keyholder_layouts)
+    return NULL;
+  struct dds_cdrstream_desc_mid key = { .adr_offs = (uint32_t) (ops - table->op0) };
+  const struct dds_cdrstream_desc_mid *m = ddsrt_hh_lookup (table->table, &key);
+  return m ? m->keyholder : NULL;
+}
+
 #if DDSRT_ENDIAN == DDSRT_LITTLE_ENDIAN
 ddsrt_nonnull_all
 static inline void dds_stream_to_BE_insitu (void *vbuf, uint32_t size, uint32_t num)
@@ -2083,7 +2264,7 @@ static inline void dds_stream_to_BE_insitu (void *vbuf, uint32_t size, uint32_t 
 ddsrt_nonnull_all
 static inline void dds_stream_to_LE_insitu (void *vbuf, uint32_t size, uint32_t num)
 {
-  dds_stream_swap (vbuf, size, num);
+  dds_stream_swap_impl (vbuf, size, num);
 }
 #define dds_stream_to__insitu dds_stream_to_BE_insitu
 #endif /* if DDSRT_ENDIAN == DDSRT_LITTLE_ENDIAN */
@@ -2231,7 +2412,7 @@ struct getsize_state {
 };
 
 ddsrt_nonnull_all
-static const uint32_t *dds_stream_getsize_impl (struct getsize_state *st, const char *data, const uint32_t *ops, bool is_mutable_member);
+static const uint32_t *dds_stream_getsize_impl (struct getsize_state *st, const char *data, const uint32_t *ops, enum cdr_member_scope scope);
 
 ddsrt_nonnull_all
 static inline void getsize_reserve (struct getsize_state *st, uint32_t elemsz)
@@ -2395,11 +2576,14 @@ static const uint32_t *dds_stream_getsize_seq (struct getsize_state *st, const c
         const uint32_t elem_size = ops[2 + bound_op];
         const uint32_t jmp = DDS_OP_ADR_JMP (ops[3 + bound_op]);
         uint32_t const * const jsr_ops = ops + DDS_OP_ADR_JSR (ops[3 + bound_op]);
+        ops += (jmp ? jmp : (4 + bound_op)); /* FIXME: why would jmp be 0? */
+        /* An empty final struct has no members or wire header. */
+        if (*jsr_ops == DDS_OP_RTS)
+          break;
         const char *ptr = (const char *) seq->_buffer;
         for (uint32_t i = 0; i < num; i++)
-          if (!dds_stream_getsize_impl (st, ptr + i * elem_size, jsr_ops, false))
+          if (!dds_stream_getsize_impl (st, ptr + i * elem_size, jsr_ops, key_scope_for_type (subtype)))
             return NULL;
-        ops += (jmp ? jmp : (4 + bound_op)); /* FIXME: why would jmp be 0? */
         break;
       }
       case DDS_SOP_VAL_EXT:
@@ -2478,7 +2662,7 @@ static const uint32_t *dds_stream_getsize_arr (struct getsize_state *st, const c
       const uint32_t jmp = DDS_OP_ADR_JMP (ops[3]);
       const uint32_t elem_size = ops[4];
       for (uint32_t i = 0; i < num; i++)
-        if (!dds_stream_getsize_impl (st, addr + i * elem_size, jsr_ops, false))
+        if (!dds_stream_getsize_impl (st, addr + i * elem_size, jsr_ops, key_scope_for_type (subtype)))
           return NULL;
       ops += (jmp ? jmp : 5);
       break;
@@ -2579,7 +2763,7 @@ static bool dds_stream_getsize_union_case_value (struct getsize_state *st, const
       break;
     case DDS_SOP_VAL_SEQ: case DDS_SOP_VAL_BSQ: case DDS_SOP_VAL_ARR: case DDS_SOP_VAL_UNI: case DDS_SOP_VAL_STU: case DDS_SOP_VAL_BMK:
     case DDS_SOP_VAL_BST: case DDS_SOP_VAL_BWSTR:
-      if (!dds_stream_getsize_impl (st, valaddr, jeq_op + DDS_OP_ADR_JSR (jeq_op[0]), false))
+      if (!dds_stream_getsize_impl (st, valaddr, jeq_op + DDS_OP_ADR_JSR (jeq_op[0]), key_scope_for_type (valtype)))
         return false;
       break;
     case DDS_SOP_VAL_EXT:
@@ -2619,7 +2803,7 @@ static const uint32_t *dds_stream_getsize_mutable_uni (struct getsize_state *st,
   if (alignment_offset_by_4)
     st->align_off -= 4;
 
-  if (st->cdr_kind != CDR_KIND_KEY)
+  if (union_has_serialized_case (insn, st->cdr_kind))
   {
     uint32_t const * const jeq_op = find_union_case (union_ops, disc);
     if (jeq_op)
@@ -2650,7 +2834,7 @@ static const uint32_t *dds_stream_getsize_uni (struct getsize_state *st, const c
     return NULL;
   const uint32_t *union_ops = ops;
   ops += DDS_OP_ADR_JMP (ops[3]);
-  if (st->cdr_kind == CDR_KIND_KEY)
+  if (!union_has_serialized_case (insn, st->cdr_kind))
     return ops;
   uint32_t const * const jeq_op = find_union_case (union_ops, disc);
   if (jeq_op && !dds_stream_getsize_union_case_value (st, baseaddr, jeq_op))
@@ -2658,8 +2842,11 @@ static const uint32_t *dds_stream_getsize_uni (struct getsize_state *st, const c
   return ops;
 }
 
-static const uint32_t *dds_stream_getsize_adr (uint32_t insn, struct getsize_state *st, const char *data, const uint32_t *ops, bool is_mutable_member)
+static const uint32_t *dds_stream_getsize_adr (uint32_t insn, struct getsize_state *st, const char *data, const uint32_t *ops, enum cdr_member_scope scope)
 {
+  if (st->cdr_kind != CDR_KIND_DATA && !member_is_selected_key (insn, scope))
+    return dds_stream_skip_adr_insns (insn, ops);
+
   const void *addr = data + ops[1];
   if (op_type_external (insn) || op_type_optional (insn) || DDS_OP_TYPE (insn) == DDS_SOP_VAL_STR || DDS_OP_TYPE (insn) == DDS_SOP_VAL_WSTR)
   {
@@ -2668,12 +2855,8 @@ static const uint32_t *dds_stream_getsize_adr (uint32_t insn, struct getsize_sta
       return NULL;
   }
 
-  const bool is_key = (insn & DDS_OP_FLAG_KEY);
-  if (st->cdr_kind == CDR_KIND_KEY && !is_key)
-    return dds_stream_skip_adr_insns (insn, ops);
-
   bool alignment_offset_by_4 = false;
-  if (op_type_optional (insn) && !is_mutable_member)
+  if (op_type_optional (insn) && scope != CDR_PL_MEMBER)
   {
     bool present = (addr != NULL);
     if (st->xcdr_version != DDSI_RTPS_CDR_ENC_VERSION_1)
@@ -2737,8 +2920,8 @@ static const uint32_t *dds_stream_getsize_adr (uint32_t insn, struct getsize_sta
       if (op_type_base (insn) && op_is_dlc (jsr_ops[0]))
         jsr_ops++;
 
-      /* don't forward is_mutable_member, subtype can have other extensibility */
-      if (!dds_stream_getsize_impl (st, addr, jsr_ops, false))
+      /* The referenced value has its own extensibility and key projection. */
+      if (!dds_stream_getsize_impl (st, addr, jsr_ops, key_scope_for_value (st->cdr_kind, jsr_ops)))
         return NULL;
       ops += jmp ? jmp : 3;
       break;
@@ -2751,10 +2934,10 @@ static const uint32_t *dds_stream_getsize_adr (uint32_t insn, struct getsize_sta
   return ops;
 }
 
-static const uint32_t *dds_stream_getsize_delimited (struct getsize_state *st, const char *data, const uint32_t *ops)
+static const uint32_t *dds_stream_getsize_delimited (struct getsize_state *st, const char *data, const uint32_t *ops, enum cdr_member_scope scope)
 {
   getsize_reserve (st, 4);
-  if (!(ops = dds_stream_getsize_impl (st, data, ops + 1, false)))
+  if (!(ops = dds_stream_getsize_impl (st, data, ops + 1, scope)))
     return NULL;
   return ops;
 }
@@ -2767,7 +2950,7 @@ static bool dds_stream_getsize_xcdr1_pl_member (struct getsize_state *st, const 
   uint32_t flags = DDS_OP_FLAGS (member_ops[0]);
   bool is_key = flags & DDS_OP_FLAG_KEY;
 
-  if (st->cdr_kind == CDR_KIND_KEY && !is_key)
+  if (st->cdr_kind != CDR_KIND_DATA && !is_key)
     return true;
 
   bool alignment_offset_by_4 = false;
@@ -2778,7 +2961,7 @@ static bool dds_stream_getsize_xcdr1_pl_member (struct getsize_state *st, const 
     alignment_offset_by_4 = true;
   }
 
-  if (!(dds_stream_getsize_impl (st, data, ops, true)))
+  if (!(dds_stream_getsize_impl (st, data, ops, CDR_PL_MEMBER)))
     return false;
 
   if (alignment_offset_by_4)
@@ -2795,14 +2978,14 @@ static bool dds_stream_getsize_xcdr2_pl_member (struct getsize_state *st, const 
   uint32_t flags = DDS_OP_FLAGS (member_ops[0]);
   bool is_key = flags & DDS_OP_FLAG_KEY;
 
-  if (st->cdr_kind == CDR_KIND_KEY && !is_key)
+  if (st->cdr_kind != CDR_KIND_DATA && !is_key)
     return true;
 
   uint32_t lc = get_length_code (ops);
   assert (lc <= LENGTH_CODE_ALSO_NEXTINT8);
   /* space for emheader */
   getsize_reserve (st, (lc != LENGTH_CODE_NEXTINT) ? 4 : 8);
-  if (!(dds_stream_getsize_impl (st, data, ops, true)))
+  if (!(dds_stream_getsize_impl (st, data, ops, CDR_PL_MEMBER)))
     return false;
   return true;
 }
@@ -2867,10 +3050,14 @@ static const uint32_t *dds_stream_getsize_xcdr2_pl (struct getsize_state *st, co
   return dds_stream_getsize_pl_memberlist (st, data, ops);
 }
 
-static const uint32_t *dds_stream_getsize_plc (struct getsize_state *st, const char *data, const uint32_t *ops)
+static const uint32_t *dds_stream_getsize_plc (struct getsize_state *st, const char *data, const uint32_t *ops, enum cdr_member_scope scope)
 {
   if (op_is_union_adr (*ops))
+  {
+    if (st->cdr_kind != CDR_KIND_DATA && !member_is_selected_key (*ops, scope))
+      return dds_stream_skip_adr_insns (*ops, ops);
     return dds_stream_getsize_uni (st, data + ops[1], data, ops, *ops, true);
+  }
   else if (st->xcdr_version == DDSI_RTPS_CDR_ENC_VERSION_2)
     return dds_stream_getsize_xcdr2_pl (st, data, ops);
   else
@@ -2878,7 +3065,7 @@ static const uint32_t *dds_stream_getsize_plc (struct getsize_state *st, const c
 }
 
 ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
-static const uint32_t *dds_stream_getsize_impl (struct getsize_state *st, const char *data, const uint32_t *ops0, bool is_mutable_member)
+static const uint32_t *dds_stream_getsize_impl (struct getsize_state *st, const char *data, const uint32_t *ops0, enum cdr_member_scope scope)
 {
   const uint32_t *ops = ops0;
   uint32_t insn;
@@ -2887,10 +3074,10 @@ static const uint32_t *dds_stream_getsize_impl (struct getsize_state *st, const 
     switch (DDS_OP (insn))
     {
       case DDS_SOP_ADR:
-        ops = dds_stream_getsize_adr (insn, st, data, ops, is_mutable_member);
+        ops = dds_stream_getsize_adr (insn, st, data, ops, scope);
         break;
       case DDS_SOP_JSR:
-        if (!dds_stream_getsize_impl (st, data, ops + DDS_OP_JUMP (insn), is_mutable_member))
+        if (!dds_stream_getsize_impl (st, data, ops + DDS_OP_JUMP (insn), scope))
           return NULL;
         ops++;
         break;
@@ -2899,12 +3086,12 @@ static const uint32_t *dds_stream_getsize_impl (struct getsize_state *st, const 
         break;
       case DDS_SOP_DLC:
         if (st->xcdr_version == DDSI_RTPS_CDR_ENC_VERSION_2)
-          ops = dds_stream_getsize_delimited (st, data, ops);
+          ops = dds_stream_getsize_delimited (st, data, ops, delimited_scope (scope));
         else
-          ops = dds_stream_getsize_impl (st, data, ops + 1, false);
+          ops = dds_stream_getsize_impl (st, data, ops + 1, delimited_scope (scope));
         break;
       case DDS_SOP_PLC:
-        ops = dds_stream_getsize_plc (st, data, ops + 1);
+        ops = dds_stream_getsize_plc (st, data, ops + 1, scope);
         break;
     }
   }
@@ -2921,7 +3108,7 @@ static size_t dds_stream_getsize_sample_impl (const char *data, const uint32_t *
     .cdr_kind = CDR_KIND_DATA,
     .xcdr_version = xcdr_version
   };
-  if (dds_stream_getsize_impl (&st, data, ops, false) == NULL)
+  if (dds_stream_getsize_impl (&st, data, ops, CDR_FIELDS) == NULL)
     return SIZE_MAX;
   assert (st.align_off == 0);
   return st.pos;
@@ -3007,7 +3194,7 @@ static bool dds_stream_getsize_key_impl (struct getsize_state *st, const uint32_
       break;
     }
     case DDS_SOP_VAL_UNI: case DDS_SOP_VAL_STU: {
-      // FIXME: implement support for unions as part of the key
+      /* Union keys use the regular size traversal. STU is only a subtype. */
       abort ();
       break;
     }
@@ -3017,6 +3204,15 @@ static bool dds_stream_getsize_key_impl (struct getsize_state *st, const uint32_
 
 size_t dds_stream_getsize_key (const char *sample, const struct dds_cdrstream_desc *desc, enum dds_cdr_enc_version xcdr_version)
 {
+  if (desc->member_ids.op0 == NULL)
+  {
+    struct dds_cdrstream_desc tmp;
+    if (!prepare_standalone_keys (&tmp, desc, &dds_cdrstream_default_allocator))
+      return SIZE_MAX;
+    const size_t ret = dds_stream_getsize_key (sample, &tmp, xcdr_version);
+    fini_standalone_keys (&tmp, &dds_cdrstream_default_allocator);
+    return ret;
+  }
   struct getsize_state st = {
     .pos = 0,
     .align_off = 0,
@@ -3028,7 +3224,7 @@ size_t dds_stream_getsize_key (const char *sample, const struct dds_cdrstream_de
   {
     /* For key fields that need key-mode traversal, determine the key CDR size
        using the regular function. */
-    if (dds_stream_getsize_impl (&st, sample, desc->ops.ops, false) == NULL)
+    if (dds_stream_getsize_impl (&st, sample, desc->ops.ops, CDR_FIELDS) == NULL)
       return false;
   }
   else
@@ -3069,7 +3265,8 @@ static void malloc_sequence_buffer (dds_sequence_t *seq, const struct dds_cdrstr
   // Normalize must prevent that oversize case and so at run-time this cast is useless but
   // harmless. However, there is a unit test that relies on it.
   const size_t size = num * (size_t) elem_size;
-  seq->_buffer = allocator->malloc (size);
+  // A nonempty sequence needs a buffer even when its native element stride is zero.
+  seq->_buffer = allocator->malloc (elem_size == 0 ? 1 : size);
   seq->_release = true;
   seq->_maximum = num;
 }
@@ -3087,7 +3284,7 @@ static void grow_sequence_buffer_initialize (dds_sequence_t *seq, const struct d
   // cast-to-size_t see malloc_sequence_buffer
   const size_t size = num * (size_t) elem_size;
   const size_t off = seq->_maximum * (size_t) elem_size;
-  seq->_buffer = allocator->realloc (seq->_buffer, size);
+  seq->_buffer = allocator->realloc (seq->_buffer, elem_size == 0 ? 1 : size);
   seq->_release = true; // usually already true
   seq->_maximum = num;
   memset (seq->_buffer + off, 0, size - off);
@@ -3209,7 +3406,7 @@ static bool stream_is_member_present (dds_istream_t *is, uint32_t *param_len)
 ddsrt_nonnull_all
 static void initialize_sequence (dds_sequence_t *seq, enum sample_data_state sample_state)
 {
-  if (sample_state == SAMPLE_DATA_UNINITIALIZED)
+  if (sample_state != SAMPLE_DATA_INITIALIZED)
   {
     seq->_buffer = NULL;
     seq->_maximum = 0;
@@ -3225,26 +3422,11 @@ static const uint32_t *initialize_and_skip_sequence_insns (dds_sequence_t *seq, 
   return skip_sequence_insns (ops);
 }
 
-ddsrt_nonnull_all
-static const uint32_t *dds_stream_read_skip_adr (dds_istream_t *is, const uint32_t *ops, enum cdr_data_kind cdr_kind)
-{
-  // dds_stream_read input must have been normalized, so calling normalize again skips the input without changing anything
-  const struct normalize_state st = {
-    .data = (unsigned char * restrict) is->m_buffer,
-    .size = is->m_size,
-    .bswap = false,
-    .max_align_lg2 = (is->m_xcdr_version == DDSI_RTPS_CDR_ENC_VERSION_1) ? 3 : 2,
-    .xcdr_version = is->m_xcdr_version,
-    .cdr_kind = cdr_kind,
-    .mid_table = &static_empty_mid_table
-  };
-  uint32_t skip_off = is->m_index;
-  const enum dds_stream_normalize_result nres = stream_normalize_adr_impl (&st, &skip_off, &ops);
-  assert (nres == DDS_STREAM_NORMALIZE_SUCCESS);
-  (void) nres;
-  is->m_index = skip_off;
-  return ops;
-}
+static const uint32_t *dds_stream_skip_sequence (dds_istream_t *is, const uint32_t *ops, enum cdr_data_kind cdr_kind)
+  ddsrt_attribute_warn_unused_result ddsrt_nonnull_all;
+
+static void dds_stream_skip_data (dds_istream_t *is, const uint32_t *ops, enum cdr_data_kind cdr_kind, enum cdr_member_scope scope)
+  ddsrt_nonnull_all;
 
 ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
 static const uint32_t *dds_stream_read_seq (dds_istream_t *is, char * restrict addr, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc_mid_table *mid_table, const uint32_t *ops, uint32_t insn, enum cdr_data_kind cdr_kind, enum sample_data_state sample_state)
@@ -3254,10 +3436,11 @@ static const uint32_t *dds_stream_read_seq (dds_istream_t *is, char * restrict a
   const uint32_t bound_op = seq_is_bounded (DDS_OP_TYPE (insn)) ? 1 : 0;
   const uint32_t bound = bound_op ? ops[2] : UINT32_MAX;
   assert (bound > 0);
+  uint32_t collection_end = 0;
   if (is_dheader_needed (subtype, is->m_xcdr_version))
   {
-    /* skip DHEADER */
-    dds_is_get4 (is);
+    const uint32_t size = dds_is_get4 (is);
+    collection_end = is->m_index + size;
   }
 
   const uint32_t num_cdr = dds_is_get4 (is);
@@ -3279,7 +3462,7 @@ static const uint32_t *dds_stream_read_seq (dds_istream_t *is, char * restrict a
       case TC_USE_DEFAULT:
         initialize_sequence (seq, sample_state);
         is->m_index -= (is_dheader_needed (subtype, is->m_xcdr_version) ? 8 : 4);
-        return dds_stream_read_skip_adr (is, ops, cdr_kind);
+        return dds_stream_skip_sequence (is, ops, cdr_kind);
     }
   }
   assert (num > 0);
@@ -3385,12 +3568,22 @@ static const uint32_t *dds_stream_read_seq (dds_istream_t *is, char * restrict a
       uint32_t const * const jsr_ops = ops + DDS_OP_ADR_JSR (ops[3 + bound_op]);
       adjust_sequence_buffer_initialize (seq, allocator, num, elem_size, &sample_state);
       seq->_length = (num <= seq->_maximum) ? num : seq->_maximum;
+      ops += (jmp ? jmp : (4 + bound_op)); /* FIXME: why would jmp be 0? */
+      if (*jsr_ops == DDS_OP_RTS)
+        return ops;
       char *ptr = (char *) seq->_buffer;
-      for (uint32_t i = 0; i < num; i++)
-        (void) dds_stream_read_impl (is, ptr + i * elem_size, allocator, mid_table, jsr_ops, false, cdr_kind, sample_state);
-      for (uint32_t i = num; i < num_cdr; i++)
-        (void) dds_stream_read_skip_adr (is, jsr_ops, cdr_kind);
-      return ops + (jmp ? jmp : (4 + bound_op)); /* FIXME: why would jmp be 0? */
+      for (uint32_t i = 0; i < seq->_length; i++)
+        (void) dds_stream_read_impl (is, ptr + i * elem_size, allocator, mid_table, jsr_ops, key_scope_for_type (subtype), cdr_kind, sample_state);
+      if (seq->_length < num_cdr)
+      {
+        // XCDR2 delimits the entire collection. XCDR1 requires walking each remaining element.
+        if (is->m_xcdr_version == DDSI_RTPS_CDR_ENC_VERSION_2)
+          is->m_index = collection_end;
+        else
+          for (uint32_t i = seq->_length; i < num_cdr; i++)
+            dds_stream_skip_data (is, jsr_ops, cdr_kind, key_scope_for_type (subtype));
+      }
+      return ops;
     }
     case DDS_SOP_VAL_EXT: {
       abort (); /* not supported */
@@ -3477,7 +3670,7 @@ static const uint32_t *dds_stream_read_arr (dds_istream_t *is, char * restrict a
       const uint32_t jmp = DDS_OP_ADR_JMP (ops[3]);
       const uint32_t elem_size = ops[4];
       for (uint32_t i = 0; i < num; i++)
-        (void) dds_stream_read_impl (is, addr + i * elem_size, allocator, mid_table, jsr_ops, false, cdr_kind, sample_state);
+        (void) dds_stream_read_impl (is, addr + i * elem_size, allocator, mid_table, jsr_ops, key_scope_for_type (subtype), cdr_kind, sample_state);
       return ops + (jmp ? jmp : 5);
     }
     case DDS_SOP_VAL_EXT: {
@@ -3496,6 +3689,16 @@ static void dds_stream_read_union_case_value (dds_istream_t *is, char * restrict
 
   if (op_type_external (jeq_op[0]))
     dds_stream_union_member_alloc_external (jeq_op, valtype, &valaddr, allocator, &sample_state);
+
+  /* A key-only read may leave members of an aggregate arm untouched. On a
+     discriminator change their storage can contain bytes from the old arm. */
+  if (cdr_kind != CDR_KIND_DATA && sample_state == SAMPLE_DATA_UNINITIALIZED &&
+      (valtype == DDS_SOP_VAL_STU || valtype == DDS_SOP_VAL_UNI || valtype == DDS_SOP_VAL_ARR))
+  {
+    assert (DDS_OP (jeq_op[0]) == DDS_OP_JEQ4);
+    memset (valaddr, 0, get_jeq4_type_size (valtype, jeq_op));
+    sample_state = SAMPLE_DATA_INITIALIZED;
+  }
 
   switch (valtype)
   {
@@ -3521,11 +3724,11 @@ static void dds_stream_read_union_case_value (dds_istream_t *is, char * restrict
       *(wchar_t **) valaddr = dds_stream_reuse_wstring (is, *((wchar_t **) valaddr), allocator, sample_state);
       break;
     case DDS_SOP_VAL_BST: case DDS_SOP_VAL_BWSTR: case DDS_SOP_VAL_SEQ: case DDS_SOP_VAL_BSQ: case DDS_SOP_VAL_ARR: case DDS_SOP_VAL_BMK:
-      (void) dds_stream_read_impl (is, valaddr, allocator, mid_table, jeq_op + DDS_OP_ADR_JSR (jeq_op[0]), false, cdr_kind, sample_state);
+      (void) dds_stream_read_impl (is, valaddr, allocator, mid_table, jeq_op + DDS_OP_ADR_JSR (jeq_op[0]), key_scope_for_type (valtype), cdr_kind, sample_state);
       break;
     case DDS_SOP_VAL_UNI: case DDS_SOP_VAL_STU: {
       const uint32_t *jsr_ops = jeq_op + DDS_OP_ADR_JSR (jeq_op[0]);
-      (void) dds_stream_read_impl (is, valaddr, allocator, mid_table, jsr_ops, false, cdr_kind, sample_state);
+      (void) dds_stream_read_impl (is, valaddr, allocator, mid_table, jsr_ops, key_scope_for_type (valtype), cdr_kind, sample_state);
       break;
     }
     case DDS_SOP_VAL_EXT: {
@@ -3561,6 +3764,20 @@ static bool stream_read_xcdr2_mmember_header (dds_istream_t *is, uint32_t *m_id,
   return *next_off <= is->m_size;
 }
 
+static const uint32_t *dds_stream_read_union_discriminant (dds_istream_t *is, char *discaddr, char *baseaddr, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc_mid_table *mid_table, const uint32_t *ops, enum cdr_data_kind cdr_kind, enum sample_data_state *sample_state)
+{
+  const uint32_t insn = *ops;
+  const uint64_t disc = read_union_discriminant (is, insn);
+  const bool discriminator_only = !union_has_serialized_case (insn, cdr_kind);
+  if (discriminator_only && *sample_state == SAMPLE_DATA_INITIALIZED && disc == load_union_discriminant (discaddr, insn))
+    return NULL; /* The active non-key arm belongs to the caller. */
+
+  const uint32_t *jeq_op = stream_union_switch_case (insn, disc, discaddr, baseaddr, allocator, ops, sample_state);
+  if (discriminator_only && jeq_op)
+    dds_stream_default_union_case (baseaddr, allocator, mid_table, jeq_op, SAMPLE_DATA_KEY_DEFAULT);
+  return jeq_op;
+}
+
 static const uint32_t *dds_stream_read_mutable_uni_xcdr2 (dds_istream_t *is, char * restrict discaddr, char * restrict baseaddr, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc_mid_table *mid_table, const uint32_t *ops, uint32_t insn, enum cdr_data_kind cdr_kind, enum sample_data_state sample_state)
 {
   uint32_t pl_sz = dds_is_get4 (is);
@@ -3572,12 +3789,11 @@ static const uint32_t *dds_stream_read_mutable_uni_xcdr2 (dds_istream_t *is, cha
   (void) stream_read_xcdr2_mmember_header (&is1, &m_id, &next_off);
   dds_istream_t disc_is = is1;
   disc_is.m_size = next_off;
-  const uint64_t disc = read_union_discriminant (&disc_is, insn);
-  uint32_t const * const jeq_op = stream_union_switch_case (insn, disc, discaddr, baseaddr, allocator, ops, &sample_state);
+  const uint32_t *jeq_op = dds_stream_read_union_discriminant (&disc_is, discaddr, baseaddr, allocator, mid_table, ops, cdr_kind, &sample_state);
   is1.m_index = next_off;
   ops += DDS_OP_ADR_JMP (ops[3]);
 
-  if (cdr_kind != CDR_KIND_KEY && is1.m_index < pl_end)
+  if (union_has_serialized_case (insn, cdr_kind) && is1.m_index < pl_end)
   {
     (void) stream_read_xcdr2_mmember_header (&is1, &m_id, &next_off);
     dds_istream_t member_is = is1;
@@ -3586,7 +3802,7 @@ static const uint32_t *dds_stream_read_mutable_uni_xcdr2 (dds_istream_t *is, cha
       dds_stream_read_union_case_value (&member_is, baseaddr, allocator, mid_table, jeq_op, cdr_kind, sample_state);
     is1.m_index = next_off;
   }
-  else if (cdr_kind != CDR_KIND_KEY && jeq_op)
+  else if (union_has_serialized_case (insn, cdr_kind) && jeq_op)
     dds_stream_default_union_case (baseaddr, allocator, mid_table, jeq_op, sample_state);
 
   is->m_index = pl_end;
@@ -3604,8 +3820,7 @@ static const uint32_t *dds_stream_read_mutable_uni_xcdr1 (dds_istream_t *is, cha
   disc_is.m_buffer += disc_is.m_index;
   disc_is.m_index = 0;
   disc_is.m_size = param_len;
-  const uint64_t disc = read_union_discriminant (&disc_is, insn);
-  uint32_t const * const jeq_op = stream_union_switch_case (insn, disc, discaddr, baseaddr, allocator, ops, &sample_state);
+  const uint32_t *jeq_op = dds_stream_read_union_discriminant (&disc_is, discaddr, baseaddr, allocator, mid_table, ops, cdr_kind, &sample_state);
   is->m_index += param_len;
   ops += DDS_OP_ADR_JMP (ops[3]);
 
@@ -3615,14 +3830,14 @@ static const uint32_t *dds_stream_read_mutable_uni_xcdr1 (dds_istream_t *is, cha
     member_is.m_buffer += member_is.m_index;
     member_is.m_index = 0;
     member_is.m_size = param_len;
-    if (cdr_kind != CDR_KIND_KEY && jeq_op)
+    if (union_has_serialized_case (insn, cdr_kind) && jeq_op)
       dds_stream_read_union_case_value (&member_is, baseaddr, allocator, mid_table, jeq_op, cdr_kind, sample_state);
     is->m_index += param_len;
     const bool have_extra_member = stream_read_xcdr1_paramheader (is, &param_mid, &param_len);
     assert (!have_extra_member);
     (void) have_extra_member;
   }
-  else if (cdr_kind != CDR_KIND_KEY && jeq_op)
+  else if (union_has_serialized_case (insn, cdr_kind) && jeq_op)
     dds_stream_default_union_case (baseaddr, allocator, mid_table, jeq_op, sample_state);
   return ops;
 }
@@ -3638,10 +3853,9 @@ static const uint32_t *dds_stream_read_uni (dds_istream_t *is, char * restrict d
       return dds_stream_read_mutable_uni_xcdr1 (is, discaddr, baseaddr, allocator, mid_table, ops, insn, cdr_kind, sample_state);
   }
 
-  const uint64_t disc = read_union_discriminant (is, insn);
-  uint32_t const * const jeq_op = stream_union_switch_case (insn, disc, discaddr, baseaddr, allocator, ops, &sample_state);
+  const uint32_t *jeq_op = dds_stream_read_union_discriminant (is, discaddr, baseaddr, allocator, mid_table, ops, cdr_kind, &sample_state);
   ops += DDS_OP_ADR_JMP (ops[3]);
-  if (cdr_kind == CDR_KIND_KEY)
+  if (!union_has_serialized_case (insn, cdr_kind))
     return ops;
   if (jeq_op)
     dds_stream_read_union_case_value (is, baseaddr, allocator, mid_table, jeq_op, cdr_kind, sample_state);
@@ -3649,13 +3863,21 @@ static const uint32_t *dds_stream_read_uni (dds_istream_t *is, char * restrict d
 }
 
 ddsrt_nonnull_all
-static void dds_stream_alloc_external (const uint32_t *ops, uint32_t insn, void ** addr, const struct dds_cdrstream_allocator *allocator, enum sample_data_state * sample_state)
+static void dds_stream_alloc_external (const uint32_t *ops, uint32_t insn, void ** addr, const struct dds_cdrstream_allocator *allocator, enum cdr_data_kind cdr_kind, enum sample_data_state * sample_state)
 {
   uint32_t sz = get_adr_type_size (insn, ops);
   if (*sample_state != SAMPLE_DATA_INITIALIZED || *((char **) *addr) == NULL)
   {
     *((char **) *addr) = allocator->malloc (sz);
-    *sample_state = SAMPLE_DATA_UNINITIALIZED;
+    if (cdr_kind == CDR_KIND_DATA)
+      *sample_state = SAMPLE_DATA_UNINITIALIZED;
+    else
+    {
+      /* A key-only read can skip fields within an external aggregate. Leave
+         their pointers in a state that is safe to reuse and free. */
+      memset (*((char **) *addr), 0, sz);
+      *sample_state = SAMPLE_DATA_INITIALIZED;
+    }
   }
   *addr = *((char **) *addr);
 }
@@ -3664,27 +3886,26 @@ ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
 static inline const uint32_t *stream_skip_member_insns (uint32_t insn, char * restrict data, void * restrict addr, const struct dds_cdrstream_allocator *allocator, const uint32_t *ops, enum sample_data_state sample_state)
 {
   if (sample_state == SAMPLE_DATA_INITIALIZED)
-    return stream_free_sample_adr (insn, data, allocator, ops);
+    return stream_free_sample_adr (insn, data, allocator, ops, CDR_KIND_DATA);
 
   *((char **) addr) = NULL;
   return dds_stream_skip_adr_insns (insn, ops);
 }
 
 ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
-static inline const uint32_t *dds_stream_read_adr (uint32_t insn, dds_istream_t *is, char * restrict data, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc_mid_table *mid_table, const uint32_t *ops, bool is_mutable_member, enum cdr_data_kind cdr_kind, enum sample_data_state sample_state)
+static inline const uint32_t *dds_stream_read_adr (uint32_t insn, dds_istream_t *is, char * restrict data, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc_mid_table *mid_table, const uint32_t *ops, enum cdr_member_scope scope, enum cdr_data_kind cdr_kind, enum sample_data_state sample_state)
 {
   void *addr = data + ops[1];
 
   // In case of reading key CDR, we don't initialize non-key members. This includes not
   // malloc'ing external members (which should always be non-NULL), because it would
   // not make sense to require allocations for non-key members in an invalid sample.
-  const bool is_key = (insn & DDS_OP_FLAG_KEY);
-  if (cdr_kind == CDR_KIND_KEY && !is_key)
+  if (cdr_kind != CDR_KIND_DATA && !member_is_selected_key (insn, scope))
     return dds_stream_skip_adr_insns (insn, ops);
 
   dds_istream_t is1 = *is;
   uint32_t param_len = 0;
-  if (op_type_optional (insn) && !is_mutable_member)
+  if (op_type_optional (insn) && scope != CDR_PL_MEMBER)
   {
     if (!stream_is_member_present (&is1, &param_len))
     {
@@ -3705,7 +3926,7 @@ static inline const uint32_t *dds_stream_read_adr (uint32_t insn, dds_istream_t 
   }
 
   if (op_type_external (insn))
-    dds_stream_alloc_external (ops, insn, &addr, allocator, &sample_state);
+    dds_stream_alloc_external (ops, insn, &addr, allocator, cdr_kind, &sample_state);
 
   switch (DDS_OP_TYPE (insn))
   {
@@ -3754,14 +3975,14 @@ static inline const uint32_t *dds_stream_read_adr (uint32_t insn, dds_istream_t 
       if (op_type_base (insn) && op_is_dlc (jsr_ops[0]))
         jsr_ops++;
 
-      (void) dds_stream_read_impl (&is1, addr, allocator, mid_table, jsr_ops, false, cdr_kind, sample_state);
+      (void) dds_stream_read_impl (&is1, addr, allocator, mid_table, jsr_ops, key_scope_for_value (cdr_kind, jsr_ops), cdr_kind, sample_state);
       ops += jmp ? jmp : 3;
       break;
     }
     case DDS_SOP_VAL_STU: abort(); break; /* op type STU only supported as subtype */
   }
 
-  if (is->m_xcdr_version == DDSI_RTPS_CDR_ENC_VERSION_1 && op_type_optional (insn) && !is_mutable_member)
+  if (is->m_xcdr_version == DDSI_RTPS_CDR_ENC_VERSION_1 && op_type_optional (insn) && scope != CDR_PL_MEMBER)
     is->m_index += param_len;
   else
     is->m_index = is1.m_index;
@@ -3812,11 +4033,11 @@ static const uint32_t *dds_stream_skip_adr_insns_default (uint32_t insn, char * 
      using default values that are specified in the type definition */
 
   /* Free memory in sample and set pointer to null in case of optional member. */
-  if (op_type_optional (insn))
+  if (op_type_optional (insn) || (op_type_external (insn) && sample_state == SAMPLE_DATA_KEY_DEFAULT))
     return stream_skip_member_insns (insn, data, addr, allocator, ops, sample_state);
 
   if (op_type_external (insn))
-    dds_stream_alloc_external (ops, insn, &addr, allocator, &sample_state);
+    dds_stream_alloc_external (ops, insn, &addr, allocator, CDR_KIND_DATA, &sample_state);
 
   switch (DDS_OP_TYPE (insn))
   {
@@ -3826,8 +4047,8 @@ static const uint32_t *dds_stream_skip_adr_insns_default (uint32_t insn, char * 
     case DDS_SOP_VAL_8BY: *(uint64_t *) addr = 0; return ops + 2;
     case DDS_SOP_VAL_16BY: memset (addr, 0, 16); return ops + 2;
     case DDS_SOP_VAL_WCHAR: *(wchar_t *) addr = L'\0'; return ops + 2;
-    case DDS_SOP_VAL_STR: *(char **) addr = dds_stream_reuse_string_empty (*(char **) addr, allocator, sample_state); return ops + 2;
-    case DDS_SOP_VAL_WSTR: *(wchar_t **) addr = dds_stream_reuse_wstring_empty (*(wchar_t **) addr, allocator, sample_state); return ops + 2;
+    case DDS_SOP_VAL_STR: dds_stream_default_string (addr, allocator, sample_state); return ops + 2;
+    case DDS_SOP_VAL_WSTR: dds_stream_default_wstring (addr, allocator, sample_state); return ops + 2;
     case DDS_SOP_VAL_BST: ((char *) addr)[0] = '\0'; return ops + 3;
     case DDS_SOP_VAL_BWSTR: ((wchar_t *) addr)[0] = L'\0'; return ops + 3;
     case DDS_SOP_VAL_ENU: *(uint32_t *) addr = dds_stream_enum_default_value (mid_table, ops, ops[2]); return ops + 3;
@@ -3946,7 +4167,7 @@ static const uint32_t *dds_stream_skip_insns_default (char * restrict data, cons
 }
 
 ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
-static const uint32_t *dds_stream_read_delimited (dds_istream_t *is, char * restrict data, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc_mid_table *mid_table, const uint32_t *ops, enum cdr_data_kind cdr_kind, enum sample_data_state sample_state)
+static const uint32_t *dds_stream_read_delimited (dds_istream_t *is, char * restrict data, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc_mid_table *mid_table, const uint32_t *ops, enum cdr_data_kind cdr_kind, enum sample_data_state sample_state, enum cdr_member_scope scope)
 {
   uint32_t delimited_offs = is->m_index, insn, delimited_sz = is->m_size - is->m_index;
   ops++; // skip DLC op
@@ -3955,12 +4176,15 @@ static const uint32_t *dds_stream_read_delimited (dds_istream_t *is, char * rest
     switch (DDS_OP (insn))
     {
       case DDS_SOP_ADR: {
-        /* skip fields that are not in serialized data for appendable type */
-        ops = (is->m_index - delimited_offs < delimited_sz) ? dds_stream_read_adr (insn, is, data, allocator, mid_table, ops, false, cdr_kind, sample_state) : dds_stream_skip_adr_insns_default (insn, data, allocator, mid_table, ops, sample_state);
+        /* A serialized key contains every selected field. An external key
+           with zero wire width still needs storage at the end of a DHEADER. */
+        ops = (cdr_kind != CDR_KIND_DATA || is->m_index - delimited_offs < delimited_sz)
+          ? dds_stream_read_adr (insn, is, data, allocator, mid_table, ops, scope, cdr_kind, sample_state)
+          : dds_stream_skip_adr_insns_default (insn, data, allocator, mid_table, ops, sample_state);
         break;
       }
       case DDS_SOP_JSR: {
-        (void) dds_stream_read_impl (is, data, allocator, mid_table, ops + DDS_OP_JUMP (insn), false, cdr_kind, sample_state);
+        (void) dds_stream_read_impl (is, data, allocator, mid_table, ops + DDS_OP_JUMP (insn), scope, cdr_kind, sample_state);
         ops++;
         break;
       }
@@ -3997,7 +4221,7 @@ static bool dds_stream_read_pl_member (dds_istream_t *is, char * restrict data, 
     }
     else if (ops[ops_csr + 1] == m_id)
     {
-      (void) dds_stream_read_impl (is, data, allocator, mid_table, plm_ops, true, cdr_kind, sample_state);
+      (void) dds_stream_read_impl (is, data, allocator, mid_table, plm_ops, CDR_PL_MEMBER, cdr_kind, sample_state);
       found = true;
       break;
     }
@@ -4009,17 +4233,10 @@ static bool dds_stream_read_pl_member (dds_istream_t *is, char * restrict data, 
 ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
 static const uint32_t *dds_stream_read_xcdr1_pl (dds_istream_t *is, char * restrict data, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc_mid_table *mid_table, const uint32_t *ops, enum cdr_data_kind cdr_kind, enum sample_data_state sample_state)
 {
-  /* default-initialize all members
-      FIXME: optimize so that only members not in received data are initialized */
-  dds_stream_skip_pl_memberlist_insns_default (data, allocator, mid_table, ops, sample_state);
-
-  /* Defaulting initialized all members, including any allocated storage. */
-  sample_state = SAMPLE_DATA_INITIALIZED;
-
   uint32_t param_mid, param_len;
   while (stream_read_xcdr1_paramheader (is, &param_mid, &param_len))
   {
-    if (param_len == 0)
+    if (param_len == 0 && cdr_kind == CDR_KIND_DATA)
       continue;
 
     // Move buffer in temporary istream `is1` to start of parameter value and
@@ -4046,13 +4263,6 @@ static const uint32_t *dds_stream_read_xcdr1_pl (dds_istream_t *is, char * restr
 ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
 static const uint32_t *dds_stream_read_xcdr2_pl (dds_istream_t *is, char * restrict data, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc_mid_table *mid_table, const uint32_t *ops, enum cdr_data_kind cdr_kind, enum sample_data_state sample_state)
 {
-  /* default-initialize all members
-      FIXME: optimize so that only members not in received data are initialized */
-  dds_stream_skip_pl_memberlist_insns_default (data, allocator, mid_table, ops, sample_state);
-
-  /* Defaulting initialized all members, including any allocated storage. */
-  sample_state = SAMPLE_DATA_INITIALIZED;
-
   /* read DHEADER */
   uint32_t pl_sz = dds_is_get4 (is), pl_offs = is->m_index;
   while (is->m_index - pl_offs < pl_sz)
@@ -4098,28 +4308,56 @@ static const uint32_t *dds_stream_read_xcdr2_pl (dds_istream_t *is, char * restr
   return ops;
 }
 
-static const uint32_t *dds_stream_read_plc (dds_istream_t *is, char * restrict data, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc_mid_table *mid_table, const uint32_t *ops, enum cdr_data_kind cdr_kind, enum sample_data_state sample_state)
+static const uint32_t *dds_stream_read_plc (dds_istream_t *is, char * restrict data, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc_mid_table *mid_table, const uint32_t *ops, enum cdr_data_kind cdr_kind, enum sample_data_state sample_state, enum cdr_member_scope scope)
 {
   if (op_is_union_adr (*ops))
+  {
+    if (cdr_kind != CDR_KIND_DATA && !member_is_selected_key (*ops, scope))
+      return dds_stream_skip_adr_insns (*ops, ops);
     return dds_stream_read_uni (is, data + ops[1], data, allocator, mid_table, ops, *ops, true, cdr_kind, sample_state);
-  else if (is->m_xcdr_version == DDSI_RTPS_CDR_ENC_VERSION_2)
+  }
+
+  /* Full samples can omit members. A key contains every selected member,
+     including zero-width parameters, and must leave non-key fields alone. */
+  if (cdr_kind == CDR_KIND_DATA)
+  {
+    dds_stream_skip_pl_memberlist_insns_default (data, allocator, mid_table, ops, sample_state);
+    sample_state = SAMPLE_DATA_INITIALIZED;
+  }
+  if (is->m_xcdr_version == DDSI_RTPS_CDR_ENC_VERSION_2)
     return dds_stream_read_xcdr2_pl (is, data, allocator, mid_table, ops, cdr_kind, sample_state);
   else
     return dds_stream_read_xcdr1_pl (is, data, allocator, mid_table, ops, cdr_kind, sample_state);
 }
 
-static const uint32_t *dds_stream_read_impl (dds_istream_t *is, char * restrict data, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc_mid_table *mid_table, const uint32_t *ops, bool is_mutable_member, enum cdr_data_kind cdr_kind, enum sample_data_state sample_state)
+static const uint32_t *dds_stream_read_impl (dds_istream_t *is, char * restrict data, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc_mid_table *mid_table, const uint32_t *ops, enum cdr_member_scope scope, enum cdr_data_kind cdr_kind, enum sample_data_state sample_state)
 {
+  if (cdr_kind == CDR_KIND_KEYHASH)
+  {
+    ops = keyhash_union_body (ops);
+    const struct dds_cdrstream_keyholder_layout *layout = keyholder_layout (mid_table, ops);
+    if (layout != NULL)
+    {
+      for (uint32_t i = 0; i < layout->n; i++)
+      {
+        const struct keyholder_member *m = &layout->members[i];
+        const uint32_t *next = dds_stream_read_adr (*m->op, is, data + m->base_offset, allocator, mid_table, m->op, CDR_FIELDS, cdr_kind, sample_state);
+        assert (next == dds_stream_skip_adr_insns (*m->op, m->op));
+        (void) next;
+      }
+      return layout->end;
+    }
+  }
   uint32_t insn;
   while ((insn = *ops) != DDS_OP_RTS)
   {
     switch (DDS_OP (insn))
     {
       case DDS_SOP_ADR:
-        ops = dds_stream_read_adr (insn, is, data, allocator, mid_table, ops, is_mutable_member, cdr_kind, sample_state);
+        ops = dds_stream_read_adr (insn, is, data, allocator, mid_table, ops, scope, cdr_kind, sample_state);
         break;
       case DDS_SOP_JSR:
-        (void) dds_stream_read_impl (is, data, allocator, mid_table, ops + DDS_OP_JUMP (insn), is_mutable_member, cdr_kind, sample_state);
+        (void) dds_stream_read_impl (is, data, allocator, mid_table, ops + DDS_OP_JUMP (insn), scope, cdr_kind, sample_state);
         ops++;
         break;
       case DDS_SOP_RTS: case DDS_SOP_JEQ: case DDS_SOP_JEQ4: case DDS_SOP_KOF: case DDS_SOP_PLM: case DDS_SOP_MID:
@@ -4135,13 +4373,13 @@ static const uint32_t *dds_stream_read_impl (dds_istream_t *is, char * restrict 
 
           is->m_index += delimited_sz;
         }
-        ops = dds_stream_read_delimited (&is1, data, allocator, mid_table, ops, cdr_kind, sample_state);
+        ops = dds_stream_read_delimited (&is1, data, allocator, mid_table, ops, cdr_kind, sample_state, delimited_scope (scope));
         if (is->m_xcdr_version == DDSI_RTPS_CDR_ENC_VERSION_1)
           is->m_index = is1.m_index;
         break;
       }
       case DDS_SOP_PLC:
-        ops = dds_stream_read_plc (is, data, allocator, mid_table, ops + 1, cdr_kind, sample_state);
+        ops = dds_stream_read_plc (is, data, allocator, mid_table, ops + 1, cdr_kind, sample_state, scope);
         break;
     }
   }
@@ -4150,7 +4388,7 @@ static const uint32_t *dds_stream_read_impl (dds_istream_t *is, char * restrict 
 
 const uint32_t *dds_stream_read (dds_istream_t *is, char * restrict data, const struct dds_cdrstream_allocator *allocator, const uint32_t *ops)
 {
-  return dds_stream_read_impl (is, data, allocator, &static_empty_mid_table, ops, false, CDR_KIND_DATA, SAMPLE_DATA_INITIALIZED);
+  return dds_stream_read_impl (is, data, allocator, &static_empty_mid_table, ops, CDR_FIELDS, CDR_KIND_DATA, SAMPLE_DATA_INITIALIZED);
 }
 
 /*******************************************************************************************
@@ -4207,6 +4445,9 @@ static bool check_align_prim (struct normalize_state const * const st, uint32_t 
   assert (*off <= off1 && off1 <= CDR_SIZE_MAX);
   if (st->size < off1 + c)
     return false;
+  /* Received key-only samples can serve directly as the instance-map key. */
+  if (off1 != *off && st->cdr_kind == CDR_KIND_KEY)
+    memset (st->data + *off, 0, off1 - *off);
   *off = off1;
   return true;
 }
@@ -5004,8 +5245,10 @@ static bool read_and_normalize_collection_dheader (struct normalize_state const 
 #define NORMALIZE_SEQ_ARR_BODY_X0 1u
 #define NORMALIZE_SEQ_ARR_BODY_X1 2u
 
-ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
-static enum dds_stream_normalize_result normalize_seq_arr_body (struct normalize_state * const st1, uint32_t * restrict const off, uint32_t const * * const ops, const uint32_t num, const uint32_t flags)
+/* Sequences supply their own element-size counter. Arrays leave the counter
+   of any enclosing sequence in place for nested external members. */
+ddsrt_attribute_warn_unused_result ddsrt_nonnull ((1, 2, 3))
+static enum dds_stream_normalize_result normalize_seq_arr_body (struct normalize_state * const st1, uint32_t * restrict const off, uint32_t const * * const ops, const uint32_t num, const uint32_t flags, uint32_t * const native_size)
 {
   enum dds_stream_normalize_result res;
   const enum dds_stream_typecode subtype = DDS_OP_SUBTYPE (**ops);
@@ -5095,10 +5338,16 @@ static enum dds_stream_normalize_result normalize_seq_arr_body (struct normalize
     }
     case DDS_SOP_VAL_SEQ: case DDS_SOP_VAL_BSQ: case DDS_SOP_VAL_ARR:
     case DDS_SOP_VAL_UNI: case DDS_SOP_VAL_STU: {
-      if (DDS_OP_TYPE (**ops) != DDS_SOP_VAL_ARR) {
-        const uint32_t elem_size = (*ops)[2 + x0 - x1];
-        if (num > UINT32_MAX / elem_size)
+      const uint32_t elem_size = native_size ? (*ops)[2 + x0] : 0;
+      if (elem_size != 0 && num > UINT32_MAX / elem_size)
+        return normalize_error ();
+      uint32_t * const budget = native_size ? st1->empty_sequence_budget : NULL;
+      if (budget)
+      {
+        /* Direct KeyHash recovery requires a nonzero per-element budget charge. */
+        if (elem_size == 0)
           return normalize_error ();
+        st1->sequence_element_size = native_size;
       }
       if (DDS_OP_ADR_JSR ((*ops)[3 + x0 - x1]) <= 0 && st1->depth++ >= NORMALIZE_MAX_DEPTH)
         return normalize_recursion_error (st1);
@@ -5107,9 +5356,26 @@ static enum dds_stream_normalize_result normalize_seq_arr_body (struct normalize
       *ops += jmp ? jmp : 4 + x0;
       for (uint32_t i = 0; i < num; i++)
       {
+        if (budget)
+          *native_size = elem_size;
+        const uint32_t start = *off;
         uint32_t const * jsr_ops1 = jsr_ops;
-        if ((res = stream_normalize_data_impl (st1, off, &jsr_ops1, false)) != DDS_STREAM_NORMALIZE_SUCCESS)
+        if ((res = stream_normalize_data_impl (st1, off, &jsr_ops1, key_scope_for_type (subtype))) != DDS_STREAM_NORMALIZE_SUCCESS)
           return res;
+        if (*off == start)
+        {
+          /* Identical elements at an unchanged offset have no more bytes to
+             validate. A direct KeyHash can encode any number of these in its
+             length word, so also bound their native sequence storage. */
+          if (budget)
+          {
+            const uint32_t size = *native_size;
+            if (num > *budget / size)
+              return normalize_error ();
+            *budget -= num * size;
+          }
+          break;
+        }
       }
       break;
     }
@@ -5161,7 +5427,8 @@ static enum dds_stream_normalize_result normalize_seq (struct normalize_state co
       }
     }
   }
-  return normalize_seq_arr_body (&st1, off, ops, num, flags);
+  uint32_t native_size;
+  return normalize_seq_arr_body (&st1, off, ops, num, flags, &native_size);
 }
 
 ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
@@ -5172,7 +5439,7 @@ static enum dds_stream_normalize_result normalize_arr (struct normalize_state co
     return normalize_error ();
   const uint32_t num = (*ops)[2];
   const uint32_t flags = NORMALIZE_SEQ_ARR_BODY_X0 | NORMALIZE_SEQ_ARR_BODY_X1;
-  return normalize_seq_arr_body (&st1, off, ops, num, flags);
+  return normalize_seq_arr_body (&st1, off, ops, num, flags, NULL);
 }
 
 ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
@@ -5309,7 +5576,7 @@ static enum dds_stream_normalize_result normalize_union_case_value (struct norma
       if (DDS_OP_ADR_JSR (jeq_op[0]) > 0)
       {
         uint32_t const * jsr_ops = jeq_op + DDS_OP_ADR_JSR (jeq_op[0]);
-        return stream_normalize_data_impl (st, off, &jsr_ops, false);
+        return stream_normalize_data_impl (st, off, &jsr_ops, key_scope_for_type (valtype));
       }
       else
       {
@@ -5317,7 +5584,7 @@ static enum dds_stream_normalize_result normalize_union_case_value (struct norma
           return normalize_recursion_error (st);
         const struct normalize_state st1 = nested_normalize_state (st);
         uint32_t const * jsr_ops = jeq_op + DDS_OP_ADR_JSR (jeq_op[0]);
-        return stream_normalize_data_impl (&st1, off, &jsr_ops, false);
+        return stream_normalize_data_impl (&st1, off, &jsr_ops, key_scope_for_type (valtype));
       }
     }
     case DDS_SOP_VAL_EXT:
@@ -5328,8 +5595,16 @@ static enum dds_stream_normalize_result normalize_union_case_value (struct norma
 }
 
 ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
-static enum dds_stream_normalize_result normalize_uni (struct normalize_state const * const st, uint32_t * restrict const off, uint32_t const * * const ops, bool mutable_union)
+static enum dds_stream_normalize_result normalize_uni (struct normalize_state const *st, uint32_t * restrict const off, uint32_t const * * const ops, bool mutable_union)
 {
+  struct normalize_state arm;
+  if (st->cdr_kind == CDR_KIND_DATA && !st->outside_key && (**ops & DDS_OP_FLAG_KEY))
+  {
+    /* A keyed discriminator excludes the arm from the topic key. */
+    arm = *st;
+    arm.outside_key = true;
+    st = &arm;
+  }
   if (mutable_union)
     return normalize_mutable_uni (st, off, ops);
 
@@ -5338,8 +5613,9 @@ static enum dds_stream_normalize_result normalize_uni (struct normalize_state co
   if (discres != DDS_STREAM_NORMALIZE_SUCCESS)
     return discres;
   uint32_t const * const jeq_op = find_union_case (*ops, disc);
+  const bool include_case = union_has_serialized_case (**ops, st->cdr_kind);
   *ops += DDS_OP_ADR_JMP ((*ops)[3]);
-  if (st->cdr_kind == CDR_KIND_KEY)
+  if (!include_case)
     return normalize_success ();
   return normalize_union_case_value (st, off, jeq_op);
 }
@@ -5541,7 +5817,7 @@ static enum dds_stream_normalize_result normalize_mutable_uni_xcdr2 (struct norm
     return normalize_error ();
 
   uint32_t const * const jeq_op = find_union_case (union_ops, disc);
-  if (st->cdr_kind == CDR_KIND_KEY)
+  if (!union_has_serialized_case (*union_ops, st->cdr_kind))
   {
     if (*off != st1.size)
       return normalize_error ();
@@ -5611,7 +5887,7 @@ static enum dds_stream_normalize_result normalize_mutable_uni_xcdr1 (struct norm
   *off += param_length;
 
   uint32_t const * jeq_op = find_union_case (union_ops, disc);
-  if (st->cdr_kind == CDR_KIND_KEY)
+  if (!union_has_serialized_case (*union_ops, st->cdr_kind))
     jeq_op = NULL;
 
   param_length = phdr_mid = 0;
@@ -5749,6 +6025,14 @@ static enum dds_stream_normalize_result stream_normalize_adr_impl (struct normal
     }
     case DDS_SOP_VAL_EXT: {
       const uint32_t jmp = DDS_OP_ADR_JMP ((*ops)[2]);
+      if (st->sequence_element_size && op_type_external (**ops))
+      {
+        /* A zero-width struct key can still allocate its external members.
+           Other external values consume wire bytes in XCDR2. */
+        const uint32_t sz = get_adr_type_size (**ops, *ops);
+        const uint32_t prev = *st->sequence_element_size;
+        *st->sequence_element_size = sz > UINT32_MAX - prev ? UINT32_MAX : prev + sz;
+      }
       if (DDS_OP_ADR_JSR ((*ops)[2]) > 0)
       {
         const uint32_t *jsr_ops = *ops + DDS_OP_ADR_JSR ((*ops)[2]);
@@ -5756,7 +6040,7 @@ static enum dds_stream_normalize_result stream_normalize_adr_impl (struct normal
         if (op_type_base (**ops) && op_is_dlc (jsr_ops[0]))
           jsr_ops++;
         *ops += jmp ? jmp : 3;
-        return stream_normalize_data_impl (st, off, &jsr_ops, false);
+        return stream_normalize_data_impl (st, off, &jsr_ops, key_scope_for_value (st->cdr_kind, jsr_ops));
       }
       else
       {
@@ -5768,7 +6052,7 @@ static enum dds_stream_normalize_result stream_normalize_adr_impl (struct normal
         if (op_type_base (**ops) && op_is_dlc (jsr_ops[0]))
           jsr_ops++;
         *ops += jmp ? jmp : 3;
-        return stream_normalize_data_impl (&st1, off, &jsr_ops, false);
+        return stream_normalize_data_impl (&st1, off, &jsr_ops, key_scope_for_value (st->cdr_kind, jsr_ops));
       }
     }
     case DDS_SOP_VAL_STU: {
@@ -5780,16 +6064,26 @@ static enum dds_stream_normalize_result stream_normalize_adr_impl (struct normal
 }
 
 ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
-static enum dds_stream_normalize_result stream_normalize_adr (struct normalize_state const * const st, uint32_t * restrict const off, uint32_t const * * const ops, const bool is_mutable_member)
+static enum dds_stream_normalize_result stream_normalize_adr (struct normalize_state const *st, uint32_t * restrict const off, uint32_t const * * const ops, const enum cdr_member_scope scope)
 {
-  const bool is_key = (**ops & DDS_OP_FLAG_KEY);
-  if (st->cdr_kind == CDR_KIND_KEY && !is_key)
+  const enum dds_stream_typecode type = DDS_OP_TYPE (**ops);
+  struct normalize_state ordinary;
+  if (st->cdr_kind == CDR_KIND_DATA && !st->outside_key && !(**ops & DDS_OP_FLAG_KEY) &&
+      (type == DDS_SOP_VAL_EXT || type == DDS_SOP_VAL_SEQ || type == DDS_SOP_VAL_BSQ || type == DDS_SOP_VAL_ARR))
+  {
+    /* A shared aggregate can also occur in a key. Its implicit key fields
+       impose no presence requirement along this ordinary member path. */
+    ordinary = *st;
+    ordinary.outside_key = true;
+    st = &ordinary;
+  }
+  if (st->cdr_kind != CDR_KIND_DATA && !member_is_selected_key (**ops, scope))
   {
     *ops = dds_stream_skip_adr_insns (**ops, *ops);
     return *ops != NULL ? normalize_success () : normalize_error ();
   }
 
-  if (!op_type_optional (**ops) || is_mutable_member)
+  if (!op_type_optional (**ops) || scope == CDR_PL_MEMBER)
   {
     return stream_normalize_adr_impl (st, off, ops);
   }
@@ -5838,7 +6132,7 @@ static enum dds_stream_normalize_result stream_normalize_adr (struct normalize_s
 }
 
 ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
-static enum dds_stream_normalize_result stream_normalize_delimited_impl (struct normalize_state const * const st, uint32_t * restrict const off, uint32_t const * * const ops, uint32_t delimited_sz)
+static enum dds_stream_normalize_result stream_normalize_delimited_impl (struct normalize_state const * const st, uint32_t * restrict const off, uint32_t const * * const ops, uint32_t delimited_sz, enum cdr_member_scope scope)
 {
   enum dds_stream_normalize_result res;
 
@@ -5855,20 +6149,24 @@ static enum dds_stream_normalize_result stream_normalize_delimited_impl (struct 
   const uint32_t *required_end = dlc_ops + required_prefix;
   (*ops)++; /* skip DLC op */
   uint32_t insn;
-  while ((insn = **ops) != DDS_OP_RTS && (*off < st1.size || (required_prefix && *ops < required_end)))
+  /* Matching checks the declared types. The shared prefix allows ordinary data
+     to omit trailing fields, so stopping there on the key path would accept an
+     incomplete key. Check that the payload contains its implicit key fields. */
+  while ((insn = **ops) != DDS_OP_RTS && (st->cdr_kind != CDR_KIND_DATA || *off < st1.size || *ops < required_end ||
+         (!st->outside_key && DDS_OP (insn) == DDS_OP_ADR && (insn & DDS_OP_FLAG_KEY))))
   {
     const uint32_t *ops0 = *ops;
     switch (DDS_OP (insn))
     {
       case DDS_SOP_ADR:
-        if ((res = stream_normalize_adr (&st1, off, ops, false)) != DDS_STREAM_NORMALIZE_SUCCESS)
+        if ((res = stream_normalize_adr (&st1, off, ops, scope)) != DDS_STREAM_NORMALIZE_SUCCESS)
           return res;
         break;
       case DDS_SOP_JSR: {
         if (DDS_OP_JUMP (insn) <= 0 && st1.depth++ >= NORMALIZE_MAX_DEPTH)
           return normalize_recursion_error (&st1);
         uint32_t const * tmp_ops = *ops + DDS_OP_JUMP (insn);
-        if ((res = stream_normalize_data_impl (&st1, off, &tmp_ops, false)) != DDS_STREAM_NORMALIZE_SUCCESS)
+        if ((res = stream_normalize_data_impl (&st1, off, &tmp_ops, scope)) != DDS_STREAM_NORMALIZE_SUCCESS)
           return res;
         (*ops)++;
         break;
@@ -5901,13 +6199,13 @@ static enum dds_stream_normalize_result stream_normalize_delimited_impl (struct 
 }
 
 ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
-static enum dds_stream_normalize_result stream_normalize_delimited (struct normalize_state const * const st, uint32_t * restrict const off, uint32_t const * * const ops)
+static enum dds_stream_normalize_result stream_normalize_delimited (struct normalize_state const * const st, uint32_t * restrict const off, uint32_t const * * const ops, enum cdr_member_scope scope)
 {
   assert (st->xcdr_version == DDSI_RTPS_CDR_ENC_VERSION_2);
   uint32_t delimited_sz;
   if (!read_and_normalize_uint32 (st, off, &delimited_sz))
     return normalize_error ();
-  return stream_normalize_delimited_impl (st, off, ops, delimited_sz);
+  return stream_normalize_delimited_impl (st, off, ops, delimited_sz, scope);
 }
 
 enum normalize_pl_member_result {
@@ -5942,15 +6240,15 @@ static bool mutable_member_mask_nonzero (const uint32_t mask[MUTABLE_MEMBER_MASK
   return false;
 }
 
-static bool mutable_member_is_required (uint32_t insn, uint32_t normalize_flags)
+static bool mutable_member_is_required (const struct normalize_state *st, uint32_t plm, uint32_t adr)
 {
-  if (normalize_flags & DDS_STREAM_NORMALIZE_FLAG_PREVENT_TYPE_WIDENING)
-    return (insn & DDS_OP_FLAG_KEY) || !op_type_optional (insn);
-  else
-    return (insn & DDS_OP_FLAG_KEY) || ((insn & DDS_OP_FLAG_MU) && !op_type_optional (insn));
+  if ((adr & DDS_OP_FLAG_KEY) && (!st->outside_key || !(DDS_PLM_FLAGS (plm) & DDS_PLM_FLAG_IMPLICIT_KEY)))
+    return true;
+  return st->cdr_kind == CDR_KIND_DATA && !op_type_optional (adr) &&
+    ((adr & DDS_OP_FLAG_MU) || (st->normalize_flags & DDS_STREAM_NORMALIZE_FLAG_PREVENT_TYPE_WIDENING));
 }
 
-static bool dds_stream_pl_required_mask (const uint32_t *ops, uint32_t *slot, uint32_t missing[MUTABLE_MEMBER_MASK_WORDS], uint32_t normalize_flags)
+static bool dds_stream_pl_required_mask (const struct normalize_state *st, const uint32_t *ops, uint32_t *slot, uint32_t missing[MUTABLE_MEMBER_MASK_WORDS])
 {
   uint32_t insn, ops_csr = 0;
   while ((insn = ops[ops_csr]) != DDS_OP_RTS)
@@ -5960,14 +6258,14 @@ static bool dds_stream_pl_required_mask (const uint32_t *ops, uint32_t *slot, ui
     if (DDS_PLM_FLAGS (insn) & DDS_OP_FLAG_BASE)
     {
       assert (DDS_OP (plm_ops[0]) == DDS_OP_PLC);
-      if (!dds_stream_pl_required_mask (plm_ops + 1, slot, missing, normalize_flags))
+      if (!dds_stream_pl_required_mask (st, plm_ops + 1, slot, missing))
         return false;
     }
     else
     {
       if (*slot >= MUTABLE_MEMBER_LIMIT)
         return false;
-      if (mutable_member_is_required (*plm_ops, normalize_flags))
+      if (mutable_member_is_required (st, insn, *plm_ops))
         mutable_member_mask_set (missing, *slot);
       (*slot)++;
     }
@@ -5998,7 +6296,7 @@ static enum normalize_pl_member_result dds_stream_normalize_pl_member (struct no
         return NPMR_ERROR;
       const uint32_t matched_slot = *slot;
       mutable_member_mask_set (seen, matched_slot);
-      enum dds_stream_normalize_result nres = stream_normalize_data_impl (st, off, &plm_ops, true);
+      enum dds_stream_normalize_result nres = stream_normalize_data_impl (st, off, &plm_ops, CDR_PL_MEMBER);
       switch (nres)
       {
         case DDS_STREAM_NORMALIZE_SUCCESS:
@@ -6031,7 +6329,7 @@ static enum dds_stream_normalize_result stream_normalize_xcdr1_pl (struct normal
   uint32_t missing[MUTABLE_MEMBER_MASK_WORDS] = { 0 };
   uint32_t seen[MUTABLE_MEMBER_MASK_WORDS] = { 0 };
   uint32_t required_slot = 0;
-  if (!dds_stream_pl_required_mask (*ops, &required_slot, missing, st->normalize_flags))
+  if (!dds_stream_pl_required_mask (st, *ops, &required_slot, missing))
     return normalize_error ();
 
   bool paramlist_end = false;
@@ -6120,7 +6418,7 @@ static enum dds_stream_normalize_result stream_normalize_xcdr2_pl (struct normal
   uint32_t missing[MUTABLE_MEMBER_MASK_WORDS] = { 0 };
   uint32_t seen[MUTABLE_MEMBER_MASK_WORDS] = { 0 };
   uint32_t required_slot = 0;
-  if (!dds_stream_pl_required_mask (*ops, &required_slot, missing, st->normalize_flags))
+  if (!dds_stream_pl_required_mask (st, *ops, &required_slot, missing))
     return normalize_error ();
 
   /* normalize DHEADER */
@@ -6218,10 +6516,17 @@ static enum dds_stream_normalize_result stream_normalize_xcdr2_pl (struct normal
 }
 
 ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
-static enum dds_stream_normalize_result stream_normalize_plc (struct normalize_state const * const st, uint32_t * restrict const off, uint32_t const * * const ops)
+static enum dds_stream_normalize_result stream_normalize_plc (struct normalize_state const * const st, uint32_t * restrict const off, uint32_t const * * const ops, enum cdr_member_scope scope)
 {
   if (op_is_union_adr (**ops))
+  {
+    if (st->cdr_kind != CDR_KIND_DATA && !member_is_selected_key (**ops, scope))
+    {
+      *ops = dds_stream_skip_adr_insns (**ops, *ops);
+      return normalize_success ();
+    }
     return normalize_uni (st, off, ops, true);
+  }
   else if (st->xcdr_version == DDSI_RTPS_CDR_ENC_VERSION_2)
     return stream_normalize_xcdr2_pl (st, off, ops);
   else
@@ -6229,16 +6534,32 @@ static enum dds_stream_normalize_result stream_normalize_plc (struct normalize_s
 }
 
 ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
-static enum dds_stream_normalize_result stream_normalize_data_impl (struct normalize_state const * restrict const st, uint32_t * restrict const off, uint32_t const * * const ops, const bool is_mutable_member)
+static enum dds_stream_normalize_result stream_normalize_data_impl (struct normalize_state const * restrict const st, uint32_t * restrict const off, uint32_t const * * const ops, const enum cdr_member_scope scope)
 {
   enum dds_stream_normalize_result res;
+  if (st->cdr_kind == CDR_KIND_KEYHASH)
+  {
+    *ops = keyhash_union_body (*ops);
+    const struct dds_cdrstream_keyholder_layout *layout = keyholder_layout (st->mid_table, *ops);
+    if (layout != NULL)
+    {
+      for (uint32_t i = 0; i < layout->n; i++)
+      {
+        const uint32_t *member = layout->members[i].op;
+        if ((res = stream_normalize_adr (st, off, &member, CDR_FIELDS)) != DDS_STREAM_NORMALIZE_SUCCESS)
+          return res;
+      }
+      *ops = layout->end;
+      return normalize_success ();
+    }
+  }
   uint32_t insn;
   while ((insn = **ops) != DDS_OP_RTS)
   {
     switch (DDS_OP (insn))
     {
       case DDS_SOP_ADR: {
-        if ((res = stream_normalize_adr (st, off, ops, is_mutable_member)) != DDS_STREAM_NORMALIZE_SUCCESS)
+        if ((res = stream_normalize_adr (st, off, ops, scope)) != DDS_STREAM_NORMALIZE_SUCCESS)
           return res;
         break;
       }
@@ -6246,14 +6567,14 @@ static enum dds_stream_normalize_result stream_normalize_data_impl (struct norma
         if (DDS_OP_JUMP (insn) > 0)
         {
           uint32_t const * jsr_ops = *ops + DDS_OP_JUMP (insn);
-          if ((res = stream_normalize_data_impl (st, off, &jsr_ops, is_mutable_member)) != DDS_STREAM_NORMALIZE_SUCCESS)
+          if ((res = stream_normalize_data_impl (st, off, &jsr_ops, scope)) != DDS_STREAM_NORMALIZE_SUCCESS)
             return res;
         } else {
           if (st->depth >= NORMALIZE_MAX_DEPTH)
             return normalize_recursion_error (st);
           struct normalize_state st1 = nested_normalize_state (st);
           uint32_t const * jsr_ops = *ops + DDS_OP_JUMP (insn);
-          if ((res = stream_normalize_data_impl (&st1, off, &jsr_ops, is_mutable_member)) != DDS_STREAM_NORMALIZE_SUCCESS)
+          if ((res = stream_normalize_data_impl (&st1, off, &jsr_ops, scope)) != DDS_STREAM_NORMALIZE_SUCCESS)
             return res;
         }
         (*ops)++;
@@ -6266,20 +6587,20 @@ static enum dds_stream_normalize_result stream_normalize_data_impl (struct norma
       case DDS_SOP_DLC: {
         if (st->xcdr_version == DDSI_RTPS_CDR_ENC_VERSION_2)
         {
-          if ((res = stream_normalize_delimited (st, off, ops)) != DDS_STREAM_NORMALIZE_SUCCESS)
+          if ((res = stream_normalize_delimited (st, off, ops, delimited_scope (scope))) != DDS_STREAM_NORMALIZE_SUCCESS)
             return res;
         }
         else
         {
           uint32_t dsize = st->size;
-          if ((res = stream_normalize_delimited_impl (st, off, ops, dsize)) != DDS_STREAM_NORMALIZE_SUCCESS)
+          if ((res = stream_normalize_delimited_impl (st, off, ops, dsize, delimited_scope (scope))) != DDS_STREAM_NORMALIZE_SUCCESS)
             return res;
         }
         break;
       }
       case DDS_SOP_PLC: {
         (*ops)++;
-        if ((res = stream_normalize_plc (st, off, ops)) != DDS_STREAM_NORMALIZE_SUCCESS)
+        if ((res = stream_normalize_plc (st, off, ops, scope)) != DDS_STREAM_NORMALIZE_SUCCESS)
           return res;
         break;
       }
@@ -6306,7 +6627,7 @@ enum dds_stream_normalize_result dds_stream_normalize_xcdr2_data (char * restric
     , .stack_witness = &st
 #endif
   };
-  return stream_normalize_data_impl (&st, off, &tmp_ops, false);
+  return stream_normalize_data_impl (&st, off, &tmp_ops, CDR_FIELDS);
 }
 
 ddsrt_attribute_warn_unused_result ddsrt_nonnull ((1, 2, 3))
@@ -6357,7 +6678,7 @@ static enum dds_stream_normalize_result stream_normalize_key (struct normalize_s
        functions. */
     const uint32_t *tmp_ops = desc->ops.ops;
     // FIXME: st->mid_table = &desc->member_ids;
-    if ((res = stream_normalize_data_impl (st, &offs, &tmp_ops, false)) != DDS_STREAM_NORMALIZE_SUCCESS)
+    if ((res = stream_normalize_data_impl (st, &offs, &tmp_ops, CDR_FIELDS)) != DDS_STREAM_NORMALIZE_SUCCESS)
       return res;
   }
   else
@@ -6393,6 +6714,15 @@ static enum dds_stream_normalize_result stream_normalize_key (struct normalize_s
 
 enum dds_stream_normalize_result dds_stream_normalize_with_flags (void *data, uint32_t size, bool bswap, enum dds_cdr_enc_version xcdr_version, const struct dds_cdrstream_desc *desc, bool just_key, uint32_t flags, uint32_t *actual_size)
 {
+  if (just_key && desc->member_ids.op0 == NULL)
+  {
+    struct dds_cdrstream_desc tmp;
+    if (!prepare_standalone_keys (&tmp, desc, &dds_cdrstream_default_allocator))
+      return DDS_STREAM_NORMALIZE_ERROR;
+    const enum dds_stream_normalize_result ret = dds_stream_normalize_with_flags (data, size, bswap, xcdr_version, &tmp, just_key, flags, actual_size);
+    fini_standalone_keys (&tmp, &dds_cdrstream_default_allocator);
+    return ret;
+  }
   if (size > CDR_SIZE_MAX)
     return normalize_error ();
 
@@ -6415,7 +6745,7 @@ enum dds_stream_normalize_result dds_stream_normalize_with_flags (void *data, ui
   {
     const uint32_t *tmp_ops = desc->ops.ops;
     *actual_size = 0;
-    const enum dds_stream_normalize_result res = stream_normalize_data_impl (&st, actual_size, &tmp_ops, false);
+    const enum dds_stream_normalize_result res = stream_normalize_data_impl (&st, actual_size, &tmp_ops, CDR_FIELDS);
     /* A sample that ends before the reader's type does is invalid (see the
        required-member checks in the normalizer), but a sample that continues
        beyond it may be the serialized form of a different, assignable type.
@@ -6488,7 +6818,9 @@ enum dds_stream_normalize_result dds_stream_normalize_xcdr2_data_to_istream (dds
  **
  *******************************************************************************************/
 
-static const uint32_t *dds_stream_free_sample_seq (char * restrict addr, const struct dds_cdrstream_allocator *allocator, const uint32_t *ops, uint32_t insn)
+static void stream_free_sample (void *data, const struct dds_cdrstream_allocator *allocator, const uint32_t *ops, enum cdr_data_kind cdr_kind, enum cdr_member_scope scope);
+
+static const uint32_t *dds_stream_free_sample_seq (char * restrict addr, const struct dds_cdrstream_allocator *allocator, const uint32_t *ops, uint32_t insn, enum cdr_data_kind cdr_kind)
 {
   dds_sequence_t * const seq = (dds_sequence_t *) addr;
   uint32_t num = (seq->_buffer == NULL) ? 0 : (seq->_maximum > seq->_length) ? seq->_maximum : seq->_length;
@@ -6523,10 +6855,12 @@ static const uint32_t *dds_stream_free_sample_seq (char * restrict addr, const s
       const uint32_t bound_op = seq_is_bounded (DDS_OP_TYPE (insn)) ? 1 : 0;
       const uint32_t elem_size = ops[2 + bound_op];
       const uint32_t *jsr_ops = ops + DDS_OP_ADR_JSR (ops[3 + bound_op]);
+      if (*jsr_ops == DDS_OP_RTS)
+        break;
       char *ptr = (char *) seq->_buffer;
       for (uint32_t i = 0; i < num; i++)
       {
-        dds_stream_free_sample (ptr, allocator, jsr_ops);
+        stream_free_sample (ptr, allocator, jsr_ops, seq->_release ? CDR_KIND_DATA : cdr_kind, key_scope_for_type (subtype));
         ptr += elem_size;
       }
       break;
@@ -6547,7 +6881,7 @@ static const uint32_t *dds_stream_free_sample_seq (char * restrict addr, const s
   return skip_sequence_insns (ops);
 }
 
-static const uint32_t *dds_stream_free_sample_arr (char * restrict addr, const struct dds_cdrstream_allocator *allocator, const uint32_t *ops, uint32_t insn)
+static const uint32_t *dds_stream_free_sample_arr (char * restrict addr, const struct dds_cdrstream_allocator *allocator, const uint32_t *ops, uint32_t insn, enum cdr_data_kind cdr_kind)
 {
   ops += 2;
   const enum dds_stream_typecode subtype = DDS_OP_SUBTYPE (insn);
@@ -6560,13 +6894,19 @@ static const uint32_t *dds_stream_free_sample_arr (char * restrict addr, const s
     case DDS_SOP_VAL_STR: {
       char **ptr = (char **) addr;
       while (num--)
-        allocator->free (*ptr++);
+      {
+        allocator->free (*ptr);
+        *ptr++ = NULL;
+      }
       break;
     }
     case DDS_SOP_VAL_WSTR: {
       wchar_t **ptr = (wchar_t **) addr;
       while (num--)
-        allocator->free (*ptr++);
+      {
+        allocator->free (*ptr);
+        *ptr++ = NULL;
+      }
       break;
     }
     case DDS_SOP_VAL_SEQ: case DDS_SOP_VAL_BSQ: case DDS_SOP_VAL_ARR: case DDS_SOP_VAL_UNI: case DDS_SOP_VAL_STU: {
@@ -6575,7 +6915,7 @@ static const uint32_t *dds_stream_free_sample_arr (char * restrict addr, const s
       const uint32_t elem_size = ops[1];
       while (num--)
       {
-        dds_stream_free_sample (addr, allocator, jsr_ops);
+        stream_free_sample (addr, allocator, jsr_ops, cdr_kind, key_scope_for_type (subtype));
         addr += elem_size;
       }
       ops += jmp ? (jmp - 3) : 2;
@@ -6589,34 +6929,12 @@ static const uint32_t *dds_stream_free_sample_arr (char * restrict addr, const s
   return ops;
 }
 
-static const uint32_t *dds_stream_free_sample_uni (char * restrict discaddr, char * restrict baseaddr, const struct dds_cdrstream_allocator *allocator, const uint32_t *ops, uint32_t insn)
+static const uint32_t *dds_stream_free_sample_uni (char * restrict discaddr, char * restrict baseaddr, const struct dds_cdrstream_allocator *allocator, const uint32_t *ops, uint32_t insn, enum cdr_data_kind cdr_kind)
 {
-  uint32_t disc = 0;
-  switch (DDS_OP_SUBTYPE (insn))
-  {
-    case DDS_SOP_VAL_BLN: case DDS_SOP_VAL_1BY:
-      disc = *((uint8_t *) discaddr);
-      break;
-    case DDS_SOP_VAL_2BY:
-      disc = *((uint16_t *) discaddr);
-      break;
-    case DDS_SOP_VAL_4BY:
-      disc = *((uint32_t *) discaddr);
-      break;
-    case DDS_SOP_VAL_ENU:
-      disc = dds_stream_enum_value_image (&insn, *((uint32_t *) discaddr));
-      break;
-    case DDS_SOP_VAL_BMK:
-      switch (DDS_OP_TYPE_SZ (insn))
-      {
-        case 1u: disc = *((uint8_t *) discaddr); break;
-        case 2u: disc = *((uint16_t *) discaddr); break;
-        case 4u: disc = *((uint32_t *) discaddr); break;
-        default: /* case 8u: */ disc = (uint32_t) *((uint64_t *) discaddr); break; // FIXME: 64-bit bitmask
-      }
-      break;
-    default: abort(); break;
-  }
+  if (!union_has_serialized_case (insn, cdr_kind))
+    return ops + DDS_OP_ADR_JMP (ops[3]);
+
+  const uint64_t disc = load_union_discriminant (discaddr, insn);
   uint32_t const * const jeq_op = find_union_case (ops, disc);
   ops += DDS_OP_ADR_JMP (ops[3]);
   if (jeq_op)
@@ -6645,7 +6963,8 @@ static const uint32_t *dds_stream_free_sample_uni (char * restrict discaddr, cha
         *((wchar_t **) valaddr) = NULL;
         break;
       case DDS_SOP_VAL_UNI: case DDS_SOP_VAL_STU: case DDS_SOP_VAL_SEQ: case DDS_SOP_VAL_BSQ: case DDS_SOP_VAL_ARR: case DDS_SOP_VAL_BMK:
-        dds_stream_free_sample (valaddr, allocator, jeq_op + DDS_OP_ADR_JSR (jeq_op[0]));
+        stream_free_sample (valaddr, allocator, jeq_op + DDS_OP_ADR_JSR (jeq_op[0]),
+            op_type_external (jeq_op[0]) ? CDR_KIND_DATA : cdr_kind, key_scope_for_type (subtype));
         break;
       case DDS_SOP_VAL_EXT:
         abort (); /* not supported */
@@ -6656,17 +6975,21 @@ static const uint32_t *dds_stream_free_sample_uni (char * restrict discaddr, cha
     if (op_type_external (jeq_op[0]))
     {
       allocator->free (valaddr);
-      valaddr = NULL;
+      *(void **) (baseaddr + jeq_op[2]) = NULL;
     }
   }
 no_ext_member:
   return ops;
 }
 
-static const uint32_t *dds_stream_free_sample_plc (char * restrict addr, const struct dds_cdrstream_allocator *allocator, const uint32_t *ops)
+static const uint32_t *dds_stream_free_sample_plc (char * restrict addr, const struct dds_cdrstream_allocator *allocator, const uint32_t *ops, enum cdr_data_kind cdr_kind, enum cdr_member_scope scope)
 {
   if (op_is_union_adr (*ops))
-    return dds_stream_free_sample_uni (addr + ops[1], addr, allocator, ops, *ops);
+  {
+    if (cdr_kind != CDR_KIND_DATA && !member_is_selected_key (*ops, scope))
+      return dds_stream_skip_adr_insns (*ops, ops);
+    return dds_stream_free_sample_uni (addr + ops[1], addr, allocator, ops, *ops, cdr_kind);
+  }
 
   uint32_t insn;
   while ((insn = *ops) != DDS_OP_RTS)
@@ -6679,10 +7002,10 @@ static const uint32_t *dds_stream_free_sample_plc (char * restrict addr, const s
         if (flags & DDS_OP_FLAG_BASE)
         {
           assert (DDS_OP (plm_ops[0]) == DDS_OP_PLC);
-          (void) dds_stream_free_sample_plc (addr, allocator, plm_ops + 1);
+          (void) dds_stream_free_sample_plc (addr, allocator, plm_ops + 1, cdr_kind, scope);
         }
         else
-          dds_stream_free_sample (addr, allocator, plm_ops);
+          stream_free_sample (addr, allocator, plm_ops, cdr_kind, CDR_FIELDS);
         ops += 2;
         break;
       }
@@ -6694,7 +7017,7 @@ static const uint32_t *dds_stream_free_sample_plc (char * restrict addr, const s
   return ops;
 }
 
-static const uint32_t *stream_free_sample_adr_nonexternal (uint32_t insn, void * restrict addr, void * restrict data, const struct dds_cdrstream_allocator *allocator, const uint32_t *ops)
+static const uint32_t *stream_free_sample_adr_nonexternal (uint32_t insn, void * restrict addr, void * restrict data, const struct dds_cdrstream_allocator *allocator, const uint32_t *ops, enum cdr_data_kind cdr_kind)
 {
   assert (DDS_OP (insn) == DDS_OP_ADR);
 
@@ -6715,13 +7038,13 @@ static const uint32_t *stream_free_sample_adr_nonexternal (uint32_t insn, void *
     }
     case DDS_SOP_VAL_BST: case DDS_SOP_VAL_BWSTR: case DDS_SOP_VAL_ENU: ops += 3; break;
     case DDS_SOP_VAL_BMK: ops += 4; break;
-    case DDS_SOP_VAL_SEQ: case DDS_SOP_VAL_BSQ: ops = dds_stream_free_sample_seq (addr, allocator, ops, insn); break;
-    case DDS_SOP_VAL_ARR: ops = dds_stream_free_sample_arr (addr, allocator, ops, insn); break;
-    case DDS_SOP_VAL_UNI: ops = dds_stream_free_sample_uni (addr, data, allocator, ops, insn); break;
+    case DDS_SOP_VAL_SEQ: case DDS_SOP_VAL_BSQ: ops = dds_stream_free_sample_seq (addr, allocator, ops, insn, cdr_kind); break;
+    case DDS_SOP_VAL_ARR: ops = dds_stream_free_sample_arr (addr, allocator, ops, insn, cdr_kind); break;
+    case DDS_SOP_VAL_UNI: ops = dds_stream_free_sample_uni (addr, data, allocator, ops, insn, cdr_kind); break;
     case DDS_SOP_VAL_EXT: {
       const uint32_t *jsr_ops = ops + DDS_OP_ADR_JSR (ops[2]);
       const uint32_t jmp = DDS_OP_ADR_JMP (ops[2]);
-      dds_stream_free_sample (addr, allocator, jsr_ops);
+      stream_free_sample (addr, allocator, jsr_ops, cdr_kind, key_scope_for_value (cdr_kind, jsr_ops));
       ops += jmp ? jmp : 3;
       break;
     }
@@ -6733,13 +7056,13 @@ static const uint32_t *stream_free_sample_adr_nonexternal (uint32_t insn, void *
   return ops;
 }
 
-static const uint32_t *stream_free_sample_adr (uint32_t insn, void * restrict data, const struct dds_cdrstream_allocator *allocator, const uint32_t *ops)
+static const uint32_t *stream_free_sample_adr (uint32_t insn, void * restrict data, const struct dds_cdrstream_allocator *allocator, const uint32_t *ops, enum cdr_data_kind cdr_kind)
 {
   assert (DDS_OP (insn) == DDS_OP_ADR);
   if (!op_type_external (insn))
   {
     void *addr = (char *) data + ops[1];
-    ops = stream_free_sample_adr_nonexternal (insn, addr, data, allocator, ops);
+    ops = stream_free_sample_adr_nonexternal (insn, addr, data, allocator, ops, cdr_kind);
   }
   else
   {
@@ -6751,7 +7074,8 @@ static const uint32_t *stream_free_sample_adr (uint32_t insn, void * restrict da
     }
     else
     {
-      ops = stream_free_sample_adr_nonexternal (insn, addr, data, allocator, ops);
+      /* The external object is being released, including all storage it owns. */
+      ops = stream_free_sample_adr_nonexternal (insn, addr, data, allocator, ops, CDR_KIND_DATA);
       allocator->free (*ext_addr);
       *ext_addr = NULL;
     }
@@ -6759,7 +7083,7 @@ static const uint32_t *stream_free_sample_adr (uint32_t insn, void * restrict da
   return ops;
 }
 
-void dds_stream_free_sample (void *data, const struct dds_cdrstream_allocator *allocator, const uint32_t *ops)
+static void stream_free_sample (void *data, const struct dds_cdrstream_allocator *allocator, const uint32_t *ops, enum cdr_data_kind cdr_kind, enum cdr_member_scope scope)
 {
   uint32_t insn;
   while ((insn = *ops) != DDS_OP_RTS)
@@ -6767,10 +7091,13 @@ void dds_stream_free_sample (void *data, const struct dds_cdrstream_allocator *a
     switch (DDS_OP (insn))
     {
       case DDS_SOP_ADR:
-        ops = stream_free_sample_adr (insn, data, allocator, ops);
+        if (cdr_kind != CDR_KIND_DATA && !member_is_selected_key (insn, scope))
+          ops = dds_stream_skip_adr_insns (insn, ops);
+        else
+          ops = stream_free_sample_adr (insn, data, allocator, ops, cdr_kind);
         break;
       case DDS_SOP_JSR:
-        dds_stream_free_sample (data, allocator, ops + DDS_OP_JUMP (insn));
+        stream_free_sample (data, allocator, ops + DDS_OP_JUMP (insn), cdr_kind, scope);
         ops++;
         break;
       case DDS_SOP_RTS: case DDS_SOP_JEQ: case DDS_SOP_JEQ4: case DDS_SOP_KOF: case DDS_SOP_PLM: case DDS_SOP_MID:
@@ -6780,10 +7107,20 @@ void dds_stream_free_sample (void *data, const struct dds_cdrstream_allocator *a
         ops++;
         break;
       case DDS_SOP_PLC:
-        ops = dds_stream_free_sample_plc (data, allocator, ops + 1);
+        ops = dds_stream_free_sample_plc (data, allocator, ops + 1, cdr_kind, scope);
         break;
     }
   }
+}
+
+void dds_stream_free_sample (void *data, const struct dds_cdrstream_allocator *allocator, const uint32_t *ops)
+{
+  stream_free_sample (data, allocator, ops, CDR_KIND_DATA, CDR_FIELDS);
+}
+
+void dds_stream_free_key (void *data, const struct dds_cdrstream_allocator *allocator, const uint32_t *ops)
+{
+  stream_free_sample (data, allocator, ops, CDR_KIND_KEY, CDR_FIELDS);
 }
 
 /*******************************************************************************************
@@ -6961,7 +7298,7 @@ static void dds_stream_extract_keyBE_from_key_prim_op (dds_istream_t *is, restri
         default: abort ();
       }
       break;
-    case DDS_SOP_VAL_STR: case DDS_SOP_VAL_WSTR: {
+    case DDS_SOP_VAL_STR: {
       uint32_t sz = dds_is_get4 (is);
       dds_os_put4BE (os, allocator, sz);
       dds_os_put_bytes_base (&os->x, allocator, is->m_buffer + is->m_index, sz);
@@ -6977,12 +7314,15 @@ static void dds_stream_extract_keyBE_from_key_prim_op (dds_istream_t *is, restri
       is->m_index += srcsz;
       break;
     }
-    case DDS_SOP_VAL_BWSTR: {
-      const uint32_t maxsz = 2 * (ops[2] - 1); // maxsz includes L'\0', CDR excludes it
+    case DDS_SOP_VAL_WSTR: case DDS_SOP_VAL_BWSTR: {
+      // The bound includes the in-memory terminator. CDR carries a byte count without it.
+      const uint32_t maxsz = DDS_OP_TYPE (insn) == DDS_SOP_VAL_BWSTR ? 2 * (ops[2] - 1) : UINT32_MAX;
       const uint32_t srcsz = dds_is_get4 (is); // string length remains unpatched
       const uint32_t dstsz = (srcsz <= maxsz) ? srcsz : (tryconstruct_mode (insn, false) == TC_TRIM) ? maxsz : 0;
       dds_os_put4BE (os, allocator, dstsz);
-      dds_os_put_bytes_base (&os->x, allocator, is->m_buffer + is->m_index, dstsz);
+      dds_cdr_resize (&os->x, allocator, dstsz);
+      dds_stream_swap_copy (os->x.m_buffer + os->x.m_index, is->m_buffer + is->m_index, 2, dstsz / 2);
+      os->x.m_index += dstsz;
       is->m_index += srcsz;
       break;
     }
@@ -7039,9 +7379,8 @@ static void dds_stream_extract_keyBE_from_key_prim_op (dds_istream_t *is, restri
 #endif
 
 ddsrt_nonnull ((1))
-static void dds_stream_extract_key_from_data_skip_subtype (dds_istream_t *is, uint32_t num, uint32_t insn, enum dds_stream_typecode subtype, const uint32_t *subops)
+static void dds_stream_skip_subtype (dds_istream_t *is, uint32_t num, uint32_t insn, enum dds_stream_typecode subtype, const uint32_t *subops, enum cdr_data_kind cdr_kind)
 {
-  assert (subops != NULL || DDS_OP (insn) == DDS_OP_ADR);
   switch (subtype)
   {
     case DDS_SOP_VAL_BLN: case DDS_SOP_VAL_1BY: case DDS_SOP_VAL_2BY: case DDS_SOP_VAL_4BY: case DDS_SOP_VAL_8BY: case DDS_SOP_VAL_WCHAR: case DDS_SOP_VAL_16BY: {
@@ -7051,11 +7390,7 @@ static void dds_stream_extract_key_from_data_skip_subtype (dds_istream_t *is, ui
       break;
     }
     case DDS_SOP_VAL_ENU: case DDS_SOP_VAL_BMK: {
-      /* Get size of enumerated type: bitmask in union (JEQ4) is a special case, because the
-         bitmask definition is in the serializer instructions after the union case instructions,
-         so we need to get the size from subops[0] for a bitmask. Enums are defined inline in
-         the union case instructions, so we'll use insn to get the size of an enum type. */
-      const uint32_t elem_size = DDS_OP_TYPE_SZ (DDS_OP (insn) == DDS_OP_JEQ4 && subtype == DDS_SOP_VAL_BMK ? subops[0] : insn);
+      const uint32_t elem_size = DDS_OP_TYPE_SZ (insn);
       dds_cdr_alignto (is, dds_cdr_get_align (is->m_xcdr_version, elem_size));
       is->m_index += num * elem_size;
       break;
@@ -7070,9 +7405,10 @@ static void dds_stream_extract_key_from_data_skip_subtype (dds_istream_t *is, ui
       break;
     }
     case DDS_SOP_VAL_SEQ: case DDS_SOP_VAL_BSQ: case DDS_SOP_VAL_ARR: case DDS_SOP_VAL_UNI: case DDS_SOP_VAL_STU: {
-      uint32_t remain = UINT32_MAX;
+      if (*subops == DDS_OP_RTS)
+        break;
       for (uint32_t i = 0; i < num; i++)
-        dds_stream_extract_key_from_data1 (is, NULL, &dds_cdrstream_default_allocator, &static_empty_mid_table, subops, false, remain, &remain);
+        dds_stream_skip_data (is, subops, cdr_kind, key_scope_for_type (subtype));
       break;
     }
     case DDS_SOP_VAL_EXT: {
@@ -7083,7 +7419,7 @@ static void dds_stream_extract_key_from_data_skip_subtype (dds_istream_t *is, ui
 }
 
 ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
-static const uint32_t *dds_stream_extract_key_from_data_skip_array (dds_istream_t *is, const uint32_t *ops)
+static const uint32_t *dds_stream_skip_array (dds_istream_t *is, const uint32_t *ops, enum cdr_data_kind cdr_kind)
 {
   const uint32_t insn = *ops;
   assert (DDS_OP_TYPE (insn) == DDS_SOP_VAL_ARR);
@@ -7097,14 +7433,14 @@ static const uint32_t *dds_stream_extract_key_from_data_skip_array (dds_istream_
     is->m_index += sz;
   }
   else if (type_has_subtype_or_members (subtype))
-    dds_stream_extract_key_from_data_skip_subtype (is, num, insn, subtype, ops + DDS_OP_ADR_JSR (ops[3]));
+    dds_stream_skip_subtype (is, num, insn, subtype, ops + DDS_OP_ADR_JSR (ops[3]), cdr_kind);
   else
-    dds_stream_extract_key_from_data_skip_subtype (is, num, insn, subtype, NULL);
+    dds_stream_skip_subtype (is, num, insn, subtype, NULL, cdr_kind);
   return skip_array_insns (ops);
 }
 
 ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
-static const uint32_t *dds_stream_extract_key_from_data_skip_sequence (dds_istream_t *is, const uint32_t *ops)
+static const uint32_t *dds_stream_skip_sequence (dds_istream_t *is, const uint32_t *ops, enum cdr_data_kind cdr_kind)
 {
   const uint32_t insn = *ops;
   uint32_t bound_op = seq_is_bounded (DDS_OP_TYPE (insn)) ? 1 : 0;
@@ -7122,110 +7458,117 @@ static const uint32_t *dds_stream_extract_key_from_data_skip_sequence (dds_istre
     if (num > 0)
     {
       if (type_has_subtype_or_members (subtype))
-        dds_stream_extract_key_from_data_skip_subtype (is, num, insn, subtype, ops + DDS_OP_ADR_JSR (ops[3 + bound_op]));
+        dds_stream_skip_subtype (is, num, insn, subtype, ops + DDS_OP_ADR_JSR (ops[3 + bound_op]), cdr_kind);
       else
-        dds_stream_extract_key_from_data_skip_subtype (is, num, insn, subtype, NULL);
+        dds_stream_skip_subtype (is, num, insn, subtype, NULL, cdr_kind);
     }
   }
   return skip_sequence_insns (ops);
 }
 
 ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
-static const uint32_t *dds_stream_extract_key_from_data_skip_union (dds_istream_t *is, const uint32_t *ops, bool mutable_union)
+static const uint32_t *dds_stream_skip_union (dds_istream_t *is, const uint32_t *ops, enum cdr_data_kind cdr_kind)
 {
   const uint32_t insn = *ops;
   assert (DDS_OP_TYPE (insn) == DDS_SOP_VAL_UNI);
-  if (mutable_union)
-  {
-    if (is->m_xcdr_version == DDSI_RTPS_CDR_ENC_VERSION_2)
-    {
-      const uint32_t pl_sz = dds_is_get4 (is);
-      is->m_index += pl_sz;
-    }
-    else
-    {
-      uint32_t param_mid, param_len;
-      while (stream_read_xcdr1_paramheader (is, &param_mid, &param_len))
-        is->m_index += param_len;
-    }
-    return ops + DDS_OP_ADR_JMP (ops[3]);
-  }
   const uint64_t disc = read_union_discriminant (is, insn);
-  uint32_t const * const jeq_op = find_union_case (ops, disc);
-  if (jeq_op)
-    dds_stream_extract_key_from_data_skip_subtype (is, 1, jeq_op[0], DDS_JEQ_TYPE (jeq_op[0]), jeq_op + DDS_OP_ADR_JSR (jeq_op[0]));
+  if (union_has_serialized_case (insn, cdr_kind))
+  {
+    const uint32_t *jeq_op = find_union_case (ops, disc);
+    if (jeq_op)
+    {
+      const enum dds_stream_typecode type = DDS_JEQ_TYPE (jeq_op[0]);
+      // Bitmask arms also carry their wire size in a separate instruction.
+      if (type_has_subtype_or_members (type) || type == DDS_SOP_VAL_BMK)
+        dds_stream_skip_data (is, jeq_op + DDS_OP_ADR_JSR (jeq_op[0]), cdr_kind, key_scope_for_type (type));
+      else
+        dds_stream_skip_subtype (is, 1, jeq_op[0], type, NULL, cdr_kind);
+    }
+  }
   return ops + DDS_OP_ADR_JMP (ops[3]);
 }
 
 ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
-static const uint32_t *dds_stream_extract_key_from_data_skip_pl (dds_istream_t *is, const uint32_t *ops)
+static const uint32_t *dds_stream_skip_member (dds_istream_t *is, const uint32_t *ops, enum cdr_data_kind cdr_kind, enum cdr_member_scope scope)
 {
-  if (is->m_xcdr_version == DDSI_RTPS_CDR_ENC_VERSION_1)
+  const uint32_t insn = *ops;
+  if (cdr_kind != CDR_KIND_DATA && !member_is_selected_key (insn, scope))
+    return dds_stream_skip_adr_insns (insn, ops);
+  if (op_type_optional (insn))
   {
-    uint32_t param_mid, param_len;
-    while (stream_read_xcdr1_paramheader (is, &param_mid, &param_len))
+    uint32_t param_len;
+    if (!stream_is_member_present (is, &param_len) || is->m_xcdr_version == DDSI_RTPS_CDR_ENC_VERSION_1)
     {
-      // forward index in CDR by param_len
       is->m_index += param_len;
+      return dds_stream_skip_adr_insns (insn, ops);
     }
   }
-  else
-  {
-    /* read DHEADER and skip bytes in input */
-    uint32_t pl_sz = dds_is_get4 (is);
-    is->m_index += pl_sz;
-  }
 
-  /* skip all PLM-memberid pairs */
-  while (ops[0] != DDS_OP_RTS)
-    ops += 2;
-
-  return ops;
-}
-
-ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
-static const uint32_t *dds_stream_extract_key_from_data_skip_plc (dds_istream_t *is, const uint32_t *ops)
-{
-  if (op_is_union_adr (*ops))
-    return dds_stream_extract_key_from_data_skip_union (is, ops, true);
-  else
-    return dds_stream_extract_key_from_data_skip_pl (is, ops);
-}
-
-ddsrt_attribute_warn_unused_result ddsrt_nonnull ((1, 2))
-static const uint32_t *dds_stream_extract_key_from_data_skip_adr (dds_istream_t *is, const uint32_t *ops, enum dds_stream_typecode type, bool mutable_union)
-{
+  const enum dds_stream_typecode type = DDS_OP_TYPE (insn);
   switch (type)
   {
     case DDS_SOP_VAL_BLN: case DDS_SOP_VAL_1BY: case DDS_SOP_VAL_2BY: case DDS_SOP_VAL_4BY: case DDS_SOP_VAL_8BY: case DDS_SOP_VAL_WCHAR: case DDS_SOP_VAL_16BY:
-    case DDS_SOP_VAL_STR: case DDS_SOP_VAL_BST:
-    case DDS_SOP_VAL_WSTR: case DDS_SOP_VAL_BWSTR:
+    case DDS_SOP_VAL_STR: case DDS_SOP_VAL_BST: case DDS_SOP_VAL_WSTR: case DDS_SOP_VAL_BWSTR:
     case DDS_SOP_VAL_ENU: case DDS_SOP_VAL_BMK:
-      dds_stream_extract_key_from_data_skip_subtype (is, 1, ops[0], type, NULL);
-      if (type == DDS_SOP_VAL_BST || type == DDS_SOP_VAL_BWSTR || type == DDS_SOP_VAL_ARR || type == DDS_SOP_VAL_ENU)
-        ops += 3;
-      else if (type == DDS_SOP_VAL_BMK)
-        ops += 4;
-      else
-        ops += 2;
+      dds_stream_skip_subtype (is, 1, insn, type, NULL, cdr_kind);
       break;
     case DDS_SOP_VAL_SEQ: case DDS_SOP_VAL_BSQ:
-      ops = dds_stream_extract_key_from_data_skip_sequence (is, ops);
-      break;
+      return dds_stream_skip_sequence (is, ops, cdr_kind);
     case DDS_SOP_VAL_ARR:
-      ops = dds_stream_extract_key_from_data_skip_array (is, ops);
-      break;
+      return dds_stream_skip_array (is, ops, cdr_kind);
     case DDS_SOP_VAL_UNI:
-      ops = dds_stream_extract_key_from_data_skip_union (is, ops, mutable_union);
+      return dds_stream_skip_union (is, ops, cdr_kind);
+    case DDS_SOP_VAL_EXT: {
+      const uint32_t *jsr_ops = ops + DDS_OP_ADR_JSR (ops[2]);
+      if (op_type_base (insn) && op_is_dlc (jsr_ops[0]))
+        jsr_ops++;
+      dds_stream_skip_data (is, jsr_ops, cdr_kind, key_scope_for_value (cdr_kind, jsr_ops));
       break;
+    }
     case DDS_SOP_VAL_STU:
       abort (); /* op type STU only supported as subtype */
-      break;
-    case DDS_SOP_VAL_EXT:
-      abort (); /* handled by caller */
-      break;
   }
-  return ops;
+  return dds_stream_skip_adr_insns (insn, ops);
+}
+
+static void dds_stream_skip_data (dds_istream_t *is, const uint32_t *ops, enum cdr_data_kind cdr_kind, enum cdr_member_scope scope)
+{
+  if (cdr_kind == CDR_KIND_KEYHASH)
+    ops = keyhash_union_body (ops);
+  uint32_t insn;
+  while ((insn = *ops) != DDS_OP_RTS)
+  {
+    switch (DDS_OP (insn))
+    {
+      case DDS_SOP_ADR:
+        ops = dds_stream_skip_member (is, ops, cdr_kind, scope);
+        break;
+      case DDS_SOP_JSR:
+        dds_stream_skip_data (is, ops + DDS_OP_JUMP (insn), cdr_kind, scope);
+        ops++;
+        break;
+      case DDS_SOP_DLC: case DDS_SOP_PLC:
+        if (is->m_xcdr_version == DDSI_RTPS_CDR_ENC_VERSION_2)
+        {
+          const uint32_t size = dds_is_get4 (is);
+          is->m_index += size;
+        }
+        else if (DDS_OP (insn) == DDS_SOP_PLC)
+        {
+          uint32_t param_len;
+          while (stream_read_xcdr1_paramheader (is, NULL, &param_len))
+            is->m_index += param_len;
+        }
+        else
+        {
+          // An XCDR1 appendable value occupies the rest of its enclosing stream.
+          is->m_index = is->m_size;
+        }
+        return;
+      case DDS_SOP_RTS: case DDS_SOP_JEQ: case DDS_SOP_JEQ4: case DDS_SOP_KOF: case DDS_SOP_PLM: case DDS_SOP_MID:
+        abort ();
+    }
+  }
 }
 
 /*******************************************************************************************
@@ -7246,7 +7589,7 @@ void dds_stream_read_sample (dds_istream_t *is, void *data, const struct dds_cdr
   }
   else
   {
-    (void) dds_stream_read_impl (is, data, allocator, &desc->member_ids, desc->ops.ops, false, CDR_KIND_DATA, SAMPLE_DATA_INITIALIZED);
+    (void) dds_stream_read_impl (is, data, allocator, &desc->member_ids, desc->ops.ops, CDR_FIELDS, CDR_KIND_DATA, SAMPLE_DATA_INITIALIZED);
   }
 }
 
@@ -7257,7 +7600,7 @@ static void dds_stream_read_key_impl (dds_istream_t *is, char *sample, const str
   assert (key_optimized_allowed (insn));
 
   if (op_type_external (insn))
-    dds_stream_alloc_external (ops, insn, &dst, allocator, &sample_state);
+    dds_stream_alloc_external (ops, insn, &dst, allocator, CDR_KIND_KEY, &sample_state);
 
   switch (DDS_OP_TYPE (insn))
   {
@@ -7341,11 +7684,21 @@ static void dds_stream_read_key_impl (dds_istream_t *is, char *sample, const str
 
 void dds_stream_read_key (dds_istream_t *is, char *sample, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc *desc)
 {
-  if (desc->flagset & DDS_TOPIC_KEY_USE_REGULAR)
+  if (desc->member_ids.op0 == NULL)
+  {
+    struct dds_cdrstream_desc tmp;
+    if (prepare_standalone_keys (&tmp, desc, allocator))
+    {
+      dds_stream_read_key (is, sample, allocator, &tmp);
+      fini_standalone_keys (&tmp, allocator);
+    }
+    return;
+  }
+  if ((desc->flagset & DDS_TOPIC_KEY_USE_REGULAR) || desc->member_ids.has_empty_key_external)
   {
     /* For key fields that need key-mode traversal, use the regular read
        functions. */
-    (void) dds_stream_read_impl (is, sample, allocator, &desc->member_ids, desc->ops.ops, false, CDR_KIND_KEY, SAMPLE_DATA_INITIALIZED);
+    (void) dds_stream_read_impl (is, sample, allocator, &desc->member_ids, desc->ops.ops, CDR_FIELDS, CDR_KIND_KEY, SAMPLE_DATA_INITIALIZED);
   }
   else
   {
@@ -7372,6 +7725,147 @@ void dds_stream_read_key (dds_istream_t *is, char *sample, const struct dds_cdrs
       }
     }
   }
+}
+
+/* A KOF names a leaf. Required external structs without a leaf still need
+   native storage, including when several such structs are nested. Keys inside
+   collection elements and union arms are already handled by their value reader. */
+static void materialize_key_externals (const uint32_t *ops, char *sample, const struct dds_cdrstream_allocator *allocator)
+{
+  while (*ops != DDS_OP_RTS)
+  {
+    switch (DDS_OP (*ops))
+    {
+      case DDS_SOP_DLC: case DDS_SOP_PLC:
+        ops++;
+        break;
+      case DDS_SOP_PLM:
+        materialize_key_externals (ops + DDS_OP_ADR_PLM (*ops), sample, allocator);
+        ops += 2;
+        break;
+      case DDS_SOP_JSR:
+        materialize_key_externals (ops + DDS_OP_JUMP (*ops), sample, allocator);
+        ops++;
+        break;
+      case DDS_SOP_ADR:
+        if ((*ops & DDS_OP_FLAG_KEY) && DDS_OP_TYPE (*ops) == DDS_SOP_VAL_EXT)
+        {
+          void *addr = sample + ops[1];
+          if (op_type_external (*ops))
+          {
+            enum sample_data_state state = SAMPLE_DATA_INITIALIZED;
+            dds_stream_alloc_external (ops, *ops, &addr, allocator, CDR_KIND_KEY, &state);
+          }
+          materialize_key_externals (ops + DDS_OP_ADR_JSR (ops[2]), addr, allocator);
+        }
+        ops = dds_stream_skip_adr_insns (*ops, ops);
+        break;
+      default:
+        abort ();
+    }
+  }
+}
+
+/* Follow a key-offset path to the containing C aggregate. Several key fields
+   can share an external aggregate, whose other members must remain zeroed. */
+static const uint32_t *keyhash_member (const struct dds_cdrstream_desc *desc, uint32_t i, char **base, const struct dds_cdrstream_allocator *allocator)
+{
+  const uint32_t *op = desc->ops.ops + desc->keys.keys[i].ops_offs;
+  if (DDS_OP (*op) == DDS_SOP_KOF)
+  {
+    const uint16_t n = DDS_OP_LENGTH (*op);
+    const uint32_t *offsets = op + 1;
+    assert (n > 0);
+    op = desc->ops.ops + offsets[0];
+    for (uint16_t j = 1; j < n; j++)
+    {
+      assert (DDS_OP (*op) == DDS_SOP_ADR && DDS_OP_TYPE (*op) == DDS_SOP_VAL_EXT);
+      *base += op[1];
+      if (op_type_external (*op))
+      {
+        /* The slot starts null. Reuse the aggregate if an earlier key field allocated it. */
+        enum sample_data_state state = SAMPLE_DATA_INITIALIZED;
+        void *addr = *base;
+        dds_stream_alloc_external (op, *op, &addr, allocator, CDR_KIND_KEY, &state);
+        *base = addr;
+      }
+      op = op + DDS_OP_ADR_JSR (op[2]) + offsets[j];
+    }
+  }
+  assert (DDS_OP (*op) == DDS_SOP_ADR && DDS_OP_TYPE (*op) != DDS_SOP_VAL_EXT);
+  return op;
+}
+
+bool dds_stream_read_keyhash (const unsigned char keyhash[DDS_FIXED_KEY_MAX_SIZE], void *sample, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc *desc, uint32_t flags)
+{
+  if (desc->member_ids.op0 == NULL)
+  {
+    struct dds_cdrstream_desc tmp;
+    if (!prepare_standalone_keys (&tmp, desc, allocator))
+      return false;
+    const bool ret = dds_stream_read_keyhash (keyhash, sample, allocator, &tmp, flags);
+    fini_standalone_keys (&tmp, allocator);
+    return ret;
+  }
+  if (!(desc->flagset & DDS_TOPIC_FIXED_KEY_XCDR2_KEYHASH) || desc->member_ids.keyhash_order_unknown)
+    return false;
+
+  union { unsigned char data[DDS_FIXED_KEY_MAX_SIZE]; uint32_t align; } buf;
+  memcpy (buf.data, keyhash, sizeof (buf.data));
+  uint32_t empty_sequence_budget = KEYHASH_EMPTY_SEQUENCE_BYTES;
+  const enum cdr_data_kind cdr_kind = desc->member_ids.keyhash_needs_projection ? CDR_KIND_KEYHASH : CDR_KIND_KEY;
+  const struct normalize_state st = {
+    .data = buf.data,
+    .size = sizeof (buf.data),
+    .bswap = DDSRT_ENDIAN != DDSRT_BIG_ENDIAN,
+    .max_align_lg2 = 2,
+    .xcdr_version = DDSI_RTPS_CDR_ENC_VERSION_2,
+    .cdr_kind = cdr_kind,
+    .normalize_flags = flags,
+    .empty_sequence_budget = &empty_sequence_budget,
+    .mid_table = &desc->member_ids
+#ifndef NDEBUG
+    , .stack_witness = &st
+#endif
+  };
+  uint32_t off = 0;
+  for (uint32_t i = 0; i < desc->keys.nkeys; i++)
+  {
+    char *base = sample;
+    const uint32_t *op = keyhash_member (desc, i, &base, allocator);
+    const uint32_t start = off;
+    const uint32_t *next_op = op;
+    if (stream_normalize_adr_impl (&st, &off, &next_op) != DDS_STREAM_NORMALIZE_SUCCESS)
+      return false;
+
+    dds_istream_t is;
+    dds_istream_init_well_formed (&is, off, buf.data, DDSI_RTPS_CDR_ENC_VERSION_2);
+    is.m_index = start;
+    op = dds_stream_read_adr (*op, &is, base, allocator, &desc->member_ids, op, op_is_union_adr (*op) ? CDR_SELECTED_UNION : CDR_PL_MEMBER, cdr_kind, SAMPLE_DATA_INITIALIZED);
+    if (op != next_op || is.m_index != off)
+      return false;
+  }
+
+  /* Normalization can coerce a wire value (e.g. a boolean) or skip padding.
+     Accept the result only if it identifies precisely the supplied KeyHash. */
+  dds_ostreamBE_t os;
+  dds_ostreamBE_init (&os, allocator, sizeof (buf.data), DDSI_RTPS_CDR_ENC_VERSION_2);
+  if (os.x.m_buffer == NULL)
+    return false;
+  memset (os.x.m_buffer, 0, sizeof (buf.data));
+  const bool valid = dds_stream_write_keyBE (&os, DDS_CDR_KEY_SERIALIZATION_KEYHASH, allocator, sample, desc)
+                     && os.x.m_index == off && memcmp (keyhash, os.x.m_buffer, sizeof (buf.data)) == 0;
+  dds_ostreamBE_fini (&os, allocator);
+  if (valid && desc->member_ids.has_empty_key_external)
+    materialize_key_externals (desc->ops.ops, sample, allocator);
+  return valid;
+}
+
+/* With no key offsets, the only possible key bytes are the headers of
+   appendable or mutable aggregates on the key path. */
+static bool key_sample_is_empty (const struct dds_cdrstream_desc *desc)
+{
+  return desc->keys.nkeys == 0 && !(desc->flagset & DDS_TOPIC_KEY_USE_REGULAR);
 }
 
 // Native endianness
@@ -7657,7 +8151,7 @@ static bool prtf_simple_array (char **buf, size_t *bufsize, dds_istream_t *is, u
 }
 
 ddsrt_attribute_warn_unused_result
-static const uint32_t *dds_stream_print_sample1 (char **buf, size_t *bufsize, dds_istream_t *is, const uint32_t *ops, bool add_braces, bool is_mutable_member, enum cdr_data_kind cdr_kind);
+static const uint32_t *dds_stream_print_sample1 (char **buf, size_t *bufsize, dds_istream_t *is, const uint32_t *ops, bool add_braces, enum cdr_member_scope scope, enum cdr_data_kind cdr_kind);
 
 ddsrt_attribute_warn_unused_result
 static const uint32_t *prtf_seq (char **buf, size_t *bufsize, dds_istream_t *is, const uint32_t *ops, uint32_t insn, enum cdr_data_kind cdr_kind)
@@ -7701,7 +8195,7 @@ static const uint32_t *prtf_seq (char **buf, size_t *bufsize, dds_istream_t *is,
         if (i > 0)
           if (!prtf (buf, bufsize, ","))
             return NULL;
-        if (dds_stream_print_sample1 (buf, bufsize, is, jsr_ops, subtype == DDS_SOP_VAL_STU, false, cdr_kind) == NULL)
+        if (dds_stream_print_sample1 (buf, bufsize, is, jsr_ops, subtype == DDS_SOP_VAL_STU, key_scope_for_type (subtype), cdr_kind) == NULL)
           return NULL;
       }
       if (!prtf (buf, bufsize, "}"))
@@ -7747,7 +8241,7 @@ static const uint32_t *prtf_arr (char **buf, size_t *bufsize, dds_istream_t *is,
         if (i > 0)
           if (!prtf (buf, bufsize, ","))
             return NULL;
-        if (dds_stream_print_sample1 (buf, bufsize, is, jsr_ops, subtype == DDS_SOP_VAL_STU, false, cdr_kind) == NULL)
+        if (dds_stream_print_sample1 (buf, bufsize, is, jsr_ops, subtype == DDS_SOP_VAL_STU, key_scope_for_type (subtype), cdr_kind) == NULL)
           return NULL;
       }
       if (!prtf (buf, bufsize, "}"))
@@ -7772,7 +8266,7 @@ static bool prtf_union_case_value (char **buf, size_t *bufsize, dds_istream_t *i
     case DDS_SOP_VAL_STR: case DDS_SOP_VAL_BST: case DDS_SOP_VAL_WSTR: case DDS_SOP_VAL_BWSTR: case DDS_SOP_VAL_WCHAR: case DDS_SOP_VAL_16BY:
       return prtf_simple (buf, bufsize, is, valtype, DDS_OP_FLAGS (jeq_op[0]));
     case DDS_SOP_VAL_SEQ: case DDS_SOP_VAL_BSQ: case DDS_SOP_VAL_ARR: case DDS_SOP_VAL_UNI: case DDS_SOP_VAL_STU: case DDS_SOP_VAL_BMK:
-      return dds_stream_print_sample1 (buf, bufsize, is, jeq_op + DDS_OP_ADR_JSR (jeq_op[0]), valtype == DDS_SOP_VAL_STU, false, cdr_kind) != NULL;
+      return dds_stream_print_sample1 (buf, bufsize, is, jeq_op + DDS_OP_ADR_JSR (jeq_op[0]), valtype == DDS_SOP_VAL_STU, key_scope_for_type (valtype), cdr_kind) != NULL;
     case DDS_SOP_VAL_EXT: {
       abort (); /* not supported, use UNI instead */
       break;
@@ -7800,7 +8294,7 @@ static const uint32_t *prtf_mutable_uni_xcdr2 (char **buf, size_t *bufsize, dds_
   is1.m_index = next_off;
   ops += DDS_OP_ADR_JMP (ops[3]);
 
-  if (cdr_kind != CDR_KIND_KEY && is1.m_index < pl_end)
+  if (union_has_serialized_case (insn, cdr_kind) && is1.m_index < pl_end)
   {
     (void) stream_read_xcdr2_mmember_header (&is1, &m_id, &next_off);
     dds_istream_t member_is = is1;
@@ -7839,7 +8333,7 @@ static const uint32_t *prtf_mutable_uni_xcdr1 (char **buf, size_t *bufsize, dds_
     member_is.m_buffer += member_is.m_index;
     member_is.m_index = 0;
     member_is.m_size = param_len;
-    if (cdr_kind != CDR_KIND_KEY && jeq_op && !prtf_union_case_value (buf, bufsize, &member_is, jeq_op, cdr_kind))
+    if (union_has_serialized_case (insn, cdr_kind) && jeq_op && !prtf_union_case_value (buf, bufsize, &member_is, jeq_op, cdr_kind))
       return NULL;
     is->m_index += param_len;
     const bool have_extra_member = stream_read_xcdr1_paramheader (is, &param_mid, &param_len);
@@ -7865,7 +8359,7 @@ static const uint32_t *prtf_uni (char **buf, size_t *bufsize, dds_istream_t *is,
   if (!prtf (buf, bufsize, "%"PRIu64":", disc))
     return NULL;
   ops += DDS_OP_ADR_JMP (ops[3]);
-  if (cdr_kind == CDR_KIND_KEY)
+  if (!union_has_serialized_case (insn, cdr_kind))
     return ops;
   if (jeq_op && !prtf_union_case_value (buf, bufsize, is, jeq_op, cdr_kind))
     return NULL;
@@ -7873,15 +8367,14 @@ static const uint32_t *prtf_uni (char **buf, size_t *bufsize, dds_istream_t *is,
 }
 
 ddsrt_attribute_warn_unused_result
-static const uint32_t * dds_stream_print_adr (char **buf, size_t *bufsize, uint32_t insn, dds_istream_t *is, const uint32_t *ops, bool is_mutable_member, enum cdr_data_kind cdr_kind)
+static const uint32_t * dds_stream_print_adr (char **buf, size_t *bufsize, uint32_t insn, dds_istream_t *is, const uint32_t *ops, enum cdr_member_scope scope, enum cdr_data_kind cdr_kind)
 {
-  const bool is_key = (insn & DDS_OP_FLAG_KEY);
-  if (cdr_kind == CDR_KIND_KEY && !is_key)
+  if (cdr_kind != CDR_KIND_DATA && !member_is_selected_key (insn, scope))
     return dds_stream_skip_adr_insns (insn, ops);
 
   dds_istream_t is1 = *is;
   uint32_t param_len = 0;
-  if (op_type_optional (insn) && !is_mutable_member)
+  if (op_type_optional (insn) && scope != CDR_PL_MEMBER)
   {
     if (!stream_is_member_present (&is1, &param_len))
     {
@@ -7931,7 +8424,7 @@ static const uint32_t * dds_stream_print_adr (char **buf, size_t *bufsize, uint3
       /* skip DLC instruction for base type, DHEADER is not in the data for base types */
       if (op_type_base (insn) && op_is_dlc (jsr_ops[0]))
         jsr_ops++;
-      if (dds_stream_print_sample1 (buf, bufsize, &is1, jsr_ops, true, false, cdr_kind) == NULL)
+      if (dds_stream_print_sample1 (buf, bufsize, &is1, jsr_ops, true, key_scope_for_value (cdr_kind, jsr_ops), cdr_kind) == NULL)
         return NULL;
       ops += jmp ? jmp : 3;
       break;
@@ -7941,7 +8434,7 @@ static const uint32_t * dds_stream_print_adr (char **buf, size_t *bufsize, uint3
       break;
   }
 
-  if (is->m_xcdr_version == DDSI_RTPS_CDR_ENC_VERSION_1 && op_type_optional (insn) && !is_mutable_member)
+  if (is->m_xcdr_version == DDSI_RTPS_CDR_ENC_VERSION_1 && op_type_optional (insn) && scope != CDR_PL_MEMBER)
     is->m_index += param_len;
   else
     is->m_index = is1.m_index;
@@ -7950,7 +8443,7 @@ static const uint32_t * dds_stream_print_adr (char **buf, size_t *bufsize, uint3
 }
 
 ddsrt_attribute_warn_unused_result
-static const uint32_t *prtf_delimited_impl (char **buf, size_t *bufsize, uint32_t delimited_sz, dds_istream_t *is, const uint32_t *ops, enum cdr_data_kind cdr_kind)
+static const uint32_t *prtf_delimited_impl (char **buf, size_t *bufsize, uint32_t delimited_sz, dds_istream_t *is, const uint32_t *ops, enum cdr_data_kind cdr_kind, enum cdr_member_scope scope)
 {
   uint32_t delimited_offs = is->m_index, insn;
   bool needs_comma = false;
@@ -7965,11 +8458,11 @@ static const uint32_t *prtf_delimited_impl (char **buf, size_t *bufsize, uint32_
     {
       case DDS_SOP_ADR:
         /* skip fields that are not in serialized data for appendable type */
-        if ((ops = (is->m_index - delimited_offs < delimited_sz) ? dds_stream_print_adr (buf, bufsize, insn, is, ops, false, cdr_kind) : dds_stream_skip_adr_insns (insn, ops)) == NULL)
+        if ((ops = (is->m_index - delimited_offs < delimited_sz) ? dds_stream_print_adr (buf, bufsize, insn, is, ops, scope, cdr_kind) : dds_stream_skip_adr_insns (insn, ops)) == NULL)
           return NULL;
         break;
       case DDS_SOP_JSR:
-        if (dds_stream_print_sample1 (buf, bufsize, is, ops + DDS_OP_JUMP (insn), false, false, cdr_kind) == NULL)
+        if (dds_stream_print_sample1 (buf, bufsize, is, ops + DDS_OP_JUMP (insn), false, scope, cdr_kind) == NULL)
           return NULL;
         ops++;
         break;
@@ -7986,13 +8479,13 @@ static const uint32_t *prtf_delimited_impl (char **buf, size_t *bufsize, uint32_
 }
 
 ddsrt_attribute_warn_unused_result
-static const uint32_t *prtf_delimited (char **buf, size_t *bufsize, dds_istream_t *is, const uint32_t *ops, enum cdr_data_kind cdr_kind)
+static const uint32_t *prtf_delimited (char **buf, size_t *bufsize, dds_istream_t *is, const uint32_t *ops, enum cdr_data_kind cdr_kind, enum cdr_member_scope scope)
 {
   assert (is->m_xcdr_version == DDSI_RTPS_CDR_ENC_VERSION_2);
   uint32_t delimited_sz = dds_is_get4 (is);
   if (!prtf (buf, bufsize, "<%"PRIu32">", delimited_sz))
     return NULL;
-  return prtf_delimited_impl (buf, bufsize, delimited_sz, is, ops, cdr_kind);
+  return prtf_delimited_impl (buf, bufsize, delimited_sz, is, ops, cdr_kind, scope);
 }
 
 ddsrt_attribute_warn_unused_result
@@ -8014,7 +8507,7 @@ static bool prtf_plm (char **buf, size_t *bufsize, dds_istream_t *is, uint32_t m
     else if (ops[ops_csr + 1] == m_id)
     {
       *found = true;
-      cont = (dds_stream_print_sample1 (buf, bufsize, is, plm_ops, true, true, cdr_kind) != NULL);
+      cont = (dds_stream_print_sample1 (buf, bufsize, is, plm_ops, true, CDR_PL_MEMBER, cdr_kind) != NULL);
       break;
     }
     ops_csr += 2;
@@ -8106,10 +8599,14 @@ static const uint32_t *prtf_xcdr2_pl (char **buf, size_t *bufsize, dds_istream_t
 }
 
 ddsrt_attribute_warn_unused_result
-static const uint32_t *prtf_plc (char **buf, size_t *bufsize, dds_istream_t *is, const uint32_t *ops, enum cdr_data_kind cdr_kind)
+static const uint32_t *prtf_plc (char **buf, size_t *bufsize, dds_istream_t *is, const uint32_t *ops, enum cdr_data_kind cdr_kind, enum cdr_member_scope scope)
 {
   if (op_is_union_adr (*ops))
+  {
+    if (cdr_kind != CDR_KIND_DATA && !member_is_selected_key (*ops, scope))
+      return dds_stream_skip_adr_insns (*ops, ops);
     return prtf_uni (buf, bufsize, is, ops, *ops, true, cdr_kind);
+  }
   else if (is->m_xcdr_version == DDSI_RTPS_CDR_ENC_VERSION_2)
     return prtf_xcdr2_pl (buf, bufsize, is, ops, cdr_kind);
   else
@@ -8117,7 +8614,7 @@ static const uint32_t *prtf_plc (char **buf, size_t *bufsize, dds_istream_t *is,
 }
 
 ddsrt_attribute_warn_unused_result
-static const uint32_t * dds_stream_print_sample1 (char **buf, size_t *bufsize, dds_istream_t *is, const uint32_t *ops, bool add_braces, bool is_mutable_member, enum cdr_data_kind cdr_kind)
+static const uint32_t * dds_stream_print_sample1 (char **buf, size_t *bufsize, dds_istream_t *is, const uint32_t *ops, bool add_braces, enum cdr_member_scope scope, enum cdr_data_kind cdr_kind)
 {
   uint32_t insn;
   bool needs_comma = false;
@@ -8133,10 +8630,10 @@ static const uint32_t * dds_stream_print_sample1 (char **buf, size_t *bufsize, d
     switch (DDS_OP (insn))
     {
       case DDS_SOP_ADR:
-        ops = dds_stream_print_adr (buf, bufsize, insn, is, ops, is_mutable_member, cdr_kind);
+        ops = dds_stream_print_adr (buf, bufsize, insn, is, ops, scope, cdr_kind);
         break;
       case DDS_SOP_JSR:
-        if (dds_stream_print_sample1 (buf, bufsize, is, ops + DDS_OP_JUMP (insn), true, is_mutable_member, cdr_kind) == NULL)
+        if (dds_stream_print_sample1 (buf, bufsize, is, ops + DDS_OP_JUMP (insn), true, scope, cdr_kind) == NULL)
           return NULL;
         ops++;
         break;
@@ -8145,12 +8642,12 @@ static const uint32_t * dds_stream_print_sample1 (char **buf, size_t *bufsize, d
         break;
       case DDS_SOP_DLC:
         if (is->m_xcdr_version == DDSI_RTPS_CDR_ENC_VERSION_2)
-          ops = prtf_delimited (buf, bufsize, is, ops, cdr_kind);
+          ops = prtf_delimited (buf, bufsize, is, ops, cdr_kind, delimited_scope (scope));
         else
-          ops = prtf_delimited_impl (buf, bufsize, is->m_size, is, ops, cdr_kind);
+          ops = prtf_delimited_impl (buf, bufsize, is->m_size, is, ops, cdr_kind, delimited_scope (scope));
         break;
       case DDS_SOP_PLC:
-        ops = prtf_plc (buf, bufsize, is, ops + 1, cdr_kind);
+        ops = prtf_plc (buf, bufsize, is, ops + 1, cdr_kind, scope);
         break;
     }
   }
@@ -8165,16 +8662,28 @@ static const uint32_t * dds_stream_print_sample1 (char **buf, size_t *bufsize, d
 size_t dds_stream_print_sample (dds_istream_t *is, const struct dds_cdrstream_desc *desc, char *buf, size_t size)
 {
   DDSRT_WARNING_GNUC_OFF (unused-result)
-  (void) dds_stream_print_sample1 (&buf, &size, is, desc->ops.ops, true, false, CDR_KIND_DATA);
+  (void) dds_stream_print_sample1 (&buf, &size, is, desc->ops.ops, true, CDR_FIELDS, CDR_KIND_DATA);
   DDSRT_WARNING_GNUC_ON (unused-result)
   return size;
 }
 
 size_t dds_stream_print_key (dds_istream_t *is, const struct dds_cdrstream_desc *desc, char *buf, size_t size)
 {
+  if (desc->member_ids.op0 == NULL)
+  {
+    struct dds_cdrstream_desc tmp;
+    if (!prepare_standalone_keys (&tmp, desc, &dds_cdrstream_default_allocator))
+      return 0;
+    const size_t ret = dds_stream_print_key (is, &tmp, buf, size);
+    fini_standalone_keys (&tmp, &dds_cdrstream_default_allocator);
+    return ret;
+  }
   DDSRT_WARNING_GNUC_OFF (unused-result)
   (void) prtf (&buf, &size, ":k:{");
-  (void) dds_stream_print_sample1 (&buf, &size, is, desc->ops.ops, true, false, CDR_KIND_KEY);
+  if (!key_sample_is_empty (desc))
+    (void) dds_stream_print_sample1 (&buf, &size, is, desc->ops.ops, true, CDR_FIELDS, CDR_KIND_KEY);
+  else
+    (void) prtf (&buf, &size, "{}");
   (void) prtf (&buf, &size, "}");
   DDSRT_WARNING_GNUC_ON (unused-result)
   return size;
@@ -8184,7 +8693,7 @@ static uint32_t dds_stream_countops_info (const uint32_t *ops, uint32_t nkeys, c
 {
   dds_stream_get_ops_info (ops, info);
   for (uint32_t n = 0; n < nkeys; n++)
-    dds_stream_countops_keyoffset (ops, &keys[n], &info->ops_end);
+    dds_stream_countops_keyoffset (ops, keys[n].m_offset, &info->ops_end);
   return (uint32_t) (info->ops_end - ops);
 }
 
@@ -8250,10 +8759,8 @@ static uint32_t add_to_key_size_impl (uint32_t keysize, uint32_t field_size, uin
     field_align = max_align;
   if (sz % field_align)
     sz += field_align - (sz % field_align);
-  sz += field_size * field_dims;
-  if (sz > DDS_FIXED_KEY_MAX_SIZE)
-    sz = DDS_FIXED_KEY_MAX_SIZE + 1;
-  return sz;
+  const uint64_t end = sz + (uint64_t) field_size * field_dims;
+  return end > DDS_FIXED_KEY_MAX_SIZE ? DDS_FIXED_KEY_MAX_SIZE + 1 : (uint32_t) end;
 }
 
 static void add_to_key_size_xcdrv1 (struct key_props *k, uint32_t field_size, uint32_t field_dims, uint32_t field_align)
@@ -8285,138 +8792,201 @@ static void set_key_size_unbounded (struct key_props *k)
   k->sz_xcdrv2 = DDS_FIXED_KEY_MAX_SIZE + 1;
 }
 
-#ifndef NDEBUG
-static bool key_size_is_unbounded (const struct key_props *k)
+static void add_key_size_for_elements (struct key_props *k, const uint32_t *element_ops, uint32_t bound, enum dds_stream_typecode type)
 {
-  return key_props_supports_xcdr1 (k) ?
-      (k->sz_xcdrv1 == DDS_FIXED_KEY_MAX_SIZE + 1) : (k->sz_xcdrv2 == DDS_FIXED_KEY_MAX_SIZE + 1);
-}
-#endif
+  const struct key_size_path path = { .element_ops = element_ops, .parent = k->path };
+  for (const struct key_size_path *p = path.parent; p != NULL; p = p->parent)
+  {
+    if (p->element_ops == element_ops)
+    {
+      /* A recursive collection can add another level at any depth. */
+      set_key_size_unbounded (k);
+      return;
+    }
+  }
 
-static const uint32_t *dds_stream_key_size_arr_bseq (const uint32_t *ops, uint32_t insn, struct key_props *k)
+  k->path = &path;
+  for (uint32_t i = 0; i < bound; i++)
+  {
+    const uint32_t sz1 = k->sz_xcdrv1, sz2 = k->sz_xcdrv2;
+    (void) dds_stream_key_size (element_ops, k, key_scope_for_type (type));
+    /* Once the sizes stop changing, further elements have the same effect.
+       This covers both an empty key projection and a saturated size. */
+    if (k->sz_xcdrv1 == sz1 && k->sz_xcdrv2 == sz2)
+      break;
+  }
+  k->path = path.parent;
+}
+
+static void add_keyholder_layout (struct keyholder_builder *builder, const uint32_t *ops, enum keyholder_id_policy id_policy);
+
+static const uint32_t *dds_stream_key_size_collection (const uint32_t *ops, uint32_t insn, struct key_props *k)
 {
   const enum dds_stream_typecode type = DDS_OP_TYPE (insn);
   const enum dds_stream_typecode subtype = DDS_OP_SUBTYPE (insn);
-  assert (type == DDS_SOP_VAL_ARR || type == DDS_SOP_VAL_BSQ);
-  (void) type;
-  uint32_t bound = ops[2];
-  bool is_bseq = DDS_OP_TYPE (insn) == DDS_SOP_VAL_BSQ;
+  assert (type == DDS_SOP_VAL_ARR || type == DDS_SOP_VAL_BSQ || type == DDS_SOP_VAL_SEQ);
+  /* For an unbounded sequence, this many elements suffice to exceed the
+     fixed-key limit whenever each element contributes at least one byte. */
+  const uint32_t bound = type == DDS_SOP_VAL_SEQ ? DDS_FIXED_KEY_MAX_SIZE + 1 : ops[2];
 
-  // both array and bseq get a dheader in case of non-primitive element type
   if (is_dheader_needed (subtype, DDSI_RTPS_CDR_ENC_VERSION_2))
     add_to_key_size_xcdrv2 (k, 4, 1, 4);
-
-  // seq length for bseq
-  if (is_bseq)
-    add_to_key_size (k, 4, 1, 4);
+  if (type != DDS_SOP_VAL_ARR)
+    add_to_key_size (k, 4, 1, 4); // sequence length
 
   switch (subtype)
   {
     case DDS_SOP_VAL_BLN: case DDS_SOP_VAL_1BY: case DDS_SOP_VAL_2BY: case DDS_SOP_VAL_4BY: case DDS_SOP_VAL_8BY: case DDS_SOP_VAL_WCHAR: case DDS_SOP_VAL_16BY: {
       const uint32_t elem_size = get_primitive_size (subtype);
       add_to_key_size (k, elem_size, bound, elem_size);
-      return ops + 3;
-    }
-    case DDS_SOP_VAL_ENU: {
-      const uint32_t elem_size = DDS_OP_TYPE_SZ (insn);
-      add_to_key_size (k, elem_size, bound, elem_size);
-      return ops + 4;
-    }
-    case DDS_SOP_VAL_BMK: {
-      const uint32_t elem_size = DDS_OP_TYPE_SZ (insn);
-      add_to_key_size (k, elem_size, bound, elem_size);
-      return ops + 5;
-    }
-    case DDS_SOP_VAL_STR: case DDS_SOP_VAL_WSTR: {
-      set_key_size_unbounded (k);
-      return ops + 3;
-    }
-    case DDS_SOP_VAL_BST: {
-      const uint32_t sz = ops[3 + (is_bseq ? 0 : 1)];
-      if (bound > DDS_FIXED_KEY_MAX_SIZE)
-        set_key_size_unbounded (k);
-      else
-      {
-        for (uint32_t i = 0; i < bound; i++)
-        {
-          add_to_key_size (k, 4, 1, 4);
-          add_to_key_size (k, 1, sz, 1);
-        }
-      }
-      return ops + 4 + (is_bseq ? 0 : 1);
-    }
-    case DDS_SOP_VAL_BWSTR: {
-      const uint32_t sz = ops[3 + (is_bseq ? 0 : 1)];
-      assert (sz > 0); // terminating L'\0' not on wire
-      if (bound > DDS_FIXED_KEY_MAX_SIZE)
-        set_key_size_unbounded (k);
-      else
-      {
-        for (uint32_t i = 0; i < bound; i++)
-        {
-          add_to_key_size (k, 4, 1, 4);
-          add_to_key_size (k, 2, sz - 1, 2);
-        }
-      }
-      return ops + 4 + (is_bseq ? 0 : 1);
-    }
-    case DDS_SOP_VAL_SEQ: case DDS_SOP_VAL_BSQ: case DDS_SOP_VAL_ARR: case DDS_SOP_VAL_UNI: case DDS_SOP_VAL_STU: {
-      const uint32_t insn_op = (is_bseq ? 4 : 3);
-      const uint32_t *jsr_ops = ops + DDS_OP_ADR_JSR (ops[insn_op]);
-      const uint32_t jmp = DDS_OP_ADR_JMP (ops[insn_op]);
-      if (bound > DDS_FIXED_KEY_MAX_SIZE)
-        set_key_size_unbounded (k);
-      else
-      {
-        for (uint32_t i = 0; i < bound; i++)
-          (void) dds_stream_key_size (jsr_ops, k);
-      }
-      return ops + (jmp ? jmp : 5);
-    }
-    case DDS_SOP_VAL_EXT: {
-      abort (); /* not supported */
       break;
     }
-  }
-  return NULL;
-}
-
-static const uint32_t *dds_stream_key_size_seq (const uint32_t *ops, uint32_t insn, struct key_props *k)
-{
-  assert (key_size_is_unbounded (k));
-  const enum dds_stream_typecode subtype = DDS_OP_SUBTYPE (insn);
-  switch (subtype)
-  {
-    case DDS_SOP_VAL_BLN: case DDS_SOP_VAL_1BY: case DDS_SOP_VAL_2BY: case DDS_SOP_VAL_4BY: case DDS_SOP_VAL_8BY: case DDS_SOP_VAL_WCHAR: case DDS_SOP_VAL_16BY:
+    case DDS_SOP_VAL_ENU: case DDS_SOP_VAL_BMK: {
+      const uint32_t elem_size = DDS_OP_TYPE_SZ (insn);
+      add_to_key_size (k, elem_size, bound, elem_size);
+      break;
+    }
     case DDS_SOP_VAL_STR: case DDS_SOP_VAL_WSTR:
-      ops += 2;
+      set_key_size_unbounded (k);
       break;
-    case DDS_SOP_VAL_BST: case DDS_SOP_VAL_BWSTR:
-    case DDS_SOP_VAL_ENU:
-      ops += 3;
+    case DDS_SOP_VAL_BST: case DDS_SOP_VAL_BWSTR: {
+      /* For strings the length prefix alone contributes four bytes per element. */
+      if (bound > DDS_FIXED_KEY_MAX_SIZE / 4)
+        set_key_size_unbounded (k);
+      else
+      {
+        assert (type != DDS_SOP_VAL_SEQ);
+        const uint32_t sz = type == DDS_SOP_VAL_ARR ? ops[4] : ops[3];
+        assert (sz > 0);
+        for (uint32_t i = 0; i < bound; i++)
+        {
+          add_to_key_size (k, 4, 1, 4);
+          if (subtype == DDS_SOP_VAL_BST)
+            add_to_key_size (k, 1, sz, 1);
+          else
+            add_to_key_size (k, 2, sz - 1, 2); // terminating wide NUL is not on the wire
+        }
+      }
       break;
-    case DDS_SOP_VAL_BMK:
-      ops += 4;
-      break;
+    }
     case DDS_SOP_VAL_SEQ: case DDS_SOP_VAL_BSQ: case DDS_SOP_VAL_ARR: case DDS_SOP_VAL_UNI: case DDS_SOP_VAL_STU: {
-      const uint32_t *jsr_ops = ops + DDS_OP_ADR_JSR (ops[3]);
-      const uint32_t jmp = DDS_OP_ADR_JMP (ops[3]);
-      (void) dds_stream_key_size (jsr_ops, k); // only for settings flags
-      ops += (jmp ? jmp : 5);
+      const uint32_t insn_op = type == DDS_SOP_VAL_BSQ ? 4 : 3;
+      const uint32_t *element_ops = ops + DDS_OP_ADR_JSR (ops[insn_op]);
+      if (k->builder && subtype == DDS_SOP_VAL_STU)
+        add_keyholder_layout (k->builder, element_ops, DDS_CDR_KEYHOLDER_ALLOW_MISSING_IDS);
+      add_key_size_for_elements (k, element_ops, bound, subtype);
       break;
     }
-    case DDS_SOP_VAL_EXT: {
+    case DDS_SOP_VAL_EXT:
       abort (); /* not supported */
-      break;
-    }
   }
-  return ops;
+  return dds_stream_skip_adr_insns (insn, ops);
 }
 
-static const uint32_t *dds_stream_key_size_adr (const uint32_t *ops, uint32_t insn, struct key_props *k, bool mutable_union)
+/* A union arm can reach a struct directly or through nested collections. */
+static const uint32_t *keyholder_struct_type (enum dds_stream_typecode type, const uint32_t *ops)
 {
-  if (!(insn & DDS_OP_FLAG_KEY))
+  while (type == DDS_SOP_VAL_ARR || type == DDS_SOP_VAL_SEQ || type == DDS_SOP_VAL_BSQ)
+  {
+    const uint32_t jsr_idx = type == DDS_SOP_VAL_BSQ ? 4 : 3;
+    type = DDS_OP_SUBTYPE (*ops);
+    switch (type)
+    {
+      case DDS_SOP_VAL_ARR: case DDS_SOP_VAL_SEQ: case DDS_SOP_VAL_BSQ: case DDS_SOP_VAL_STU:
+        ops += DDS_OP_ADR_JSR (ops[jsr_idx]);
+        break;
+      default:
+        return NULL;
+    }
+  }
+  return type == DDS_SOP_VAL_STU ? ops : NULL;
+}
+
+static void add_key_size_for_union_cases (struct key_props *k, const uint32_t *ops, bool mutable_union)
+{
+  /* Each alternative starts at the same offset after the discriminator.
+     Keep the largest attainable offset independently for each encoding. */
+  if (mutable_union)
+  {
+    add_to_key_size_xcdrv1 (k, 4, 3, 4); /* extended parameter header */
+    add_to_key_size_xcdrv2 (k, 4, 2, 4); /* EMHEADER + NEXTINT */
+  }
+  const uint32_t start1 = k->sz_xcdrv1, start2 = k->sz_xcdrv2;
+  uint32_t max1 = start1, max2 = start2;
+  const uint32_t *jeq = ops + DDS_OP_ADR_JSR (ops[3]);
+  for (uint32_t i = 0; i < ops[2]; i++)
+  {
+    k->sz_xcdrv1 = start1;
+    k->sz_xcdrv2 = start2;
+    const enum dds_stream_typecode type = DDS_JEQ_TYPE (jeq[0]);
+    switch (type)
+    {
+      case DDS_SOP_VAL_BLN: case DDS_SOP_VAL_1BY: case DDS_SOP_VAL_2BY: case DDS_SOP_VAL_4BY:
+      case DDS_SOP_VAL_8BY: case DDS_SOP_VAL_16BY: case DDS_SOP_VAL_WCHAR: {
+        const uint32_t sz = get_primitive_size (type);
+        add_to_key_size (k, sz, 1, sz);
+        break;
+      }
+      case DDS_SOP_VAL_ENU: {
+        const uint32_t sz = DDS_OP_TYPE_SZ (jeq[0]);
+        add_to_key_size (k, sz, 1, sz);
+        break;
+      }
+      case DDS_SOP_VAL_STR: case DDS_SOP_VAL_WSTR:
+        set_key_size_unbounded (k);
+        break;
+      case DDS_SOP_VAL_BST: case DDS_SOP_VAL_BWSTR: case DDS_SOP_VAL_BMK:
+      case DDS_SOP_VAL_SEQ: case DDS_SOP_VAL_BSQ: case DDS_SOP_VAL_ARR:
+      case DDS_SOP_VAL_UNI: case DDS_SOP_VAL_STU: {
+        const uint32_t *value_ops = jeq + DDS_OP_ADR_JSR (jeq[0]);
+        if (k->builder && k->builder->ret == DDS_RETCODE_OK)
+        {
+          const uint32_t *struct_ops = keyholder_struct_type (type, value_ops);
+          if (struct_ops)
+            add_keyholder_layout (k->builder, struct_ops, DDS_CDR_KEYHOLDER_REQUIRE_IDS);
+        }
+        /* Alignment depends on the incoming sizes. Both are capped at 17.
+           The remaining key properties accumulate over the whole pass. */
+        struct union_arm_visit visit = { .ops = value_ops, .context = ((uint32_t) type << 16) | (start1 << 8) | start2 };
+        struct ddsrt_ehh *cache = union_arm_cache (&k->union_arms, ops[2]);
+        const struct union_arm_visit *prior = cache ? ddsrt_ehh_lookup (cache, &visit) : NULL;
+        if (prior)
+        {
+          k->sz_xcdrv1 = prior->end1;
+          k->sz_xcdrv2 = prior->end2;
+        }
+        else
+        {
+          add_key_size_for_elements (k, value_ops, 1, type);
+          if (cache)
+          {
+            visit.end1 = k->sz_xcdrv1;
+            visit.end2 = k->sz_xcdrv2;
+            (void) ddsrt_ehh_add (cache, &visit);
+          }
+        }
+        break;
+      }
+      case DDS_SOP_VAL_EXT:
+        abort (); /* not supported as a union case */
+    }
+    if (k->sz_xcdrv1 > max1)
+      max1 = k->sz_xcdrv1;
+    if (k->sz_xcdrv2 > max2)
+      max2 = k->sz_xcdrv2;
+    jeq += DDS_OP (jeq[0]) == DDS_OP_JEQ ? 3 : 4;
+  }
+  k->sz_xcdrv1 = max1;
+  k->sz_xcdrv2 = max2;
+}
+
+static const uint32_t *dds_stream_key_size_adr (const uint32_t *ops, uint32_t insn, struct key_props *k, bool mutable_union, enum cdr_member_scope scope)
+{
+  if (!member_is_selected_key (insn, scope))
     return dds_stream_skip_adr_insns (insn, ops);
+
+  if (DDS_OP_TYPE (insn) != DDS_SOP_VAL_EXT)
+    k->has_key_leaf = true;
 
   switch (DDS_OP_TYPE (insn))
   {
@@ -8445,20 +9015,15 @@ static const uint32_t *dds_stream_key_size_adr (const uint32_t *ops, uint32_t in
       ops += 3;
       break;
     }
-    case DDS_SOP_VAL_SEQ:
+    case DDS_SOP_VAL_SEQ: case DDS_SOP_VAL_BSQ:
       k->is_sequence = true;
-      set_key_size_unbounded (k);
-      ops = dds_stream_key_size_seq (ops, insn, k); // key size is unbounded, but look into element type to set flags
-      break;
-    case DDS_SOP_VAL_BSQ:
-      k->is_sequence = true;
-      ops = dds_stream_key_size_arr_bseq (ops, insn, k);
+      ops = dds_stream_key_size_collection (ops, insn, k);
       break;
     case DDS_SOP_VAL_ARR: {
       const enum dds_stream_typecode subtype = DDS_OP_SUBTYPE (insn);
       if (!(is_primitive_or_enum_or_bitmask_type (subtype)))
         k->is_array_nonprim = true;
-      ops = dds_stream_key_size_arr_bseq (ops, insn, k);
+      ops = dds_stream_key_size_collection (ops, insn, k);
       break;
     }
     case DDS_SOP_VAL_UNI:
@@ -8473,6 +9038,8 @@ static const uint32_t *dds_stream_key_size_adr (const uint32_t *ops, uint32_t in
         const uint32_t sz = get_union_discriminant_size (insn);
         add_to_key_size (k, sz, 1, sz);
       }
+      if (!(insn & DDS_OP_FLAG_KEY))
+        add_key_size_for_union_cases (k, ops, mutable_union);
       if (mutable_union)
         add_to_key_size_xcdrv1 (k, 4, 1, 4); /* sentinel */
       ops = dds_stream_skip_adr_insns (insn, ops);
@@ -8498,7 +9065,12 @@ static const uint32_t *dds_stream_key_size_adr (const uint32_t *ops, uint32_t in
       if (op_type_base (insn) && op_is_dlc (jsr_ops[0]))
         jsr_ops++;
 
-      (void) dds_stream_key_size (jsr_ops, k);
+      const bool prev_has_key_leaf = k->has_key_leaf;
+      k->has_key_leaf = false;
+      (void) dds_stream_key_size (jsr_ops, k, key_scope_for_value (CDR_KIND_KEY, jsr_ops));
+      if (!k->has_key_leaf && op_type_external (insn) && k->builder && k->path == NULL)
+        k->builder->table->has_empty_key_external = true;
+      k->has_key_leaf |= prev_has_key_leaf;
       ops += jmp ? jmp : 3;
       break;
     }
@@ -8507,7 +9079,7 @@ static const uint32_t *dds_stream_key_size_adr (const uint32_t *ops, uint32_t in
   return ops;
 }
 
-static const uint32_t *dds_stream_key_size_delimited (const uint32_t *ops, struct key_props *k)
+static const uint32_t *dds_stream_key_size_delimited (const uint32_t *ops, struct key_props *k, enum cdr_member_scope scope)
 {
   // DLC op
   ops++;
@@ -8521,11 +9093,11 @@ static const uint32_t *dds_stream_key_size_delimited (const uint32_t *ops, struc
     switch (DDS_OP (insn))
     {
       case DDS_SOP_ADR: {
-        ops = dds_stream_key_size_adr (ops, insn, k, false);
+        ops = dds_stream_key_size_adr (ops, insn, k, false, scope);
         break;
       }
       case DDS_SOP_JSR: {
-        (void) dds_stream_key_size (ops + DDS_OP_JUMP (insn), k);
+        (void) dds_stream_key_size (ops + DDS_OP_JUMP (insn), k, scope);
         ops++;
         break;
       }
@@ -8560,7 +9132,7 @@ static bool dds_stream_key_size_pl_member (const uint32_t *ops, struct key_props
   if (lc == LENGTH_CODE_NEXTINT)
     add_to_key_size_xcdrv2 (k, 4, 1, 4);
 
-  return dds_stream_key_size (ops, k);
+  return dds_stream_key_size (ops, k, CDR_PL_MEMBER);
 }
 
 static const uint32_t *dds_stream_key_size_pl_memberlist (const uint32_t *ops, struct key_props *k)
@@ -8610,11 +9182,11 @@ static const uint32_t *dds_stream_key_size_pl (const uint32_t *ops, struct key_p
   return ops;
 }
 
-static const uint32_t *dds_stream_key_size_plc (const uint32_t *ops, struct key_props *k)
+static const uint32_t *dds_stream_key_size_plc (const uint32_t *ops, struct key_props *k, enum cdr_member_scope scope)
 {
   k->is_mutable = true;
   if (op_is_union_adr (*ops))
-    return dds_stream_key_size_adr (ops, *ops, k, true);
+    return dds_stream_key_size_adr (ops, *ops, k, true, scope);
   else
     return dds_stream_key_size_pl (ops, k);
 }
@@ -8622,7 +9194,7 @@ static const uint32_t *dds_stream_key_size_plc (const uint32_t *ops, struct key_
 static void dds_stream_key_size_prim_op (const uint32_t *ops, uint16_t key_offset_count, const uint32_t * key_offset_insn, struct key_props *k)
 {
   const uint32_t insn = *ops;
-  assert ((insn & DDS_OP_FLAG_KEY) && ((DDS_OP (insn)) == DDS_OP_ADR));
+  assert (DDS_OP (insn) == DDS_OP_ADR && ((insn & DDS_OP_FLAG_KEY) || op_is_union_adr (insn)));
   switch (DDS_OP_TYPE (insn))
   {
     case DDS_SOP_VAL_BLN: case DDS_SOP_VAL_1BY: case DDS_SOP_VAL_2BY: case DDS_SOP_VAL_4BY: case DDS_SOP_VAL_8BY: case DDS_SOP_VAL_WCHAR: case DDS_SOP_VAL_16BY:
@@ -8631,7 +9203,7 @@ static void dds_stream_key_size_prim_op (const uint32_t *ops, uint16_t key_offse
     case DDS_SOP_VAL_SEQ: case DDS_SOP_VAL_BSQ:
     case DDS_SOP_VAL_ARR: case DDS_SOP_VAL_UNI:
     case DDS_SOP_VAL_ENU: case DDS_SOP_VAL_BMK:
-      (void) dds_stream_key_size_adr (ops, insn, k, false);
+      (void) dds_stream_key_size_adr (ops, insn, k, false, key_scope_for_type (DDS_OP_TYPE (insn)));
       break;
     case DDS_SOP_VAL_EXT: {
       assert (key_offset_count > 0);
@@ -8670,18 +9242,34 @@ static void dds_stream_key_size_keyhash (struct dds_cdrstream_desc *desc, struct
   }
 }
 
-static const uint32_t *dds_stream_key_size (const uint32_t *ops, struct key_props *k)
+static const uint32_t *dds_stream_key_size (const uint32_t *ops, struct key_props *k, enum cdr_member_scope scope)
 {
+  if (k->mid_table)
+  {
+    const uint32_t *body = keyhash_union_body (ops);
+    k->stripped_union_header |= body != ops;
+    ops = body;
+    const struct dds_cdrstream_keyholder_layout *layout = keyholder_layout (k->mid_table, ops);
+    if (layout != NULL)
+    {
+      for (uint32_t i = 0; i < layout->n; i++)
+      {
+        const uint32_t *op = layout->members[i].op;
+        (void) dds_stream_key_size_adr (op, *op, k, false, CDR_FIELDS);
+      }
+      return layout->end;
+    }
+  }
   uint32_t insn;
   while ((insn = *ops) != DDS_OP_RTS)
   {
     switch (DDS_OP (insn))
     {
       case DDS_SOP_ADR:
-        ops = dds_stream_key_size_adr (ops, insn, k, false);
+        ops = dds_stream_key_size_adr (ops, insn, k, false, scope);
         break;
       case DDS_SOP_JSR:
-        (void) dds_stream_key_size (ops + DDS_OP_JUMP (insn), k);
+        (void) dds_stream_key_size (ops + DDS_OP_JUMP (insn), k, scope);
         ops++;
         break;
       case DDS_SOP_RTS: case DDS_SOP_JEQ: case DDS_SOP_JEQ4: case DDS_SOP_KOF: case DDS_SOP_PLM: case DDS_SOP_MID:
@@ -8689,10 +9277,10 @@ static const uint32_t *dds_stream_key_size (const uint32_t *ops, struct key_prop
         break;
       case DDS_SOP_DLC:
         k->is_appendable = true;
-        ops = dds_stream_key_size_delimited (ops, k);
+        ops = dds_stream_key_size_delimited (ops, k, scope);
         break;
       case DDS_SOP_PLC:
-        ops = dds_stream_key_size_plc (ops + 1, k);
+        ops = dds_stream_key_size_plc (ops + 1, k, scope);
         break;
     }
   }
@@ -8700,7 +9288,7 @@ static const uint32_t *dds_stream_key_size (const uint32_t *ops, struct key_prop
 }
 
 static uint32_t dds_stream_descriptor_flags_impl (struct dds_cdrstream_desc *desc, uint32_t flagset, uint32_t *keysz_xcdrv1,
-    uint32_t *keysz_xcdrv2, const struct dds_cdrstream_ops_info *ops_info)
+    uint32_t *keysz_xcdrv2, const struct dds_cdrstream_ops_info *ops_info, struct keyholder_builder *builder)
 {
   if (keysz_xcdrv1 != NULL)
     *keysz_xcdrv1 = 0;
@@ -8717,11 +9305,16 @@ static uint32_t dds_stream_descriptor_flags_impl (struct dds_cdrstream_desc *des
   uint32_t descriptor_flags = flagset & DDS_CDR_DESCRIPTOR_PRESERVED_FLAGS;
   descriptor_flags |= ops_info->descriptor_flags & DDS_TOPIC_FIXED_SIZE;
 
-  if (desc->keys.nkeys > 0)
+  if (desc->keys.nkeys > 0 || (ops_info->data_types & DDS_DATA_TYPE_CONTAINS_KEY))
   {
-    struct key_props key_properties = { 0 };
-    key_properties.supported_data_representations = ops_info->supported_data_representations;
-    (void) dds_stream_key_size (desc->ops.ops, &key_properties);
+    /* Collect all canonical layouts while visiting the sample representation.
+       The same struct may appear before its union arm in member-ID order. */
+    struct key_props key_properties = {
+      .supported_data_representations = ops_info->supported_data_representations,
+      .builder = builder };
+    (void) dds_stream_key_size (desc->ops.ops, &key_properties, CDR_FIELDS);
+    if (key_properties.union_arms)
+      ddsrt_ehh_free (key_properties.union_arms);
 
     if (keysz_xcdrv1 != NULL)
       *keysz_xcdrv1 = key_props_supports_xcdr1 (&key_properties) ? key_properties.sz_xcdrv1 : 0;
@@ -8744,8 +9337,14 @@ static uint32_t dds_stream_descriptor_flags_impl (struct dds_cdrstream_desc *des
     if (key_properties.is_union)
       descriptor_flags |= DDS_TOPIC_KEY_UNION;
 
-    struct key_props hash_key_properties = { 0 };
+    const bool may_have_union_headers = key_properties.is_union && (key_properties.is_mutable || key_properties.is_appendable);
+    struct key_props hash_key_properties = {
+      .mid_table = may_have_union_headers || desc->member_ids.has_keyholder_layouts ? &desc->member_ids : NULL };
     dds_stream_key_size_keyhash (desc, &hash_key_properties);
+    if (hash_key_properties.union_arms)
+      ddsrt_ehh_free (hash_key_properties.union_arms);
+    if (builder)
+      builder->table->keyhash_needs_projection = hash_key_properties.stripped_union_header || builder->table->has_keyholder_layouts;
 
     if (hash_key_properties.sz_xcdrv2 <= DDS_FIXED_KEY_MAX_SIZE)
       descriptor_flags |= DDS_TOPIC_FIXED_KEY_XCDR2_KEYHASH;
@@ -8757,7 +9356,22 @@ static uint32_t dds_stream_descriptor_flags_impl (struct dds_cdrstream_desc *des
 uint32_t dds_stream_descriptor_flags (struct dds_cdrstream_desc *desc, uint32_t flagset, uint32_t *keysz_xcdrv1,
     uint32_t *keysz_xcdrv2)
 {
-  return dds_stream_descriptor_flags_impl (desc, flagset, keysz_xcdrv1, keysz_xcdrv2, NULL);
+  if (desc->member_ids.op0 == NULL)
+  {
+    struct dds_cdrstream_desc tmp;
+    if (!prepare_standalone_keys (&tmp, desc, &dds_cdrstream_default_allocator))
+    {
+      if (keysz_xcdrv1)
+        *keysz_xcdrv1 = 0;
+      if (keysz_xcdrv2)
+        *keysz_xcdrv2 = 0;
+      return flagset & DDS_CDR_DESCRIPTOR_PRESERVED_FLAGS;
+    }
+    const uint32_t flags = dds_stream_descriptor_flags_impl (&tmp, flagset, keysz_xcdrv1, keysz_xcdrv2, NULL, NULL);
+    fini_standalone_keys (&tmp, &dds_cdrstream_default_allocator);
+    return flags;
+  }
+  return dds_stream_descriptor_flags_impl (desc, flagset, keysz_xcdrv1, keysz_xcdrv2, NULL, NULL);
 }
 
 static int key_cmp_idx (const void *va, const void *vb)
@@ -8832,6 +9446,158 @@ static struct dds_cdrstream_desc_mid *dds_stream_get_op_meta (const struct dds_c
     }
   }
   return m;
+}
+
+struct keyholder_members {
+  struct keyholder_builder *builder;
+  const uint32_t *struct_ops;
+  struct dds_cdrstream_desc_mid *meta;
+  struct keyholder_member *members;
+  uint32_t n, last_id;
+  bool reorder;
+  bool missing_ids;
+  enum keyholder_id_policy id_policy;
+};
+
+static void mark_keyholder_checked (struct keyholder_members *fields)
+{
+  if (fields->meta == NULL)
+  {
+    struct dds_cdrstream_desc_mid_table *table = fields->builder->table;
+    fields->meta = dds_stream_get_op_meta (fields->builder->allocator, table, (uint32_t) (fields->struct_ops - table->op0));
+  }
+  fields->meta->keyholder_checked = fields->id_policy;
+}
+
+/* Flatten inherited members into the derived struct's scope. The first pass
+   determines whether wire order is already canonical and visits nested types.
+   A second pass fills the layout only when a different program is needed. */
+static const uint32_t *collect_keyholder_members (struct keyholder_members *fields, const uint32_t *ops, uint32_t base_offset)
+{
+  if (DDS_OP (*ops) == DDS_OP_DLC || DDS_OP (*ops) == DDS_OP_PLC)
+    ops++;
+  while (*ops != DDS_OP_RTS)
+  {
+    const uint32_t *op = ops;
+    uint32_t id = 0;
+    if (DDS_OP (*ops) == DDS_OP_PLM)
+    {
+      const bool is_base = (DDS_PLM_FLAGS (*ops) & DDS_OP_FLAG_BASE) != 0;
+      op = ops + DDS_OP_ADR_PLM (*ops);
+      id = ops[1];
+      ops += 2;
+      if (is_base)
+      {
+        if (!collect_keyholder_members (fields, op, base_offset))
+          return NULL;
+        continue;
+      }
+      op = plc_unwrap_union_member (op);
+    }
+    else if (DDS_OP (*ops) == DDS_OP_JSR)
+    {
+      if (!collect_keyholder_members (fields, ops + DDS_OP_JUMP (*ops), base_offset))
+        return NULL;
+      ops++;
+      continue;
+    }
+    else
+    {
+      assert (DDS_OP (*op) == DDS_OP_ADR);
+      ops = dds_stream_skip_adr_insns (*op, op);
+      if (op_type_base (*op))
+      {
+        if ((*op & DDS_OP_FLAG_KEY) &&
+            !collect_keyholder_members (fields, op + DDS_OP_ADR_JSR (op[2]), base_offset + op[1]))
+          return NULL;
+        continue;
+      }
+      if ((*op & DDS_OP_FLAG_KEY) && !find_member_id (fields->builder->table, op, &id))
+      {
+        if (fields->id_policy == DDS_CDR_KEYHOLDER_REQUIRE_IDS)
+          return NULL;
+        fields->missing_ids = true;
+      }
+    }
+    if (*op & DDS_OP_FLAG_KEY)
+    {
+      if (fields->members)
+        fields->members[fields->n] = (struct keyholder_member) { .op = op, .base_offset = base_offset, .id = id };
+      else
+      {
+        fields->reorder |= fields->n > 0 && fields->last_id > id;
+        fields->last_id = id;
+        const enum dds_stream_typecode type = DDS_OP_TYPE (*op);
+        const uint32_t *nested = type == DDS_SOP_VAL_EXT ? op + DDS_OP_ADR_JSR (op[2]) : keyholder_struct_type (type, op);
+        if (nested)
+        {
+          /* Mark the containing struct before descending through a recursive
+             sequence. Shared subtypes then only need to be inspected once. */
+          mark_keyholder_checked (fields);
+          add_keyholder_layout (fields->builder, nested, fields->id_policy);
+          if (fields->builder->ret != DDS_RETCODE_OK)
+            return NULL;
+        }
+      }
+      fields->n++;
+    }
+  }
+  return ops;
+}
+
+static int compare_keyholder_members (const void *va, const void *vb)
+{
+  const struct keyholder_member *a = va, *b = vb;
+  return (a->id > b->id) - (a->id < b->id);
+}
+
+static void add_keyholder_layout (struct keyholder_builder *builder, const uint32_t *ops, enum keyholder_id_policy id_policy)
+{
+  if (builder->ret != DDS_RETCODE_OK || union_value_adr (ops))
+    return;
+  struct dds_cdrstream_desc_mid_table *table = builder->table;
+  struct dds_cdrstream_desc_mid key = { .adr_offs = (uint32_t) (ops - table->op0) };
+  struct dds_cdrstream_desc_mid *m = table->table ? ddsrt_hh_lookup (table->table, &key) : NULL;
+  if (m && m->keyholder_checked >= id_policy)
+    return;
+
+  struct keyholder_members fields = { .builder = builder, .struct_ops = ops, .meta = m, .id_policy = id_policy };
+  const uint32_t *end = collect_keyholder_members (&fields, ops, 0);
+  if (end == NULL)
+  {
+    if (builder->ret == DDS_RETCODE_OK)
+      builder->ret = DDS_RETCODE_BAD_PARAMETER; /* Missing member IDs for canonical ordering. */
+    return;
+  }
+  const bool has_header = DDS_OP (*ops) == DDS_OP_DLC || DDS_OP (*ops) == DDS_OP_PLC;
+  if (fields.missing_ids || (fields.meta && fields.meta->keyholder) || (!has_header && !fields.reorder))
+  {
+    /* Older collection descriptors omit member IDs. Preserve their writer's
+       layout, and decline to reconstruct a peer key when it can differ. */
+    if (fields.missing_ids && (has_header || fields.n > 1))
+      table->keyhash_order_unknown = true;
+    if (fields.meta)
+      mark_keyholder_checked (&fields);
+    return;
+  }
+  struct dds_cdrstream_keyholder_layout *layout = builder->allocator->malloc (sizeof (*layout) + fields.n * sizeof (layout->members[0]));
+  if (layout == NULL)
+  {
+    builder->ret = DDS_RETCODE_OUT_OF_RESOURCES;
+    return;
+  }
+  layout->end = end;
+  layout->n = fields.n;
+  fields.members = layout->members;
+  fields.n = 0;
+  const uint32_t *end2 = collect_keyholder_members (&fields, ops, 0);
+  assert (end == end2 && layout->n == fields.n);
+  (void) end2;
+  if (fields.reorder)
+    qsort (layout->members, layout->n, sizeof (layout->members[0]), compare_keyholder_members);
+  mark_keyholder_checked (&fields);
+  fields.meta->keyholder = layout;
+  table->has_keyholder_layouts = true;
 }
 
 static const uint32_t *dds_stream_get_memberid_table (const struct dds_cdrstream_allocator *allocator, const uint32_t *ops, struct dds_cdrstream_desc_mid_table *table)
@@ -8923,6 +9689,45 @@ static const uint32_t *dds_stream_get_enum_value_maps (const struct dds_cdrstrea
   return ++ops;
 }
 
+static dds_return_t prepare_desc_metadata (struct dds_cdrstream_desc *desc, const struct dds_cdrstream_allocator *allocator,
+    uint32_t counted_ops, uint32_t flagset, const struct dds_cdrstream_ops_info *ops_info)
+{
+  /* Descriptors predating XCDR1 optional support only count sample and key
+     operations. Newer descriptors carry their metadata after those words. */
+  desc->member_ids = (struct dds_cdrstream_desc_mid_table) { .op0 = desc->ops.ops };
+  if (counted_ops < desc->ops.nops)
+  {
+    const uint32_t *aop = desc->ops.ops + counted_ops;
+    while (aop < desc->ops.ops + desc->ops.nops)
+    {
+      switch (*aop & DDS_OP_MASK)
+      {
+        case DDS_OP_MID:
+          /* Read the member ID table from the ops and store it in a hash table
+            (member IDs for non-mutable types, used in XCDR1 member header) */
+          aop = dds_stream_get_memberid_table (allocator, aop, &desc->member_ids);
+          break;
+
+        case DDS_OP_EVS:
+          aop = dds_stream_get_enum_value_sets (allocator, aop, &desc->member_ids);
+          break;
+
+        case DDS_OP_EVM:
+          aop = dds_stream_get_enum_value_maps (allocator, aop, &desc->member_ids);
+          break;
+
+        default:
+          abort ();
+          break;
+      }
+    }
+  }
+
+  struct keyholder_builder builder = { .table = &desc->member_ids, .allocator = allocator, .ret = DDS_RETCODE_OK };
+  desc->flagset = dds_stream_descriptor_flags_impl (desc, flagset, NULL, NULL, ops_info, &builder);
+  return builder.ret;
+}
+
 dds_return_t dds_cdrstream_desc_init_with_nops (struct dds_cdrstream_desc *desc, const struct dds_cdrstream_allocator *allocator,
     uint32_t size, uint32_t align, uint32_t flagset, const uint32_t *ops, uint32_t nops, const dds_key_descriptor_t *keys, uint32_t nkeys)
 {
@@ -8957,48 +9762,13 @@ dds_return_t dds_cdrstream_desc_init_with_nops (struct dds_cdrstream_desc *desc,
   desc->ops.ops = allocator->malloc (desc->ops.nops * sizeof (*desc->ops.ops));
   memcpy (desc->ops.ops, ops, desc->ops.nops * sizeof (*desc->ops.ops));
 
-  /* In case the actual number of instructions (counted_ops) is larger than the value of
-     nops, then the descriptor was generated by an older version of IDLC (pre-XCDR1 optional
-     support) and there will be no member-id table in the instructions. Otherwise, the
-     provided nops value has the actual number of instructions, and we'll read the additional
-     ops up to this actual number of opcodes. */
-  desc->member_ids.table = NULL;
-  desc->member_ids.enum_value_sets = NULL;
-  desc->member_ids.op0 = NULL;
-  desc->member_ids.has_special_defaults = false;
-  if (counted_ops < nops)
+  dds_return_t ret = prepare_desc_metadata (desc, allocator, counted_ops, flagset, &ops_info);
+  if (ret != DDS_RETCODE_OK)
   {
-    const uint32_t *aop = desc->ops.ops + counted_ops;
-    desc->member_ids.op0 = desc->ops.ops;
-    while (aop < desc->ops.ops + desc->ops.nops)
-    {
-      switch (*aop & DDS_OP_MASK)
-      {
-        case DDS_OP_MID:
-          /* Read the member ID table from the ops and store it in a hash table
-            (member IDs for non-mutable types, used in XCDR1 member header) */
-          aop = dds_stream_get_memberid_table (allocator, aop, &desc->member_ids);
-          break;
-
-        case DDS_OP_EVS:
-          aop = dds_stream_get_enum_value_sets (allocator, aop, &desc->member_ids);
-          break;
-
-        case DDS_OP_EVM:
-          aop = dds_stream_get_enum_value_maps (allocator, aop, &desc->member_ids);
-          break;
-
-        default:
-          abort ();
-          break;
-      }
-    }
+    dds_cdrstream_desc_fini (desc, allocator);
+    memset (desc, 0, sizeof (*desc));
   }
-
-  /* Get the flagset from the descriptor, except for flags that are calculated
-     using the CDR stream serializer. */
-  desc->flagset = dds_stream_descriptor_flags_impl (desc, flagset, NULL, NULL, &ops_info);
-  return DDS_RETCODE_OK;
+  return ret;
 }
 
 dds_return_t dds_cdrstream_desc_init (struct dds_cdrstream_desc *desc, const struct dds_cdrstream_allocator *allocator,
@@ -9010,7 +9780,10 @@ dds_return_t dds_cdrstream_desc_init (struct dds_cdrstream_desc *desc, const str
 static void free_member_id (void *vinfo, void *varg)
 {
   const struct dds_cdrstream_allocator *allocator = (const struct dds_cdrstream_allocator *) varg;
-  allocator->free (vinfo);
+  struct dds_cdrstream_desc_mid *m = vinfo;
+  if (m->keyholder)
+    allocator->free (m->keyholder);
+  allocator->free (m);
 }
 
 static void free_enum_value_set (void *vinfo, void *varg)
@@ -9022,15 +9795,8 @@ static void free_enum_value_set (void *vinfo, void *varg)
   allocator->free (s);
 }
 
-void dds_cdrstream_desc_fini (struct dds_cdrstream_desc *desc, const struct dds_cdrstream_allocator *allocator)
+static void fini_desc_metadata (struct dds_cdrstream_desc *desc, const struct dds_cdrstream_allocator *allocator)
 {
-  if (desc->keys.nkeys > 0)
-  {
-    if (desc->keys.keys != NULL)
-      allocator->free (desc->keys.keys);
-    if (desc->keys.keys_definition_order != NULL)
-      allocator->free (desc->keys.keys_definition_order);
-  }
   if (desc->member_ids.table != NULL)
   {
     ddsrt_hh_enum (desc->member_ids.table, free_member_id, (void *) allocator);
@@ -9041,5 +9807,58 @@ void dds_cdrstream_desc_fini (struct dds_cdrstream_desc *desc, const struct dds_
     ddsrt_hh_enum (desc->member_ids.enum_value_sets, free_enum_value_set, (void *) allocator);
     ddsrt_hh_free (desc->member_ids.enum_value_sets);
   }
+}
+
+static void fini_standalone_keys (struct dds_cdrstream_desc *tmp, const struct dds_cdrstream_allocator *allocator)
+{
+  fini_desc_metadata (tmp, allocator);
+  if (tmp->keys.keys_definition_order != tmp->keys.keys)
+    allocator->free (tmp->keys.keys_definition_order);
+}
+
+static bool prepare_standalone_keys (struct dds_cdrstream_desc *tmp, const struct dds_cdrstream_desc *desc, const struct dds_cdrstream_allocator *allocator)
+{
+  assert (desc->member_ids.op0 == NULL);
+  struct dds_cdrstream_ops_info info;
+  dds_stream_get_ops_info (desc->ops.ops, &info);
+  if (!info.mutable_member_counts_within_limit)
+    return false;
+
+  *tmp = *desc;
+  bool reorder = false;
+  for (uint32_t i = 0; i < tmp->keys.nkeys; i++)
+  {
+    const struct dds_cdrstream_desc_key *key = &tmp->keys.keys[i];
+    dds_stream_countops_keyoffset (tmp->ops.ops, key->ops_offs, &info.ops_end);
+    reorder |= key->idx != i;
+  }
+  tmp->keys.keys_definition_order = tmp->keys.keys;
+  if (reorder)
+  {
+    const size_t size = tmp->keys.nkeys * sizeof (*tmp->keys.keys);
+    if ((tmp->keys.keys_definition_order = allocator->malloc (size)) == NULL)
+      return false;
+    memcpy (tmp->keys.keys_definition_order, tmp->keys.keys, size);
+    qsort (tmp->keys.keys_definition_order, tmp->keys.nkeys, sizeof (*tmp->keys.keys), key_cmp_idx);
+  }
+  const uint32_t counted_ops = (uint32_t) (info.ops_end - tmp->ops.ops);
+  if (prepare_desc_metadata (tmp, allocator, counted_ops, desc->flagset, &info) != DDS_RETCODE_OK)
+  {
+    fini_standalone_keys (tmp, allocator);
+    return false;
+  }
+  return true;
+}
+
+void dds_cdrstream_desc_fini (struct dds_cdrstream_desc *desc, const struct dds_cdrstream_allocator *allocator)
+{
+  if (desc->keys.nkeys > 0)
+  {
+    if (desc->keys.keys != NULL)
+      allocator->free (desc->keys.keys);
+    if (desc->keys.keys_definition_order != NULL)
+      allocator->free (desc->keys.keys_definition_order);
+  }
+  fini_desc_metadata (desc, allocator);
   allocator->free (desc->ops.ops);
 }

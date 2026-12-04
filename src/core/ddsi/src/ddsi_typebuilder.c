@@ -140,6 +140,8 @@ struct typebuilder_struct
 {
   uint32_t n_members;
   struct typebuilder_struct_member *members;
+  bool base_is_key;
+  bool needs_key_member_ids;
 };
 
 struct typebuilder_union_member
@@ -159,6 +161,7 @@ struct typebuilder_union
   uint32_t disc_size;
   uint32_t disc_insn_offs;         // offset of the discriminator ADR instruction within its parent aggregated type
   bool disc_is_key;
+  bool key_includes_cases;
   uint32_t member_offs;
   uint32_t n_cases;
   struct typebuilder_union_member *cases;
@@ -189,6 +192,12 @@ static uint32_t type_code_to_op_type (enum dds_stream_typecode type_code)
   return (uint32_t) type_code << 16u;
 }
 
+enum implicit_key_scope {
+  IMPLICIT_KEY_NONE,
+  IMPLICIT_KEY_MEMBER,
+  IMPLICIT_KEY_PROJECTED
+};
+
 struct typebuilder_aggregated_type
 {
   char *type_name;
@@ -199,12 +208,21 @@ struct typebuilder_aggregated_type
   uint32_t size;              // size of this aggregated type, including padding at the end
   uint32_t align;             // max alignment for this aggregated type
   uint32_t insn_offs;         // index in ops array of first instruction for this type
+  uint32_t ops_dependencies;  // original visit and mutable derived types still pending
+  bool implicit_keys_visited[2][IMPLICIT_KEY_PROJECTED + 1]; // indexed by is_toplevel and scope
   bool has_explicit_key;      // has the @key annotation set on one or more members
   union {
     struct typebuilder_struct _struct;
     struct typebuilder_union _union;
   } detail;
 };
+
+/* Empty structs have no inline storage, but a top-level sample or a present
+   external member needs an addressable object. */
+static uint32_t allocated_aggregate_size (const struct typebuilder_aggregated_type *type)
+{
+  return type->size ? type->size : 1;
+}
 
 typedef enum key_path_part_kind {
   KEY_PATH_PART_REGULAR,
@@ -261,6 +279,7 @@ struct typebuilder_data
   const struct ddsi_type *type;
   struct typebuilder_aggregated_type toplevel_type;
   struct typebuilder_dep_types dep_types;
+  uint32_t flags;
   uint32_t n_keys;
   struct typebuilder_key *keys;
   struct typebuilder_enum_use *enum_uses;
@@ -272,22 +291,14 @@ struct visited_aggrtype {
   struct visited_aggrtype *next;
 };
 
-struct visited_implicit_keys {
-  const struct typebuilder_aggregated_type *aggrtype;
-  bool is_toplevel;
-  bool parent_is_key;
-  struct visited_implicit_keys *next;
-};
-
 DDSI_LIST_DECLS_TMPL(static, typebuilder_dep_types, struct typebuilder_aggregated_type *, ddsrt_attribute_unused)
 DDSI_LIST_CODE_TMPL(static, typebuilder_dep_types, struct typebuilder_aggregated_type *, NULL, ddsrt_malloc, ddsrt_free)
 
 static dds_return_t typebuilder_add_aggrtype (struct typebuilder_data *tbd, struct typebuilder_aggregated_type *tb_aggrtype, const struct ddsi_type *type);
 static dds_return_t typebuilder_add_type (struct typebuilder_data *tbd, struct typebuilder_type *tb_type, const struct ddsi_type *type, bool is_ext, bool use_ext_type, enum typebuilder_try_construct tc);
-static dds_return_t resolve_ops_offsets_aggrtype (const struct typebuilder_aggregated_type *tb_aggrtype, struct typebuilder_ops *ops, struct visited_aggrtype *visited_aggrtypes);
 static dds_return_t typebuilder_set_dlc_required_prefixes (struct typebuilder_data *tbd, struct typebuilder_ops *ops);
 static dds_return_t get_keys_aggrtype (struct typebuilder_data *tbd, struct typebuilder_key_path *path, const struct typebuilder_aggregated_type *tb_aggrtype, bool parent_key);
-static void set_implicit_keys_aggrtype (struct typebuilder_aggregated_type *tb_aggrtype, bool is_toplevel, bool parent_is_key, struct visited_implicit_keys *visited_implicit_keys);
+static void set_implicit_keys_aggrtype (struct typebuilder_aggregated_type *tb_aggrtype, bool is_toplevel, enum implicit_key_scope scope);
 
 static void typebuilder_layout_cache_fini (struct typebuilder_layout_cache *cache);
 
@@ -299,6 +310,7 @@ static struct typebuilder_data *typebuilder_data_new (struct ddsi_domaingv *gv, 
     return NULL;
   tbd->gv = gv;
   tbd->type = type;
+  tbd->flags = DDS_TOPIC_XTYPES_METADATA | DDS_TOPIC_KEY_NO_ALLOC;
   typebuilder_dep_types_init (&tbd->dep_types);
   return tbd;
 }
@@ -448,26 +460,6 @@ static uint32_t get_tryconstruct_flags (enum typebuilder_try_construct tc, bool 
 static void align_to (uint32_t *offs, uint32_t align)
 {
   *offs = (*offs + align - 1) & ~(align - 1);
-}
-
-static bool visited_aggrtype_contains (const struct visited_aggrtype *visited_aggrtypes, const struct typebuilder_aggregated_type *tb_aggrtype)
-{
-  for (const struct visited_aggrtype *va = visited_aggrtypes; va; va = va->next)
-  {
-    if (va->aggrtype == tb_aggrtype)
-      return true;
-  }
-  return false;
-}
-
-static bool visited_implicit_keys_contains (const struct visited_implicit_keys *visited_implicit_keys, const struct typebuilder_aggregated_type *tb_aggrtype, bool is_toplevel, bool parent_is_key)
-{
-  for (const struct visited_implicit_keys *vk = visited_implicit_keys; vk; vk = vk->next)
-  {
-    if (vk->aggrtype == tb_aggrtype && vk->is_toplevel == is_toplevel && vk->parent_is_key == parent_is_key)
-      return true;
-  }
-  return false;
 }
 
 static struct typebuilder_aggregated_type *typebuilder_find_aggrtype (struct typebuilder_data *tbd, const struct ddsi_type *type)
@@ -738,9 +730,10 @@ static dds_return_t typebuilder_get_type_layout (struct typebuilder_layout_cache
     {
       if (entry->state == TYPEBUILDER_LAYOUT_VISITING)
         return DDS_RETCODE_BAD_PARAMETER;
-      if (entry->result == DDS_RETCODE_OK)
-        *layout = entry->layout;
-      return entry->result;
+      if (entry->result != DDS_RETCODE_OK)
+        return entry->result;
+      *layout = entry->layout;
+      return DDS_RETCODE_OK;
     }
   }
   struct typebuilder_layout_cache_entry *entry = ddsrt_calloc (1, sizeof (*entry));
@@ -750,11 +743,12 @@ static dds_return_t typebuilder_get_type_layout (struct typebuilder_layout_cache
   entry->type = type;
   entry->next = cache->entries;
   cache->entries = entry;
-  entry->result = typebuilder_get_type_layout_impl (cache, type, &entry->layout);
+  const dds_return_t ret = typebuilder_get_type_layout_impl (cache, type, layout);
+  entry->result = ret;
   entry->state = TYPEBUILDER_LAYOUT_COMPLETE;
-  if (entry->result == DDS_RETCODE_OK)
-    *layout = entry->layout;
-  return entry->result;
+  if (ret == DDS_RETCODE_OK)
+    entry->layout = *layout;
+  return ret;
 }
 
 static enum typebuilder_try_construct get_tc (uint16_t flags)
@@ -1146,41 +1140,21 @@ static dds_return_t typebuilder_add_union (struct typebuilder_data *tbd, struct 
   uint32_t c = 0;
   for (uint32_t n = 0; n < type->xt._u.union_type.members.length; n++)
   {
-    bool is_ext = type->xt._u.union_type.members.seq[n].flags & DDS_XTypes_IS_EXTERNAL;
-    bool is_default = type->xt._u.union_type.members.seq[n].flags & DDS_XTypes_IS_DEFAULT;
-    for (uint32_t l = 0; l < type->xt._u.union_type.members.seq[n].label_seq._length; l++)
+    const struct xt_union_member *member = &type->xt._u.union_type.members.seq[n];
+    const uint32_t n_labels = member->label_seq._length + ((member->flags & DDS_XTypes_IS_DEFAULT) != 0);
+    for (uint32_t l = 0; l < n_labels; l++)
     {
-      bool is_last = !is_default && (l == type->xt._u.union_type.members.seq[n].label_seq._length - 1);
-      tb_aggrtype->detail._union.cases[c].member_id = type->xt._u.union_type.members.seq[n].id;
-      tb_aggrtype->detail._union.cases[c].is_external = is_ext;
-      tb_aggrtype->detail._union.cases[c].is_last_label = is_last;
-      tb_aggrtype->detail._union.cases[c].disc_value = union_case_label_to_disc_value (&tb_aggrtype->detail._union.disc_type, type->xt._u.union_type.members.seq[n].label_seq._buffer[l]);
-      if ((ret = typebuilder_add_type (tbd, &tb_aggrtype->detail._union.cases[c].type, type->xt._u.union_type.members.seq[n].type, is_ext, false,
-          get_tc (type->xt._u.union_type.members.seq[n].flags))) != DDS_RETCODE_OK)
+      struct typebuilder_union_member *label = &tb_aggrtype->detail._union.cases[c++];
+      label->member_id = member->id;
+      label->is_external = (member->flags & DDS_XTypes_IS_EXTERNAL) != 0;
+      label->is_default = l == member->label_seq._length;
+      label->is_last_label = l == n_labels - 1;
+      label->disc_value = label->is_default ? 0 : union_case_label_to_disc_value (&tb_aggrtype->detail._union.disc_type, member->label_seq._buffer[l]);
+      if ((ret = typebuilder_add_type (tbd, &label->type, member->type, label->is_external, false, get_tc (member->flags))) != DDS_RETCODE_OK)
         goto err;
-      const struct typebuilder_type *member_type = &tb_aggrtype->detail._union.cases[c].type;
-      const struct typebuilder_layout member_layout = { member_type->size, member_type->align };
+      const struct typebuilder_layout member_layout = { label->type.size, label->type.align };
       typebuilder_layout_union_add (&members, &member_layout);
-      c++;
     }
-  }
-  for (uint32_t n = 0; n < type->xt._u.union_type.members.length; n++)
-  {
-    if (!(type->xt._u.union_type.members.seq[n].flags & DDS_XTypes_IS_DEFAULT))
-      continue;
-    bool is_ext = type->xt._u.union_type.members.seq[n].flags & DDS_XTypes_IS_EXTERNAL;
-    tb_aggrtype->detail._union.cases[c].member_id = type->xt._u.union_type.members.seq[n].id;
-    tb_aggrtype->detail._union.cases[c].is_external = is_ext;
-    tb_aggrtype->detail._union.cases[c].is_default = true;
-    tb_aggrtype->detail._union.cases[c].is_last_label = true;
-    tb_aggrtype->detail._union.cases[c].disc_value = 0;
-    if ((ret = typebuilder_add_type (tbd, &tb_aggrtype->detail._union.cases[c].type, type->xt._u.union_type.members.seq[n].type, is_ext, false,
-        get_tc (type->xt._u.union_type.members.seq[n].flags))) != DDS_RETCODE_OK)
-      goto err;
-    const struct typebuilder_type *member_type = &tb_aggrtype->detail._union.cases[c].type;
-    const struct typebuilder_layout member_layout = { member_type->size, member_type->align };
-    typebuilder_layout_union_add (&members, &member_layout);
-    c++;
   }
   assert (c == n_cases);
 
@@ -1279,15 +1253,12 @@ static dds_return_t typebuilder_add_enum_use (struct typebuilder_ops *ops, const
   use->tb_type = tb_type;
   use->insn_offs = insn_offs;
 
-  if (ops->tbd->enum_uses == NULL)
-    ops->tbd->enum_uses = use;
-  else
-  {
-    struct typebuilder_enum_use *last = ops->tbd->enum_uses;
-    while (last->next)
-      last = last->next;
-    last->next = use;
-  }
+  /* Union cases and their inline instructions can be emitted out of order. */
+  struct typebuilder_enum_use **pos = &ops->tbd->enum_uses;
+  while (*pos && (*pos)->insn_offs < insn_offs)
+    pos = &(*pos)->next;
+  use->next = *pos;
+  *pos = use;
   return DDS_RETCODE_OK;
 }
 
@@ -1430,7 +1401,7 @@ static dds_return_t get_ops_type (struct typebuilder_type *tb_type, uint32_t fla
       tb_type->args.external_type_args.external_type.ref_insn = ops->index;
       PUSH_ARG ((3 + (ext ? 1u : 0u)) << 16u);  // set next_insn, elem_insn is set after emitting external type
       if (ext)
-        PUSH_ARG (tb_type->args.external_type_args.external_type.type->size);
+        PUSH_ARG (allocated_aggregate_size (tb_type->args.external_type_args.external_type.type));
       break;
     }
     case DDS_OP_VAL_ARR: {
@@ -1491,7 +1462,7 @@ err:
   return ret;
 }
 
-static bool aggrtype_has_key (struct typebuilder_aggregated_type *tb_aggrtype)
+static bool aggrtype_has_key (const struct typebuilder_aggregated_type *tb_aggrtype)
 {
   return tb_aggrtype && (tb_aggrtype->has_explicit_key || (tb_aggrtype->base_type && aggrtype_has_key (tb_aggrtype->base_type->args.external_type_args.external_type.type)));
 }
@@ -1521,14 +1492,15 @@ static dds_return_t get_ops_struct (const struct typebuilder_struct *tb_struct, 
     {
       assert (parent_insn_offs < ops->index);
       tb_struct->members[m].plm_insn_offs = ops->index - parent_insn_offs;
-      PUSH_ARG (DDS_OP_PLM);  // offset to ADR instruction is added after adding members
+      const bool implicit_key = tb_struct->members[m].is_key && !tb_struct->members[m].parent->has_explicit_key;
+      PUSH_ARG (DDS_OP_PLM | (implicit_key ? DDS_PLM_FLAG_IMPLICIT_KEY << 16 : 0u)); // ADR offset is added after adding members
       PUSH_ARG (tb_struct->members[m].member_id);
     }
     PUSH_OP (DDS_OP_RTS);
   }
   else if (tb_base_type)
   {
-    uint32_t flags = DDS_OP_FLAG_BASE | (aggrtype_has_key (tb_base_type->args.external_type_args.external_type.type) ? DDS_OP_FLAG_KEY : 0u);
+    uint32_t flags = DDS_OP_FLAG_BASE | (tb_struct->base_is_key ? DDS_OP_FLAG_KEY : 0u);
     if ((ret = get_ops_type (tb_base_type, flags, 0, ops)) != DDS_RETCODE_OK)
       return ret;
   }
@@ -1550,7 +1522,7 @@ static dds_return_t get_ops_struct (const struct typebuilder_struct *tb_struct, 
   return ret;
 }
 
-static dds_return_t get_ops_union_case (struct typebuilder_type *tb_type, uint32_t flags, uint32_t disc_value, uint32_t offset, bool include_inline_type, uint32_t *inline_types_offs, struct typebuilder_ops *ops)
+static dds_return_t get_ops_union_case (struct typebuilder_type *tb_type, uint32_t flags, uint32_t disc_value, uint32_t offset, bool include_inline_type, bool key_includes_cases, uint32_t *inline_types_offs, struct typebuilder_ops *ops)
 {
   dds_return_t ret = DDS_RETCODE_OK;
   switch (tb_type->type_code)
@@ -1592,7 +1564,8 @@ static dds_return_t get_ops_union_case (struct typebuilder_type *tb_type, uint32
       PUSH_OP ((uint32_t) DDS_OP_JEQ4 | type_code_to_op_type (tb_type->type_code) | flags);
       PUSH_ARG (disc_value);
       PUSH_ARG (offset);
-      PUSH_ARG (flags & DDS_OP_FLAG_EXT ? tb_type->args.external_type_args.external_type.type->size : 0);
+      const struct typebuilder_aggregated_type *aggrtype = tb_type->args.external_type_args.external_type.type;
+      PUSH_ARG ((flags & DDS_OP_FLAG_EXT) ? allocated_aggregate_size (aggrtype) : (key_includes_cases ? aggrtype->size : 0));
       break;
     }
     case DDS_OP_VAL_BMK:
@@ -1626,7 +1599,7 @@ static dds_return_t get_ops_union_case (struct typebuilder_type *tb_type, uint32
         // temporarily replace ops->index with index for inline types
         uint32_t ops_idx = ops->index;
         ops->index = *inline_types_offs;
-        if ((ret = get_ops_type (tb_type, 0u, 0u, ops)) != DDS_RETCODE_OK)
+        if ((ret = get_ops_type (tb_type, key_includes_cases ? DDS_OP_FLAG_KEY : 0u, 0u, ops)) != DDS_RETCODE_OK)
           return ret;
         *inline_types_offs = ops->index;
         ops->index = ops_idx;
@@ -1697,13 +1670,19 @@ static dds_return_t get_ops_union (struct typebuilder_union *tb_union, uint16_t 
     PUSH_ARG (4u);
   }
 
-  uint32_t inline_types_offs = ops->index + (uint32_t) (4u * tb_union->n_cases);
+  const uint32_t first_case_offs = ops->index;
+  uint32_t inline_types_offs = first_case_offs + 4u * tb_union->n_cases;
+  uint32_t explicit_label = 0;
   for (uint32_t c = 0; c < tb_union->n_cases; c++)
   {
+    /* Process each arm's labels together so they all point to its inline
+       instructions. Only the JEQ4 for the default label goes at the end. */
+    const uint32_t slot = tb_union->cases[c].is_default ? tb_union->n_cases - 1 : explicit_label++;
+    ops->index = first_case_offs + 4u * slot;
     uint32_t case_flags = 0u;
     case_flags |= tb_union->cases[c].is_external ? DDS_OP_FLAG_EXT : 0u;
     tb_union->cases[c].insn_offs = ops->index - parent_insn_offs;
-    if ((ret = get_ops_union_case (&tb_union->cases[c].type, case_flags, tb_union->cases[c].disc_value, tb_union->member_offs, tb_union->cases[c].is_last_label, &inline_types_offs, ops)) != DDS_RETCODE_OK)
+    if ((ret = get_ops_union_case (&tb_union->cases[c].type, case_flags, tb_union->cases[c].disc_value, tb_union->member_offs, tb_union->cases[c].is_last_label, tb_union->key_includes_cases, &inline_types_offs, ops)) != DDS_RETCODE_OK)
       return ret;
   }
 
@@ -1745,88 +1724,85 @@ static dds_return_t typebuilder_get_ops (struct typebuilder_data *tbd, struct ty
     return ret;
 
   struct typebuilder_dep_types_iter it;
-  for (struct typebuilder_aggregated_type *tb_aggrtype = typebuilder_dep_types_iter_first (&tbd->dep_types, &it); !ret && tb_aggrtype; tb_aggrtype = typebuilder_dep_types_iter_next (&it))
-    ret = get_ops_aggrtype (tb_aggrtype, ops);
+  const bool order_bases = tbd->toplevel_type.kind == DDS_XTypes_TK_STRUCTURE && aggrtype_has_key (&tbd->toplevel_type);
+  for (struct typebuilder_aggregated_type *type = typebuilder_dep_types_iter_first (&tbd->dep_types, &it); type; type = typebuilder_dep_types_iter_next (&it))
+  {
+    type->ops_dependencies++;
+    if (order_bases && type->extensibility == DDS_XTypes_IS_MUTABLE && type->base_type)
+      type->base_type->args.external_type_args.external_type.type->ops_dependencies++;
+  }
 
-  return ret;
+  /* KOF operands are unsigned. Delay each mutable base until its last derived
+     type, retaining the original order whenever the base already follows it. */
+  for (struct typebuilder_aggregated_type *type = typebuilder_dep_types_iter_first (&tbd->dep_types, &it); type; type = typebuilder_dep_types_iter_next (&it))
+  {
+    struct typebuilder_aggregated_type *next = type;
+    while (next != &tbd->toplevel_type && --next->ops_dependencies == 0)
+    {
+      if ((ret = get_ops_aggrtype (next, ops)) != DDS_RETCODE_OK)
+        return ret;
+      if (!order_bases || next->extensibility != DDS_XTypes_IS_MUTABLE || !next->base_type)
+        break;
+      next = next->base_type->args.external_type_args.external_type.type;
+    }
+  }
+  return DDS_RETCODE_OK;
 }
 
-static dds_return_t resolve_ops_offsets_type (struct typebuilder_type *tb_type, struct typebuilder_ops *ops, struct visited_aggrtype *visited_aggrtypes)
+static void resolve_ops_offsets_type (const struct typebuilder_type *tb_type, struct typebuilder_ops *ops)
 {
-  dds_return_t ret = DDS_RETCODE_OK;
-  uint32_t ref_op = 0, offs_base = 0, offs_target = 0;
-  bool update_offs = false;
   switch (tb_type->type_code)
   {
     case DDS_OP_VAL_ARR:
     case DDS_OP_VAL_BSQ:
-    case DDS_OP_VAL_SEQ: {
-      struct typebuilder_type *element_type = tb_type->args.collection_args.element_type.type;
-      assert (element_type);
-      ret = resolve_ops_offsets_type (element_type, ops, visited_aggrtypes);
+    case DDS_OP_VAL_SEQ:
+      resolve_ops_offsets_type (tb_type->args.collection_args.element_type.type, ops);
       break;
-    }
     case DDS_OP_VAL_UNI:
     case DDS_OP_VAL_STU:
-    case DDS_OP_VAL_EXT:
-      ref_op = tb_type->args.external_type_args.external_type.ref_insn;
-      offs_base = tb_type->args.external_type_args.external_type.ref_base;
-      offs_target = tb_type->args.external_type_args.external_type.type->insn_offs;
-      ret = resolve_ops_offsets_aggrtype (tb_type->args.external_type_args.external_type.type, ops, visited_aggrtypes);
-      update_offs = true;
+    case DDS_OP_VAL_EXT: {
+      const struct typebuilder_aggregated_type_ref *ref = &tb_type->args.external_type_args.external_type;
+      assert (ref->ref_insn <= INT16_MAX);
+      assert (ref->ref_base <= INT16_MAX);
+      assert (ref->type->insn_offs <= INT16_MAX);
+      const int16_t offs = (int16_t) (ref->type->insn_offs - ref->ref_base);
+      OR_OP (ref->ref_insn, (uint16_t) offs);
       break;
+    }
     default:
-      // no offset updates required for other member types
       break;
   }
-
-  if (update_offs)
-  {
-    assert (ref_op <= INT16_MAX);
-    assert (offs_base <= INT16_MAX);
-    assert (offs_target <= INT16_MAX);
-    int16_t offs = (int16_t) (offs_target - offs_base);
-    OR_OP (ref_op, (uint16_t) offs);
-  }
-
-  return ret;
 }
 
-static dds_return_t resolve_ops_offsets_struct (const struct typebuilder_struct *tb_struct, struct typebuilder_type *tb_base_type, uint16_t extensibility, uint32_t parent_insn_offs, struct typebuilder_ops *ops, struct visited_aggrtype *visited_aggrtypes)
+static void resolve_ops_offsets_struct (const struct typebuilder_aggregated_type *tb_aggrtype, struct typebuilder_ops *ops)
 {
-  dds_return_t ret = DDS_RETCODE_OK;
-  if (extensibility == DDS_XTypes_IS_MUTABLE)
+  const struct typebuilder_struct *tb_struct = &tb_aggrtype->detail._struct;
+  if (tb_aggrtype->extensibility == DDS_XTypes_IS_MUTABLE)
   {
-    if (tb_base_type)
+    if (tb_aggrtype->base_type)
     {
-      uint32_t plm_insn_idx = parent_insn_offs + 1;
+      const uint32_t plm_insn_idx = tb_aggrtype->insn_offs + 1;
       assert (DDS_OP (ops->ops[plm_insn_idx]) == DDS_OP_PLM);
       assert (DDS_PLM_FLAGS (ops->ops[plm_insn_idx]) == DDS_OP_FLAG_BASE);
-      OR_OP (parent_insn_offs + 1, (uint16_t) (tb_base_type->args.external_type_args.external_type.type->insn_offs - plm_insn_idx));
-      struct typebuilder_aggregated_type *base = tb_base_type->args.external_type_args.external_type.type;
-      if ((ret = resolve_ops_offsets_aggrtype (base, ops, visited_aggrtypes)) != DDS_RETCODE_OK)
-        return ret;
+      OR_OP (plm_insn_idx, (uint16_t) (tb_aggrtype->base_type->args.external_type_args.external_type.type->insn_offs - plm_insn_idx));
     }
     for (uint32_t m = 0; m < tb_struct->n_members; m++)
     {
-      struct typebuilder_struct_member *mem = &tb_struct->members[m];
-      uint32_t plm_insn_idx = parent_insn_offs + mem->plm_insn_offs;
+      const struct typebuilder_struct_member *mem = &tb_struct->members[m];
+      const uint32_t plm_insn_idx = tb_aggrtype->insn_offs + mem->plm_insn_offs;
       assert (DDS_OP (ops->ops[plm_insn_idx]) == DDS_OP_PLM);
       assert (ops->ops[plm_insn_idx + 1] == mem->member_id);
       OR_OP (plm_insn_idx, (uint16_t) (mem->insn_offs - mem->plm_insn_offs));
     }
   }
+  else if (tb_aggrtype->base_type)
+    resolve_ops_offsets_type (tb_aggrtype->base_type, ops);
   for (uint32_t m = 0; m < tb_struct->n_members; m++)
-  {
-    if ((ret = resolve_ops_offsets_type (&tb_struct->members[m].type, ops, visited_aggrtypes)) != DDS_RETCODE_OK)
-      return ret;
-  }
-  return ret;
+    resolve_ops_offsets_type (&tb_struct->members[m].type, ops);
 }
 
-static dds_return_t resolve_ops_offsets_union (const struct typebuilder_union *tb_union, struct typebuilder_ops *ops, struct visited_aggrtype *visited_aggrtypes)
+static void resolve_ops_offsets_union (const struct typebuilder_union *tb_union, struct typebuilder_ops *ops)
 {
-  dds_return_t ret = DDS_RETCODE_OK;
   for (uint32_t m = 0; m < tb_union->n_cases; m++)
   {
     /* In case its not the last label and the member type is not an aggregated
@@ -1835,42 +1811,32 @@ static dds_return_t resolve_ops_offsets_union (const struct typebuilder_union *t
        in the current JEQ4) */
     if (!tb_union->cases[m].is_last_label && tb_union->cases[m].type.type_code != DDS_OP_VAL_STU && tb_union->cases[m].type.type_code != DDS_OP_VAL_UNI)
       continue;
-    if ((ret = resolve_ops_offsets_type (&tb_union->cases[m].type, ops, visited_aggrtypes)) != DDS_RETCODE_OK)
-      return ret;
+    resolve_ops_offsets_type (&tb_union->cases[m].type, ops);
   }
-  return ret;
 }
 
-static dds_return_t resolve_ops_offsets_aggrtype (const struct typebuilder_aggregated_type *tb_aggrtype, struct typebuilder_ops *ops, struct visited_aggrtype *visited_aggrtypes)
+static void resolve_ops_offsets_aggrtype (const struct typebuilder_aggregated_type *tb_aggrtype, struct typebuilder_ops *ops)
 {
-  dds_return_t ret = DDS_RETCODE_UNSUPPORTED;
-  if (visited_aggrtype_contains (visited_aggrtypes, tb_aggrtype))
-    return DDS_RETCODE_OK;
-  struct visited_aggrtype visited = { tb_aggrtype, visited_aggrtypes };
-
-  if (tb_aggrtype->base_type && tb_aggrtype->extensibility != DDS_XTypes_IS_MUTABLE) // for mutable types, offset to base is set in PLM list item
-  {
-    if ((ret = resolve_ops_offsets_type (tb_aggrtype->base_type, ops, &visited)) != DDS_RETCODE_OK)
-      return ret;
-  }
-
   switch (tb_aggrtype->kind)
   {
     case DDS_XTypes_TK_STRUCTURE:
-      ret = resolve_ops_offsets_struct (&tb_aggrtype->detail._struct, tb_aggrtype->base_type, tb_aggrtype->extensibility, tb_aggrtype->insn_offs, ops, &visited);
+      resolve_ops_offsets_struct (tb_aggrtype, ops);
       break;
     case DDS_XTypes_TK_UNION:
-      ret = resolve_ops_offsets_union (&tb_aggrtype->detail._union, ops, &visited);
+      resolve_ops_offsets_union (&tb_aggrtype->detail._union, ops);
       break;
     default:
       abort ();
   }
-  return ret;
 }
 
-static dds_return_t typebuilder_resolve_ops_offsets (const struct typebuilder_data *tbd, struct typebuilder_ops *ops)
+static void typebuilder_resolve_ops_offsets (struct typebuilder_data *tbd, struct typebuilder_ops *ops)
 {
-  return resolve_ops_offsets_aggrtype (&tbd->toplevel_type, ops, NULL);
+  /* All aggregate instruction offsets are known after typebuilder_get_ops. */
+  resolve_ops_offsets_aggrtype (&tbd->toplevel_type, ops);
+  struct typebuilder_dep_types_iter it;
+  for (struct typebuilder_aggregated_type *aggr = typebuilder_dep_types_iter_first (&tbd->dep_types, &it); aggr; aggr = typebuilder_dep_types_iter_next (&it))
+    resolve_ops_offsets_aggrtype (aggr, ops);
 }
 
 static uint32_t typebuilder_skip_sequence_insns (const uint32_t *ops)
@@ -1983,7 +1949,7 @@ static dds_return_t typebuilder_set_dlc_required_prefix_aggrtype (struct typebui
         const struct typebuilder_struct_member *mem = &tb_struct->members[m];
         const uint32_t adr_insn_offs = parent_insn_offs + mem->insn_offs;
         const uint32_t next_insn_offs = adr_insn_offs + typebuilder_skip_adr_insns (&ops->ops[adr_insn_offs]);
-        if (!seen_member || mem->is_key || (mem->is_must_understand && !mem->is_optional))
+        if (!seen_member || (tb_aggrtype->has_explicit_key && mem->is_key) || (mem->is_must_understand && !mem->is_optional))
           required_prefix = next_insn_offs - parent_insn_offs;
         seen_member = true;
       }
@@ -2089,6 +2055,8 @@ static dds_return_t get_keys_struct (struct typebuilder_data *tbd, struct typebu
     struct typebuilder_struct_member *member = &tb_struct->members[n];
     if (member->is_key || (parent_is_key && !has_explicit_keys))
     {
+      if (dds_op_key_member_may_allocate (member->type.type_code, member->is_external))
+        tbd->flags &= ~DDS_TOPIC_KEY_NO_ALLOC;
       struct typebuilder_key_path *member_path;
       if ((ret = extend_path (&member_path, path, member->member_name, member, false)) != DDS_RETCODE_OK)
         goto err;
@@ -2124,19 +2092,23 @@ static dds_return_t get_keys_aggrtype (struct typebuilder_data *tbd, struct type
     bool mut = tb_aggrtype->extensibility == DDS_XTypes_IS_MUTABLE;
     if ((ret = extend_path (&base_path, path, mut ? NULL : STRUCT_BASE_MEMBER_NAME, NULL, mut ? KEY_PATH_PART_INHERIT_MUTABLE : KEY_PATH_PART_INHERIT)) != DDS_RETCODE_OK)
       return ret;
-    get_keys_aggrtype (tbd, base_path, tb_aggrtype->base_type->args.external_type_args.external_type.type, parent_is_key);
+    ret = get_keys_aggrtype (tbd, base_path, tb_aggrtype->base_type->args.external_type_args.external_type.type,
+      parent_is_key && tb_aggrtype->detail._struct.base_is_key);
     path_free (base_path);
+    if (ret != DDS_RETCODE_OK)
+      return ret;
   }
 
   switch (tb_aggrtype->kind)
   {
     case DDS_XTypes_TK_STRUCTURE:
-      if ((ret = get_keys_struct (tbd, path, &tb_aggrtype->detail._struct, tb_aggrtype->has_explicit_key, parent_is_key)) != DDS_RETCODE_OK)
+      if ((ret = get_keys_struct (tbd, path, &tb_aggrtype->detail._struct, aggrtype_has_key (tb_aggrtype), parent_is_key)) != DDS_RETCODE_OK)
         return ret;
       break;
     case DDS_XTypes_TK_UNION: {
       if (parent_is_key || tb_aggrtype->detail._union.disc_is_key)
       {
+        tbd->flags &= ~DDS_TOPIC_KEY_NO_ALLOC;
         struct typebuilder_key_path *disc_path;
         if ((ret = extend_path_union_disc (&disc_path, path, tb_aggrtype)) != DDS_RETCODE_OK)
           return ret;
@@ -2155,34 +2127,40 @@ static dds_return_t get_keys_aggrtype (struct typebuilder_data *tbd, struct type
   return ret;
 }
 
+static int64_t next_key_order_id (const struct typebuilder_key_path *path, uint32_t *pos)
+{
+  while (*pos < path->n_parts)
+  {
+    const struct typebuilder_key_path_part *part = &path->parts[(*pos)++];
+    switch (part->kind)
+    {
+      case KEY_PATH_PART_INHERIT:
+      case KEY_PATH_PART_INHERIT_MUTABLE:
+        /* Inherited members share the derived type's member-ID scope. */
+        break;
+      case KEY_PATH_PART_REGULAR:
+        return part->member->member_id;
+      case KEY_PATH_PART_UNION_DISC:
+        return 0;
+    }
+  }
+  return -1;
+}
+
 static int key_id_cmp (const void *va, const void *vb)
 {
   const struct typebuilder_key * const *a = va;
   const struct typebuilder_key * const *b = vb;
-
-  assert ((*a)->path->n_parts && (*a)->path->parts);
-  for (uint32_t n = 0; n < (*a)->path->n_parts; n++)
+  uint32_t apos = 0, bpos = 0;
+  for (;;)
   {
-    assert (n < (*b)->path->n_parts);
-    switch ((*a)->path->parts[n].kind)
-    {
-      case KEY_PATH_PART_INHERIT:
-      case KEY_PATH_PART_INHERIT_MUTABLE:
-        /* a derived type cannot add keys, so all keys must have an INHERIT_MUTABLE
-           kind part at this index */
-        assert ((*b)->path->parts[n].kind == (*a)->path->parts[n].kind);
-        break;
-      case KEY_PATH_PART_UNION_DISC:
-        assert ((*b)->path->parts[n].kind == KEY_PATH_PART_UNION_DISC);
-        break;
-      case KEY_PATH_PART_REGULAR:
-        if ((*a)->path->parts[n].member->member_id != (*b)->path->parts[n].member->member_id)
-          return (*a)->path->parts[n].member->member_id < (*b)->path->parts[n].member->member_id ? -1 : 1;
-        break;
-    }
+    const int64_t aid = next_key_order_id ((*a)->path, &apos);
+    const int64_t bid = next_key_order_id ((*b)->path, &bpos);
+    if (aid != bid)
+      return aid < bid ? -1 : 1;
+    if (aid < 0)
+      return 0;
   }
-  assert ((*a)->path->n_parts == (*b)->path->n_parts);
-  return 0;
 }
 
 static dds_return_t typebuilder_get_keys_push_ops (struct typebuilder_data *tbd, struct typebuilder_ops *ops, struct typebuilder_key ***p_keys_by_id)
@@ -2210,31 +2188,34 @@ static dds_return_t typebuilder_get_keys_push_ops (struct typebuilder_data *tbd,
       goto err;
 
     uint32_t n_key_offs = 0;
-    bool inherit_mutable = false;
+    const struct typebuilder_aggregated_type *origin = &tbd->toplevel_type;
     for (uint32_t n = 0; n < key->path->n_parts; n++)
     {
       switch (key->path->parts[n].kind)
       {
-        case KEY_PATH_PART_REGULAR:
-          if ((ret = push_op_arg (ops, (inherit_mutable ? key->path->parts[n].member->parent->insn_offs : 0u) + key->path->parts[n].member->insn_offs)) != DDS_RETCODE_OK)
+        case KEY_PATH_PART_REGULAR: {
+          const struct typebuilder_struct_member *member = key->path->parts[n].member;
+          const uint32_t offset = member->parent->insn_offs + member->insn_offs - origin->insn_offs;
+          if ((ret = push_op_arg (ops, offset)) != DDS_RETCODE_OK)
             goto err;
-          inherit_mutable = false;
+          if (member->type.type_code == DDS_OP_VAL_EXT)
+            origin = member->type.args.external_type_args.external_type.type;
           n_key_offs++;
           break;
+        }
         case KEY_PATH_PART_INHERIT:
-          // we get for @final and @appendable types, for appendable we need to skip the DLC instruction
-          if ((ret = push_op_arg (ops, (tbd->toplevel_type.extensibility == DDS_XTypes_IS_FINAL) ? 0u : 1u)) != DDS_RETCODE_OK)
+          // An appendable derived type has a DLC before its base-type ADR.
+          if ((ret = push_op_arg (ops, origin->extensibility == DDS_XTypes_IS_FINAL ? 0u : 1u)) != DDS_RETCODE_OK)
             goto err;
-          inherit_mutable = false;
+          origin = origin->base_type->args.external_type_args.external_type.type;
           n_key_offs++;
           break;
         case KEY_PATH_PART_INHERIT_MUTABLE:
-          inherit_mutable = true;
+          // A mutable base shares its derived type's KOF operand.
           break;
         case KEY_PATH_PART_UNION_DISC:
-          assert (!inherit_mutable);
-          assert (key->path->parts[n].aggrtype->kind == DDS_XTypes_TK_UNION);
-          if ((ret = push_op_arg (ops, key->path->parts[n].aggrtype->detail._union.disc_insn_offs)) != DDS_RETCODE_OK)
+          assert (origin == key->path->parts[n].aggrtype && origin->kind == DDS_XTypes_TK_UNION);
+          if ((ret = push_op_arg (ops, origin->detail._union.disc_insn_offs)) != DDS_RETCODE_OK)
             goto err;
           n_key_offs++;
           break;
@@ -2257,6 +2238,8 @@ static char *typebuilder_get_keys_make_name (const struct typebuilder_key *key)
   size_t name_csr = 0;
   for (uint32_t p = 0; p < key->path->n_parts; p++)
   {
+    if (key->path->parts[p].kind == KEY_PATH_PART_UNION_DISC && key->path->parts[p].aggrtype->detail._union.key_includes_cases)
+      continue;
     if (name_csr > 0 && key->path->parts[p].kind != KEY_PATH_PART_INHERIT_MUTABLE)
     {
       (void) ddsrt_strlcpy (name + name_csr, KEY_NAME_SEP, (key->path->name_len + 1) - name_csr);
@@ -2323,55 +2306,65 @@ static dds_return_t typebuilder_get_keys (struct typebuilder_data *tbd, struct t
   return ret;
 }
 
-static void set_implicit_keys_collection (struct typebuilder_type *tb_collection, bool is_toplevel, bool parent_is_key, struct visited_implicit_keys *visited_implicit_keys)
+static void set_implicit_keys_type (struct typebuilder_type *type, enum implicit_key_scope scope)
 {
-  struct typebuilder_type *element_type = tb_collection->args.collection_args.element_type.type;
-  switch (element_type->type_code)
+  switch (type->type_code)
   {
+    case DDS_OP_VAL_EXT:
     case DDS_OP_VAL_STU:
     case DDS_OP_VAL_UNI:
-      set_implicit_keys_aggrtype (element_type->args.external_type_args.external_type.type, false, parent_is_key, visited_implicit_keys);
+      set_implicit_keys_aggrtype (type->args.external_type_args.external_type.type, false, scope);
       break;
     case DDS_OP_VAL_SEQ: case DDS_OP_VAL_BSQ: case DDS_OP_VAL_ARR:
-      set_implicit_keys_collection (element_type, is_toplevel, parent_is_key, visited_implicit_keys);
+      set_implicit_keys_type (type->args.collection_args.element_type.type,
+        scope == IMPLICIT_KEY_NONE ? IMPLICIT_KEY_NONE : IMPLICIT_KEY_PROJECTED);
       break;
     default:
       break;
   }
 }
 
-static void set_implicit_keys_struct (struct typebuilder_struct *tb_struct, bool has_explicit_key, bool is_toplevel, bool parent_is_key, struct visited_implicit_keys *visited_implicit_keys)
+static void set_implicit_keys_struct (struct typebuilder_struct *tb_struct, bool has_explicit_key, bool is_toplevel, enum implicit_key_scope scope)
 {
+  const enum implicit_key_scope member_scope = is_toplevel && scope == IMPLICIT_KEY_NONE ? IMPLICIT_KEY_MEMBER : scope;
+  if (scope == IMPLICIT_KEY_PROJECTED)
+    tb_struct->needs_key_member_ids = true;
   for (uint32_t n = 0; n < tb_struct->n_members; n++)
   {
-    if (parent_is_key && !has_explicit_key)
+    if (scope != IMPLICIT_KEY_NONE && !has_explicit_key)
       tb_struct->members[n].is_key = true;
 
-    struct typebuilder_type *tb_type = &tb_struct->members[n].type;
-    if (tb_type->type_code == DDS_OP_VAL_EXT)
-      set_implicit_keys_aggrtype (tb_type->args.external_type_args.external_type.type, false, (parent_is_key || is_toplevel) && tb_struct->members[n].is_key, visited_implicit_keys);
-    else if (tb_type->type_code == DDS_OP_VAL_ARR || tb_type->type_code == DDS_OP_VAL_SEQ || tb_type->type_code == DDS_OP_VAL_BSQ)
-      set_implicit_keys_collection (tb_type, false, (parent_is_key || is_toplevel) && tb_struct->members[n].is_key, visited_implicit_keys);
+    set_implicit_keys_type (&tb_struct->members[n].type, tb_struct->members[n].is_key ? member_scope : IMPLICIT_KEY_NONE);
   }
 }
 
-static void set_implicit_keys_aggrtype (struct typebuilder_aggregated_type *tb_aggrtype, bool is_toplevel, bool parent_is_key, struct visited_implicit_keys *visited_implicit_keys)
+static void set_implicit_keys_aggrtype (struct typebuilder_aggregated_type *tb_aggrtype, bool is_toplevel, enum implicit_key_scope scope)
 {
-  if (visited_implicit_keys_contains (visited_implicit_keys, tb_aggrtype, is_toplevel, parent_is_key))
+  if (tb_aggrtype->implicit_keys_visited[is_toplevel][scope])
     return;
-  struct visited_implicit_keys visited = { tb_aggrtype, is_toplevel, parent_is_key, visited_implicit_keys };
-
-  if (tb_aggrtype->base_type)
-    set_implicit_keys_aggrtype (tb_aggrtype->base_type->args.external_type_args.external_type.type, is_toplevel, false, &visited);
+  tb_aggrtype->implicit_keys_visited[is_toplevel][scope] = true;
 
   switch (tb_aggrtype->kind)
   {
-    case DDS_XTypes_TK_STRUCTURE:
-      set_implicit_keys_struct (&tb_aggrtype->detail._struct, tb_aggrtype->has_explicit_key, is_toplevel, parent_is_key, &visited);
+    case DDS_XTypes_TK_STRUCTURE: {
+      const bool has_explicit_key = aggrtype_has_key (tb_aggrtype);
+      if (tb_aggrtype->base_type)
+      {
+        struct typebuilder_aggregated_type *base = tb_aggrtype->base_type->args.external_type_args.external_type.type;
+        const bool include_base = aggrtype_has_key (base) || (scope != IMPLICIT_KEY_NONE && !has_explicit_key);
+        tb_aggrtype->detail._struct.base_is_key |= include_base;
+        set_implicit_keys_aggrtype (base, is_toplevel, include_base ? scope : IMPLICIT_KEY_NONE);
+      }
+      set_implicit_keys_struct (&tb_aggrtype->detail._struct, has_explicit_key, is_toplevel, scope);
       break;
+    }
     case DDS_XTypes_TK_UNION:
-      if (parent_is_key)
-        tb_aggrtype->detail._union.disc_is_key = true;
+      if (scope != IMPLICIT_KEY_NONE && !tb_aggrtype->detail._union.disc_is_key)
+      {
+        tb_aggrtype->detail._union.key_includes_cases = true;
+        for (uint32_t n = 0; n < tb_aggrtype->detail._union.n_cases; n++)
+          set_implicit_keys_type (&tb_aggrtype->detail._union.cases[n].type, IMPLICIT_KEY_PROJECTED);
+      }
       break;
     default:
       abort ();
@@ -2413,7 +2406,7 @@ static dds_return_t add_memberids_struct (struct typebuilder_data *tbd, struct t
   for (uint32_t n = 0; n < tb_struct->n_members; n++)
   {
     struct typebuilder_struct_member *member = &tb_struct->members[n];
-    if (member->is_optional && !is_mutable_struct)
+    if ((member->is_optional || (tb_struct->needs_key_member_ids && member->is_key)) && !is_mutable_struct)
     {
       const uint32_t insn_offs = member->parent->insn_offs + member->insn_offs;
       assert (insn_offs <= DDS_KOF_OFFSET_MASK);
@@ -2649,9 +2642,10 @@ static dds_return_t get_topic_descriptor (dds_topic_descriptor_t *desc, struct t
   if ((ret = ddsi_type_get_typemap_ser (tbd->gv, tbd->type, &typemap_data, &typemap_sz)) != DDS_RETCODE_OK)
     goto err;
 
-  if ((ret = typebuilder_get_ops (tbd, &ops)) != DDS_RETCODE_OK
-      || (ret = typebuilder_resolve_ops_offsets (tbd, &ops)) != DDS_RETCODE_OK
-      || (ret = typebuilder_set_dlc_required_prefixes (tbd, &ops)) != DDS_RETCODE_OK)
+  if ((ret = typebuilder_get_ops (tbd, &ops)) != DDS_RETCODE_OK)
+    goto err;
+  typebuilder_resolve_ops_offsets (tbd, &ops);
+  if ((ret = typebuilder_set_dlc_required_prefixes (tbd, &ops)) != DDS_RETCODE_OK)
     goto err;
 
   struct dds_key_descriptor *key_desc = NULL;
@@ -2663,12 +2657,9 @@ static dds_return_t get_topic_descriptor (dds_topic_descriptor_t *desc, struct t
 
   const dds_topic_descriptor_t d =
   {
-    /* C has no zero-sized object, so a top-level empty aggregate needs a
-       one-byte in-memory placeholder. Nested empty aggregates remain
-       zero-sized and therefore don't affect enclosing layouts. */
-    .m_size = tbd->toplevel_type.size == 0 ? 1 : (uint32_t) tbd->toplevel_type.size,
+    .m_size = allocated_aggregate_size (&tbd->toplevel_type),
     .m_align = (uint32_t) tbd->toplevel_type.align,
-    .m_flagset = DDS_TOPIC_XTYPES_METADATA,
+    .m_flagset = tbd->flags,
     .m_typename = ddsrt_strdup (tbd->toplevel_type.type_name),
     .m_nkeys = tbd->n_keys,
     .m_keys = key_desc,
@@ -2724,7 +2715,7 @@ dds_return_t ddsi_topic_descriptor_from_type (struct ddsi_domaingv *gv, dds_topi
   const struct ddsi_type * unaliased_type = type_unalias (type);
   if ((ret = typebuilder_add_aggrtype (tbd, &tbd->toplevel_type, unaliased_type)) != DDS_RETCODE_OK)
     goto err;
-  set_implicit_keys_aggrtype (&tbd->toplevel_type, true, false, NULL);
+  set_implicit_keys_aggrtype (&tbd->toplevel_type, true, IMPLICIT_KEY_NONE);
   if ((ret = get_topic_descriptor (desc, tbd)) != DDS_RETCODE_OK)
     goto err;
 

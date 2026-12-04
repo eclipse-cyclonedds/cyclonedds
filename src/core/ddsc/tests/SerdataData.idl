@@ -22,6 +22,13 @@ struct SerdataKeyOrderId {
     @id(1) @key uint64 c;
 };
 
+@final
+struct SerdataWideStringKeys {
+    @id(0) uint32 tag;
+    @id(2) @key wstring first;
+    @id(1) @key wstring<2> second;
+};
+
 @final @autoid(HASH)
 struct SerdataKeyOrderHashId {
     @key uint8 a;       // 158712076
@@ -41,6 +48,100 @@ struct SerdataKeyOrderMutable {
     @id(3) @key uint8 a;
     @id(2) uint8 b;
     @id(1) @key uint64 c;
+};
+
+@nested @final
+union SerdataCharChoice switch (char) {
+    case 'a': char value;
+    case 'w': char wide[16];
+};
+@final
+struct SerdataKeyCharChoice {
+    SerdataCharChoice ordinary;
+    @key SerdataCharChoice u;
+};
+
+@nested @final
+union SerdataKeyedCharChoice switch (@key char) {
+    case 'a': char value;
+    case 'w': char wide[16];
+};
+@final
+struct SerdataKeyCharDiscriminator {
+    @key SerdataKeyedCharChoice u;
+};
+
+@nested @final
+union SerdataOrderedChoice switch (char) {
+    case 's': SerdataKeyOrder fields;
+};
+@final
+struct SerdataKeyOrderedChoice {
+    @key SerdataOrderedChoice u;
+};
+
+@nested @mutable
+union SerdataMutableChoice switch (char) {
+    case 'a': char value;
+};
+@final
+struct SerdataKeyMutableChoice {
+    @key SerdataMutableChoice u;
+};
+@final
+struct SerdataKeyMutableChoices {
+    @key SerdataMutableChoice choices[2];
+};
+
+@nested @final
+struct SerdataUnionElement {
+    @key @id(3) uint8 first;
+    @id(2) uint8 ignored;
+    @key @id(1) uint8 last;
+};
+@final
+struct SerdataKeyElementArray {
+    @key SerdataUnionElement elements[2];
+};
+@nested @final
+union SerdataAggregateChoice switch (char) {
+    case 's': SerdataKeyOrderAppendable fields;
+    case 'q': sequence<SerdataUnionElement, 2> items;
+};
+@final
+struct SerdataKeyAggregateChoice {
+    @key SerdataAggregateChoice u;
+};
+
+@nested @appendable
+struct SerdataSharedKeyFields {
+    @key octet x;
+    @key octet y;
+};
+@nested @final
+union SerdataSharedKeyChoice switch (char) {
+    case 'v': SerdataSharedKeyFields fields;
+};
+@final
+struct SerdataKeySharedLayout {
+    @key SerdataSharedKeyFields elements[1];
+    @key SerdataSharedKeyChoice choice;
+    @key uint32 tail;
+};
+
+@nested @final
+union SerdataWideDiscriminator switch (@key uint64) {
+    case 1: string label;
+    default: uint8 number;
+};
+@nested @final
+struct SerdataExternalFields {
+    @id(2) @key uint8 tag;
+    @id(1) @key SerdataWideDiscriminator item;
+};
+@final
+struct SerdataKeyExternal {
+    @key @external SerdataExternalFields fields;
 };
 
 @final
@@ -229,6 +330,37 @@ enum en_seq {
 };
 @final struct SerdataKeySequenceNested {
     @key sequence<sequence<en_seq>, 6> s;
+};
+
+@mutable @nested struct SerdataFreeKeyElement {
+    @key string id;
+    string payload;
+};
+@mutable struct SerdataFreeKey {
+    @key SerdataFreeKeyElement embedded[1];
+    @key sequence<SerdataFreeKeyElement> items;
+    @key SerdataWideDiscriminator choice;
+    string note;
+};
+
+@final @nested struct SerdataEmptyMarker {};
+@final @nested struct SerdataEmptyExternalLeaf {
+    @key SerdataEmptyMarker marker;
+    @external long payload;
+};
+@final @nested struct SerdataEmptyExternalKey {
+    @key @external SerdataEmptyExternalLeaf leaf;
+};
+@final struct SerdataEmptyExternalFinal {
+    @key octet id;
+    @key @external SerdataEmptyExternalKey metadata;
+};
+@appendable struct SerdataEmptyExternalAppendable {
+    @key octet id;
+    @key @external SerdataEmptyExternalKey metadata;
+};
+@appendable struct SerdataOnlyEmptyExternal {
+    @key @external SerdataEmptyExternalKey metadata;
 };
 
 

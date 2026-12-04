@@ -214,23 +214,30 @@ static void sertype_default_free_samples (const struct ddsi_sertype *sertype_com
   }
 }
 
+static const struct ddsi_serdata_ops *default_serdata_ops (dds_data_representation_id_t data_representation, bool has_key)
+{
+  switch (data_representation)
+  {
+    case DDS_DATA_REPRESENTATION_XCDR1:
+      return has_key ? &dds_serdata_ops_cdr : &dds_serdata_ops_cdr_nokey;
+    case DDS_DATA_REPRESENTATION_XCDR2:
+      return has_key ? &dds_serdata_ops_xcdr2 : &dds_serdata_ops_xcdr2_nokey;
+    default:
+      abort ();
+  }
+}
+
 static struct ddsi_sertype * sertype_default_derive_sertype (const struct ddsi_sertype *base_sertype, dds_data_representation_id_t data_representation, dds_type_consistency_enforcement_qospolicy_t tce_qos)
 {
   const struct dds_sertype_default *base_sertype_default = (const struct dds_sertype_default *) base_sertype;
   struct dds_sertype_default *derived_sertype = NULL;
-  const struct ddsi_serdata_ops *required_ops;
   const uint32_t required_normalize_flags = tce_qos.prevent_type_widening
     ? (DDS_STREAM_NORMALIZE_FLAG_PREVENT_TYPE_WIDENING | DDS_STREAM_NORMALIZE_FLAG_REQUIRE_FULL_CONSUMPTION)
     : DDS_STREAM_NORMALIZE_FLAG_NONE;
 
   assert (base_sertype);
 
-  if (data_representation == DDS_DATA_REPRESENTATION_XCDR1)
-    required_ops = base_sertype->has_key ? &dds_serdata_ops_cdr : &dds_serdata_ops_cdr_nokey;
-  else if (data_representation == DDS_DATA_REPRESENTATION_XCDR2)
-    required_ops = base_sertype->has_key ? &dds_serdata_ops_xcdr2 : &dds_serdata_ops_xcdr2_nokey;
-  else
-    abort ();
+  const struct ddsi_serdata_ops *required_ops = default_serdata_ops (data_representation, base_sertype->has_key);
 
   if (base_sertype->serdata_ops == required_ops &&
       base_sertype_default->normalize_flags == required_normalize_flags)
@@ -304,19 +311,6 @@ const struct ddsi_sertype_ops dds_sertype_ops_default = {
 dds_return_t dds_sertype_default_init (const struct dds_domain *domain, struct dds_sertype_default *st, const dds_topic_descriptor_t *desc, dds_data_representation_id_t data_representation)
 {
   const struct ddsi_domaingv *gv = &domain->gv;
-  const struct ddsi_serdata_ops *serdata_ops;
-  switch (data_representation)
-  {
-    case DDS_DATA_REPRESENTATION_XCDR1:
-      serdata_ops = desc->m_nkeys ? &dds_serdata_ops_cdr : &dds_serdata_ops_cdr_nokey;
-      break;
-    case DDS_DATA_REPRESENTATION_XCDR2:
-      serdata_ops = desc->m_nkeys ? &dds_serdata_ops_xcdr2 : &dds_serdata_ops_xcdr2_nokey;
-      break;
-    default:
-      abort ();
-  }
-
   if ((desc->m_flagset & DDS_TOPIC_XTYPES_METADATA) &&
       (desc->type_information.sz == 0 || desc->type_information.data == NULL ||
        desc->type_mapping.sz == 0 || desc->type_mapping.data == NULL))
@@ -342,7 +336,9 @@ dds_return_t dds_sertype_default_init (const struct dds_domain *domain, struct d
   if (ret != DDS_RETCODE_OK)
     return ret;
 
-  ddsi_sertype_init_props (&st->c, desc->m_typename, &dds_sertype_ops_default, serdata_ops, desc->m_size, dds_stream_data_types (desc->m_ops), allowed_data_representation, 0);
+  const dds_data_type_properties_t props = dds_stream_data_types (desc->m_ops);
+  const struct ddsi_serdata_ops *serdata_ops = default_serdata_ops (data_representation, (props & DDS_DATA_TYPE_CONTAINS_KEY) != 0);
+  ddsi_sertype_init_props (&st->c, desc->m_typename, &dds_sertype_ops_default, serdata_ops, desc->m_size, props, allowed_data_representation, 0);
   st->encoding_format = ddsi_sertype_extensibility_enc_format (type_ext);
   /* Store the encoding version used for writing data using this sertype. When reading data,
      the encoding version from the encapsulation header in the CDR is used */

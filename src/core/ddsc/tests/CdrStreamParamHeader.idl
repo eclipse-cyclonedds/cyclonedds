@@ -76,6 +76,19 @@ module CdrStreamAppendable {
   };
 
   @appendable
+  struct padded_narrow {
+    long m1;
+    octet m2;
+  };
+
+  @appendable
+  struct padded_wide {
+    long m1;
+    octet m2;
+    long m3;
+  };
+
+  @appendable
   struct key_tail {
     long m1;
     @key long m2;
@@ -136,6 +149,20 @@ module CdrStreamMutable {
     @id(1) uint32 f1;
     @id(2) @optional @must_understand uint32 f2;
   };
+
+  @nested @mutable struct single_field { @id(1) uint32 first; };
+  @nested @mutable struct two_fields : single_field { @id(2) uint32 added; };
+  @nested @mutable struct key_and_mu {
+    @id(1) @key uint32 first;
+    @id(2) @must_understand uint32 second;
+  };
+  @nested @final union key_choice switch (char) {
+    case 'a': two_fields implicit_fields;
+    case 'b': key_and_mu declared_fields;
+  };
+  @final struct older { single_field ordinary; @key key_choice choice; };
+  @final struct newer { two_fields ordinary; @key key_choice choice; };
+  @final struct declared { key_tail ordinary; @key key_choice choice; };
 
   // Two inheritance levels exercise the flattened mutable member list.
   @mutable struct allocation_base {

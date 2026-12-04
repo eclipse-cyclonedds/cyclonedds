@@ -41,7 +41,8 @@ struct instruction {
     BASE_MEMBERS_OFFSET,    /* PLM with FLAG_BASE set, to jump to PLM list of base type */
     KEY_OFFSET,             /* KOF instruction, lower 16 bits have the number of offsets that follow this instruction */
     KEY_OFFSET_VAL,         /* follows KOF, and has the offset to instruction of a key part */
-    MEMBER_ID               /* Member ID entry, followed by the member ID value */
+    MEMBER_ID,              /* Member ID entry, followed by the member ID value */
+    RESERVED                /* union case table slot awaiting its label */
   } type;
   union {
     struct {
@@ -52,6 +53,7 @@ struct instruction {
       char *type;
       char *member;
       uint32_t member_id;
+      bool empty; /**< field omitted from the C layout; output offset 0 */
     } offset; /**< name of type and member to generate offsetofm and the member ID */
     struct {
       char *type;
@@ -78,7 +80,7 @@ struct instruction {
       uint16_t len;
     } key_offset;
     struct {
-      uint16_t offs;
+      uint32_t offs;
       uint32_t order; /**< in xcdr2 the member id is used for ordening keys */
     } key_offset_val;
     struct {
@@ -96,12 +98,18 @@ struct instructions {
   struct instruction *table;
 };
 
+enum key_scope {
+  KEY_OFFSETS,    /**< generate offsets for keys with an unconditional path */
+  KEY_PROJECTED   /**< project a collection element or union arm in member-ID order */
+};
+
 struct constructed_type {
   struct constructed_type *next;
   const void *node;
   const idl_name_t *name;
   const idl_scope_t *scope;
   bool has_key_member;
+  bool projected_key;
   uint32_t offset;        /**< offset for the instructions of this type in the topic descriptor instruction array */
   uint32_t pl_offset;     /**< current offset in parameter list for mutable types */
   struct instructions instructions;
@@ -117,7 +125,7 @@ struct constructed_type_key {
 };
 
 struct key_offs {
-  uint16_t val[MAX_KEY_OFFS];
+  uint32_t val[MAX_KEY_OFFS];
   uint32_t order[MAX_KEY_OFFS];
   uint16_t n;
 };
@@ -149,8 +157,7 @@ struct stack_type {
   const void *node;
   struct constructed_type *ctype;
   uint32_t offset;
-  uint32_t label, labels;
-  uint32_t default_label, default_labels;
+  uint32_t next_label, labels;
 };
 
 struct key_meta_data {
