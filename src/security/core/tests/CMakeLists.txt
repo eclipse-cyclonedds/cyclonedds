@@ -126,6 +126,7 @@ if(ENABLE_SSL AND OPENSSL_FOUND)
     "deserialize.c"
     "handshake.c"
     "spdp_dispose.c"
+    "mixed_participant.c"
     "plugin_loading.c"
     "secure_communication.c"
     ${PKCS11_TEST_FILE}
