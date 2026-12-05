@@ -1250,6 +1250,18 @@ void ddsi_omg_security_deregister_participant (struct ddsi_participant *pp)
   if (!sc)
     return;
 
+  /* The security context is a domain-level object: once any participant in the
+     domain has loaded the security plugins, ddsi_omg_security_get_secure_context
+     returns a non-NULL context for every participant in that domain, including
+     the unsecured ones.  An unsecured participant never went through
+     ddsi_omg_security_register_participant, so it has no security attributes and
+     there is nothing to deregister.  Without this check, deleting an unsecured
+     participant while a secure one is still alive in the same domain dereferences
+     a NULL pp->sec_attr.
+   */
+  if (!pp->sec_attr)
+    return;
+
   /* When the participant is deleted the timed event queue may still contain
    * messages from this participant. Therefore the crypto handle should still
    * be available to ensure that the rtps message can be encoded.
@@ -1442,7 +1454,7 @@ bool ddsi_omg_security_check_create_topic (const struct ddsi_domaingv *gv, const
   ddsi_thread_state_awake (ddsi_lookup_thread_state (), gv);
   pp = ddsi_entidx_lookup_participant_guid (gv->entity_index, pp_guid);
 
-  if ((sc = ddsi_omg_security_get_secure_context (pp)) != NULL)
+  if ((sc = ddsi_omg_security_get_secure_context (pp)) != NULL && pp->sec_attr != NULL)
   {
     ddsi_omg_shallow_copy_security_qos (&topic_qos, qos);
     result = sc->access_control_context->check_create_topic(sc->access_control_context, pp->sec_attr->permissions_handle, (DDS_Security_DomainId)gv->config.domainId, topic_name, &topic_qos, &exception);
@@ -1463,7 +1475,7 @@ bool ddsi_omg_security_check_create_writer (struct ddsi_participant *pp, uint32_
   DDS_Security_Qos security_qos;
   bool result;
 
-  if (!sc)
+  if (!sc || !pp->sec_attr)
     return true;
 
   if (writer_qos->present & DDSI_QP_PARTITION)
@@ -1491,7 +1503,7 @@ void ddsi_omg_security_register_writer (struct ddsi_writer *wr)
   DDS_Security_PartitionQosPolicy partitions;
   DDS_Security_PropertySeq properties;
 
-  if (!sc)
+  if (!sc || !pp->sec_attr)
     return;
 
   if (wr->xqos->present & DDSI_QP_PARTITION)
@@ -1582,7 +1594,7 @@ bool ddsi_omg_security_check_create_reader (struct ddsi_participant *pp, uint32_
   DDS_Security_Qos security_qos;
   bool result;
 
-  if (!sc)
+  if (!sc || !pp->sec_attr)
     return true;
 
   if (reader_qos->present & DDSI_QP_PARTITION)
@@ -1610,7 +1622,7 @@ void ddsi_omg_security_register_reader (struct ddsi_reader *rd)
   DDS_Security_PartitionQosPolicy partitions;
   DDS_Security_PropertySeq properties;
 
-  if (!sc)
+  if (!sc || !pp->sec_attr)
     return;
 
   if (rd->xqos->present & DDSI_QP_PARTITION)
