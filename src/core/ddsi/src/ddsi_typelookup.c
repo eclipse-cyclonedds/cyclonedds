@@ -286,6 +286,52 @@ err:
   return (cnt == INT32_MAX) ? DDS_RETCODE_ERROR : cnt;
 }
 
+struct tl_rematch_cb_arg {
+  struct ddsi_domaingv *gv;
+  uint32_t n;
+  ddsi_guid_t guids[];
+};
+
+static void tl_rematch_cb (void *varg)
+{
+  struct tl_rematch_cb_arg *arg = varg;
+  struct ddsi_domaingv * const gv = arg->gv;
+  for (uint32_t i = 0; i < arg->n; i++)
+  {
+    /* The endpoint may have been deleted after the callback was queued. */
+    struct ddsi_entity_common *e = ddsi_entidx_lookup_guid_untyped (gv->entity_index, &arg->guids[i]);
+    if (e != NULL && (e->kind == DDSI_EK_PROXY_READER || e->kind == DDSI_EK_PROXY_WRITER))
+    {
+      GVTRACE ("tl-req trigger matching "PGUIDFMT"\n", PGUID (e->guid));
+      ddsi_update_proxy_endpoint_matching (gv, (struct ddsi_generic_proxy_endpoint *) e);
+    }
+  }
+  ddsrt_free (arg);
+}
+
+/* A type request can be issued while matching a proxy endpoint. Matching the
+   endpoints that a validation retry resolved must not happen from within that
+   match pass. Queue it on the builtins delivery queue, which already handles
+   SEDP matching and the rematching after type lookup replies, so that status
+   callbacks keep running on the same threads as before. Queueing a callback
+   never blocks, so this is also safe on the delivery queue's own thread. */
+static void tl_schedule_rematch (struct ddsi_domaingv *gv, struct ddsi_generic_proxy_endpoint * const *matches, uint32_t n_matches)
+{
+  if (n_matches == 0)
+    return;
+  struct tl_rematch_cb_arg *arg = ddsrt_malloc_s (sizeof (*arg) + n_matches * sizeof (ddsi_guid_t));
+  if (arg == NULL)
+  {
+    GVWARNING ("tl-req: out of memory scheduling endpoint matching\n");
+    return;
+  }
+  arg->gv = gv;
+  arg->n = n_matches;
+  for (uint32_t i = 0; i < n_matches; i++)
+    arg->guids[i] = matches[i]->e.guid;
+  ddsi_dqueue_enqueue_callback (gv->builtins_dqueue, tl_rematch_cb, arg);
+}
+
 bool ddsi_tl_request_type (struct ddsi_domaingv * const gv, const ddsi_typeid_t *type_id, const ddsi_guid_t *proxypp_guid, enum ddsi_type_include_deps deps)
 {
   struct ddsi_typeid_str tidstr;
@@ -357,8 +403,7 @@ bool ddsi_tl_request_type (struct ddsi_domaingv * const gv, const ddsi_typeid_t 
     ddsi_tkmap_instance_unref (gv->m_tkmap, tk);
     done = true;
   }
-  for (uint32_t i = 0; i < n_matches; i++)
-    ddsi_update_proxy_endpoint_matching (gv, matches[i]);
+  tl_schedule_rematch (gv, matches, n_matches);
   ddsrt_free (matches);
   ddsi_thread_state_asleep (thrst);
   return done;
