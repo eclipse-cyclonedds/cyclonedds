@@ -1907,6 +1907,38 @@ CU_Test(ddsc_cdrstream, direct_keyhash_empty_external_sequence_budget)
   dds_cdrstream_desc_fini (&desc, a);
 }
 
+CU_Test(ddsc_cdrstream, desc_init_rejects_invalid_ops)
+{
+  /* A malformed descriptor must fail initialization rather than abort or spin. */
+  static const uint32_t unknown_opcode[] = { 0xfe000000u, DDS_OP_RTS };
+  static const uint32_t toplevel_stu[] = { DDS_OP_ADR | DDS_OP_TYPE_STU, 0, DDS_OP_RTS };
+  static const uint32_t kof_member[] = { DDS_OP_KOF | 1, 0, DDS_OP_RTS };
+  static const uint32_t seq_of_ext[] = {
+    DDS_OP_ADR | DDS_OP_TYPE_SEQ | (DDS_OP_VAL_EXT << 8), 0, 0, (4u << 16) + 5u,
+    DDS_OP_RTS, DDS_OP_RTS
+  };
+  static const uint32_t plc_without_plm[] = { DDS_OP_PLC, DDS_OP_ADR | DDS_OP_TYPE_4BY, 0, DDS_OP_RTS };
+  static const struct { const char *name; const uint32_t *ops; uint32_t nops; } tests[] = {
+    { "unknown opcode", unknown_opcode, sizeof (unknown_opcode) / sizeof (unknown_opcode[0]) },
+    { "top-level STU", toplevel_stu, sizeof (toplevel_stu) / sizeof (toplevel_stu[0]) },
+    { "KOF member", kof_member, sizeof (kof_member) / sizeof (kof_member[0]) },
+    { "sequence of EXT", seq_of_ext, sizeof (seq_of_ext) / sizeof (seq_of_ext[0]) },
+    { "PLC without PLM", plc_without_plm, sizeof (plc_without_plm) / sizeof (plc_without_plm[0]) }
+  };
+  for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
+  {
+    printf ("desc_init_rejects_invalid_ops: %s\n", tests[i].name);
+    struct dds_cdrstream_desc desc;
+    CU_ASSERT_EQ (dds_cdrstream_desc_init_with_nops (&desc, &dds_cdrstream_default_allocator, sizeof (uint32_t), dds_alignof (uint32_t), 0,
+      tests[i].ops, tests[i].nops, NULL, 0), DDS_RETCODE_BAD_PARAMETER);
+    CU_ASSERT (desc.ops.ops == NULL);
+  }
+
+  enum dds_cdr_type_extensibility ext;
+  CU_ASSERT (!dds_stream_extensibility (unknown_opcode, &ext));
+  CU_ASSERT (!dds_stream_extensibility (kof_member, &ext));
+}
+
 CU_Test(ddsc_cdrstream, direct_keyhash_zero_stride_sequence)
 {
   /* Direct KeyHash recovery requires a nonzero per-element budget charge.
