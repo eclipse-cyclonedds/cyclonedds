@@ -215,6 +215,7 @@ struct dds_cdrstream_ops_info {
   uint32_t supported_data_representations;
   uint32_t descriptor_flags;
   bool mutable_member_counts_within_limit;
+  bool ops_valid; /* false if an instruction is malformed or not allowed in its position */
   struct ddsrt_ehh *union_arms;
 };
 
@@ -1176,7 +1177,8 @@ static const uint32_t *dds_stream_get_ops_info_seq (const uint32_t *ops, uint32_
       break;
     }
     case DDS_SOP_VAL_EXT:
-      abort (); // not allowed
+      /* Not allowed as a subtype. Leaving ops in place stops the caller. */
+      info->ops_valid = false;
       break;
   }
   if (ops > info->ops_end)
@@ -1220,7 +1222,8 @@ static const uint32_t *dds_stream_get_ops_info_arr (const uint32_t *ops, uint32_
       break;
     }
     case DDS_SOP_VAL_EXT:
-      abort (); // not allowed
+      /* Not allowed as a subtype. Leaving ops in place stops the caller. */
+      info->ops_valid = false;
       break;
   }
   if (ops > info->ops_end)
@@ -1281,7 +1284,7 @@ static const uint32_t *dds_stream_get_ops_info_uni (const uint32_t *ops, bool to
         break;
       }
       case DDS_SOP_VAL_EXT:
-        abort (); // not allowed
+        info->ops_valid = false; /* not allowed as a case type */
         break;
     }
     jeq_op += (DDS_OP (jeq_op[0]) == DDS_OP_JEQ) ? 3 : 4;
@@ -1306,7 +1309,7 @@ ddsrt_nonnull_all
 static const uint32_t *dds_stream_get_ops_info_plc_members (const uint32_t *ops, bool top_level_key_scope, struct dds_cdrstream_ops_info *info, bool in_xcdr1_delimited_scope, uint32_t value_bound_xcdrv, uint32_t tail_bound_xcdrv, bool in_recursive, uint32_t *mutable_member_count)
 {
   uint32_t insn;
-  while ((insn = *ops) != DDS_OP_RTS)
+  while (info->ops_valid && (insn = *ops) != DDS_OP_RTS)
   {
     switch (DDS_OP (insn))
     {
@@ -1329,8 +1332,9 @@ static const uint32_t *dds_stream_get_ops_info_plc_members (const uint32_t *ops,
         break;
       }
       default:
-        abort (); /* only list of (PLM, member-id) supported */
-        break;
+        /* Only a list of (PLM, member-id) is supported. */
+        info->ops_valid = false;
+        return ops;
     }
   }
   if (ops > info->ops_end)
@@ -1361,7 +1365,7 @@ ddsrt_nonnull_all
 static void dds_stream_get_ops_info1 (const uint32_t *ops, bool top_level_key_scope, struct dds_cdrstream_ops_info *info, bool in_xcdr1_delimited_scope, uint32_t value_bound_xcdrv, uint32_t tail_bound_xcdrv, bool in_recursive)
 {
   uint32_t insn;
-  while ((insn = *ops) != DDS_OP_RTS)
+  while (info->ops_valid && (insn = *ops) != DDS_OP_RTS)
   {
     const uint32_t * const prev_ops = ops;
     switch (DDS_OP (insn))
@@ -1427,7 +1431,8 @@ static void dds_stream_get_ops_info1 (const uint32_t *ops, bool top_level_key_sc
             break;
           }
           case DDS_SOP_VAL_STU:
-            abort (); /* op type STU only supported as subtype */
+            /* Op type STU is only supported as a subtype. */
+            info->ops_valid = false;
             break;
         }
         break;
@@ -1442,7 +1447,7 @@ static void dds_stream_get_ops_info1 (const uint32_t *ops, bool top_level_key_sc
         break;
       }
       case DDS_SOP_RTS: case DDS_SOP_JEQ: case DDS_SOP_JEQ4: case DDS_SOP_KOF: case DDS_SOP_PLM: case DDS_SOP_MID: {
-        abort ();
+        info->ops_valid = false; /* not allowed in a member list */
         break;
       }
       case DDS_SOP_DLC: {
@@ -1459,10 +1464,17 @@ static void dds_stream_get_ops_info1 (const uint32_t *ops, bool top_level_key_sc
         break;
       }
     }
-    /* An unknown opcode or type code can fall through the switches above. */
+    /* An unknown opcode or type code can fall through the switches above
+       without advancing. Stopping here, rather than revisiting the same
+       instruction forever, also bounds the loop for static analyzers. */
     if (ops == prev_ops)
-      abort ();
+    {
+      info->ops_valid = false;
+      return;
+    }
   }
+  if (!info->ops_valid)
+    return;
   ++ops; /* skip RTS op */
   if (ops > info->ops_end)
     info->ops_end = ops;
@@ -1488,6 +1500,7 @@ static void dds_stream_get_ops_info (const uint32_t *ops, struct dds_cdrstream_o
   info->supported_data_representations = XCDR12_REP;
   info->descriptor_flags = DDS_TOPIC_FIXED_SIZE;
   info->mutable_member_counts_within_limit = true;
+  info->ops_valid = true;
   info->union_arms = NULL;
   dds_stream_get_ops_info1 (ops, true, info, true, 0, XCDR12_REP, false);
   if (info->union_arms)
@@ -8692,7 +8705,8 @@ size_t dds_stream_print_key (dds_istream_t *is, const struct dds_cdrstream_desc 
 static uint32_t dds_stream_countops_info (const uint32_t *ops, uint32_t nkeys, const dds_key_descriptor_t *keys, struct dds_cdrstream_ops_info *info)
 {
   dds_stream_get_ops_info (ops, info);
-  for (uint32_t n = 0; n < nkeys; n++)
+  /* Key offsets of a malformed descriptor can't be trusted. */
+  for (uint32_t n = 0; info->ops_valid && n < nkeys; n++)
     dds_stream_countops_keyoffset (ops, keys[n].m_offset, &info->ops_end);
   return (uint32_t) (info->ops_end - ops);
 }
@@ -8726,7 +8740,7 @@ bool dds_stream_extensibility (const uint32_t *ops, enum dds_cdr_type_extensibil
       case DDS_SOP_JSR:
         if (DDS_OP_JUMP (insn) > 0)
           return dds_stream_extensibility (ops + DDS_OP_JUMP (insn), ext);
-        break;
+        return false;
       case DDS_SOP_DLC:
         *ext = DDS_CDR_TYPE_EXT_APPENDABLE;
         return true;
@@ -8734,9 +8748,10 @@ bool dds_stream_extensibility (const uint32_t *ops, enum dds_cdr_type_extensibil
         *ext = DDS_CDR_TYPE_EXT_MUTABLE;
         return true;
       case DDS_SOP_RTS: case DDS_SOP_JEQ: case DDS_SOP_JEQ4: case DDS_SOP_KOF: case DDS_SOP_PLM: case DDS_SOP_MID:
-        abort ();
-        break;
+        return false;
     }
+    /* An unknown opcode would never advance. */
+    return false;
   }
   /* A final empty aggregate has no ADR/DLC/PLC instruction before RTS. */
   *ext = DDS_CDR_TYPE_EXT_FINAL;
@@ -9747,7 +9762,7 @@ dds_return_t dds_cdrstream_desc_init_with_nops (struct dds_cdrstream_desc *desc,
   /* Get the actual number of ops, excluding the member ID table ops */
   struct dds_cdrstream_ops_info ops_info;
   uint32_t counted_ops = dds_stream_countops_info (ops, nkeys, keys, &ops_info);
-  if (!ops_info.mutable_member_counts_within_limit)
+  if (!ops_info.ops_valid || !ops_info.mutable_member_counts_within_limit)
   {
     if (desc->keys.keys != NULL)
       allocator->free (desc->keys.keys);
@@ -9821,7 +9836,7 @@ static bool prepare_standalone_keys (struct dds_cdrstream_desc *tmp, const struc
   assert (desc->member_ids.op0 == NULL);
   struct dds_cdrstream_ops_info info;
   dds_stream_get_ops_info (desc->ops.ops, &info);
-  if (!info.mutable_member_counts_within_limit)
+  if (!info.ops_valid || !info.mutable_member_counts_within_limit)
     return false;
 
   *tmp = *desc;
