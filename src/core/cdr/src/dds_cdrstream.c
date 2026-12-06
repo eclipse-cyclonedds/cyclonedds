@@ -7695,17 +7695,16 @@ static void dds_stream_read_key_impl (dds_istream_t *is, char *sample, const str
   }
 }
 
-void dds_stream_read_key (dds_istream_t *is, char *sample, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc *desc)
+bool dds_stream_read_key (dds_istream_t *is, char *sample, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc *desc)
 {
   if (desc->member_ids.op0 == NULL)
   {
     struct dds_cdrstream_desc tmp;
-    if (prepare_standalone_keys (&tmp, desc, allocator))
-    {
-      dds_stream_read_key (is, sample, allocator, &tmp);
-      fini_standalone_keys (&tmp, allocator);
-    }
-    return;
+    if (!prepare_standalone_keys (&tmp, desc, allocator))
+      return false;
+    const bool ret = dds_stream_read_key (is, sample, allocator, &tmp);
+    fini_standalone_keys (&tmp, allocator);
+    return ret;
   }
   if ((desc->flagset & DDS_TOPIC_KEY_USE_REGULAR) || desc->member_ids.has_empty_key_external)
   {
@@ -7738,6 +7737,7 @@ void dds_stream_read_key (dds_istream_t *is, char *sample, const struct dds_cdrs
       }
     }
   }
+  return true;
 }
 
 /* A KOF names a leaf. Required external structs without a leaf still need
@@ -7905,9 +7905,9 @@ bool dds_stream_extract_keyBE_from_data (dds_istream_t *is, dds_ostreamBE_t *os,
   return dds_stream_extract_key_from_data (is, &os->x, allocator, desc);
 }
 
-void dds_stream_extract_keyBE_from_key (dds_istream_t *is, dds_ostreamBE_t *os, enum dds_cdr_key_serialization_kind ser_kind, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc *desc)
+bool dds_stream_extract_keyBE_from_key (dds_istream_t *is, dds_ostreamBE_t *os, enum dds_cdr_key_serialization_kind ser_kind, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc *desc)
 {
-  dds_stream_extract_key_from_key (is, &os->x, ser_kind, allocator, desc);
+  return dds_stream_extract_key_from_key (is, &os->x, ser_kind, allocator, desc);
 }
 
 #endif /* if DDSRT_ENDIAN == DDSRT_LITTLE_ENDIAN */

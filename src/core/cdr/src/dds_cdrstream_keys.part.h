@@ -314,21 +314,20 @@ static void dds_stream_extract_keyBO_from_key_optimized (dds_istream_t *is, REST
    representation (native endianess). The former is not used regularly by Cyclone, and the latter is only used when receiving a key sample,
    e.g. a dispose. For this reason, we use a (performance wise) sub-optimal approach of going through the entire CDR for every key field.
    Optimizations is possible but would result in more complex code. */
-void dds_stream_extract_keyBO_from_key (dds_istream_t *is, DDS_OSTREAM_T *os, enum dds_cdr_key_serialization_kind ser_kind, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc *desc)
+bool dds_stream_extract_keyBO_from_key (dds_istream_t *is, DDS_OSTREAM_T *os, enum dds_cdr_key_serialization_kind ser_kind, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc *desc)
 {
   if (desc->member_ids.op0 == NULL)
   {
     struct dds_cdrstream_desc tmp;
-    if (prepare_standalone_keys (&tmp, desc, allocator))
-    {
-      dds_stream_extract_keyBO_from_key (is, os, ser_kind, allocator, &tmp);
-      fini_standalone_keys (&tmp, allocator);
-    }
-    return;
+    if (!prepare_standalone_keys (&tmp, desc, allocator))
+      return false;
+    const bool ret = dds_stream_extract_keyBO_from_key (is, os, ser_kind, allocator, &tmp);
+    fini_standalone_keys (&tmp, allocator);
+    return ret;
   }
   assert (ser_kind == DDS_CDR_KEY_SERIALIZATION_SAMPLE || ser_kind == DDS_CDR_KEY_SERIALIZATION_KEYHASH);
   if (key_sample_is_empty (desc))
-    return;
+    return true;
 
   /* This assumes that the key fields in the input CDR are in definition order.
      In case any key field needs key-mode traversal, or in case a serialized key
@@ -346,4 +345,5 @@ void dds_stream_extract_keyBO_from_key (dds_istream_t *is, DDS_OSTREAM_T *os, en
   else
     dds_stream_extract_keyBO_from_key_optimized (is, &ros, allocator, desc);
   memcpy (os, &ros, sizeof (*os));
+  return true;
 }

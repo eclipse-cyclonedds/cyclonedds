@@ -739,8 +739,10 @@ DDS_EXPORT bool dds_stream_extract_key_from_data (dds_istream_t *is, dds_ostream
  * @param ser_kind   key serialization kind to produce
  * @param allocator  allocator used for temporary storage and stream growth
  * @param desc       CDR stream descriptor for the sample type
+ * @returns          true on success, false if the descriptor's key metadata
+ *                   could not be prepared
  */
-DDS_EXPORT void dds_stream_extract_key_from_key (dds_istream_t *is, dds_ostream_t *os, enum dds_cdr_key_serialization_kind ser_kind, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc *desc)
+DDS_EXPORT bool dds_stream_extract_key_from_key (dds_istream_t *is, dds_ostream_t *os, enum dds_cdr_key_serialization_kind ser_kind, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc *desc)
   ddsrt_nonnull_all;
 
 /**
@@ -767,8 +769,10 @@ DDS_EXPORT bool dds_stream_extract_keyBE_from_data (dds_istream_t *is, dds_ostre
  * @param ser_kind   key serialization kind to produce
  * @param allocator  allocator used for temporary storage and stream growth
  * @param desc       CDR stream descriptor for the sample type
+ * @returns          true on success, false if the descriptor's key metadata
+ *                   could not be prepared
  */
-DDS_EXPORT void dds_stream_extract_keyBE_from_key (dds_istream_t *is, dds_ostreamBE_t *os, enum dds_cdr_key_serialization_kind ser_kind, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc *desc)
+DDS_EXPORT bool dds_stream_extract_keyBE_from_key (dds_istream_t *is, dds_ostreamBE_t *os, enum dds_cdr_key_serialization_kind ser_kind, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc *desc)
   ddsrt_nonnull_all;
 
 /**
@@ -795,8 +799,10 @@ DDS_EXPORT const uint32_t *dds_stream_read (dds_istream_t *is, char *data, const
  * @param sample     destination sample storage
  * @param allocator  allocator used for dynamically allocated key members
  * @param desc       CDR stream descriptor for the sample type
+ * @returns          true on success, false if the descriptor's key metadata
+ *                   could not be prepared
  */
-DDS_EXPORT void dds_stream_read_key (dds_istream_t *is, char *sample, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc *desc)
+DDS_EXPORT bool dds_stream_read_key (dds_istream_t *is, char *sample, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc *desc)
   ddsrt_nonnull_all;
 
 /**

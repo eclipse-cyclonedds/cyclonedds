@@ -54,7 +54,12 @@ int rd_cmp_print_key (dds_ostream_t *os, const void *msg_wr, struct dds_cdrstrea
 
   // read
   void *msg_rd = ddsrt_calloc (1, desc->m_size);
-  dds_stream_read_key (&is, msg_rd, &dds_cdrstream_default_allocator, cdrstream_desc);
+  if (!dds_stream_read_key (&is, msg_rd, &dds_cdrstream_default_allocator, cdrstream_desc))
+  {
+    printf ("read key failed\n");
+    ddsrt_free (msg_rd);
+    return 1;
+  }
 
   // compare
   res = cmp_key(msg_wr, msg_rd);
@@ -179,8 +184,13 @@ int main(int argc, char **argv)
         // extract key from key
         dds_istream_t is_key_from_key = { os_wr_key.m_buffer, os_wr_key.m_size, 0, xcdrv };
         dds_ostream_t os_key_from_key = { NULL, 0, 0, xcdrv };
-        dds_stream_extract_key_from_key (&is_key_from_key, &os_key_from_key, DDS_CDR_KEY_SERIALIZATION_SAMPLE, &dds_cdrstream_default_allocator, &cdrstream_desc);
-        res = rd_cmp_print_key (&os_key_from_key, msg_wr, &cdrstream_desc, xcdrv);
+        if (!dds_stream_extract_key_from_key (&is_key_from_key, &os_key_from_key, DDS_CDR_KEY_SERIALIZATION_SAMPLE, &dds_cdrstream_default_allocator, &cdrstream_desc))
+        {
+          printf ("extract key from key failed\n");
+          res = 1;
+        }
+        else
+          res = rd_cmp_print_key (&os_key_from_key, msg_wr, &cdrstream_desc, xcdrv);
 
         dds_ostream_fini (&os_key_from_data, &dds_cdrstream_default_allocator);
         dds_ostream_fini (&os_key_from_key, &dds_cdrstream_default_allocator);
