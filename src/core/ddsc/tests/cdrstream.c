@@ -1939,6 +1939,37 @@ CU_Test(ddsc_cdrstream, desc_init_rejects_invalid_ops)
   CU_ASSERT (!dds_stream_extensibility (kof_member, &ext));
 }
 
+CU_Test(ddsc_cdrstream, standalone_key_ops_report_invalid_desc)
+{
+  /* A standalone descriptor derives its key metadata per call. If that
+     fails, reading or converting a key must report it to the caller. */
+  static const uint32_t ops[] = { 0xfe000000u, DDS_OP_RTS };
+  const struct dds_cdrstream_desc desc = {
+    .size = sizeof (uint32_t), .align = dds_alignof (uint32_t),
+    .ops = { .nops = sizeof (ops) / sizeof (ops[0]), .ops = (uint32_t *) ops }
+  };
+  const struct dds_cdrstream_allocator *a = &dds_cdrstream_default_allocator;
+  unsigned char buf[4] = { 0 };
+  uint32_t sample = 0;
+
+  dds_istream_t is;
+  dds_istream_init_well_formed (&is, sizeof (buf), buf, DDSI_RTPS_CDR_ENC_VERSION_2);
+  CU_ASSERT (!dds_stream_read_key (&is, (char *) &sample, a, &desc));
+
+  dds_istream_init_well_formed (&is, sizeof (buf), buf, DDSI_RTPS_CDR_ENC_VERSION_2);
+  dds_ostream_t os;
+  dds_ostream_init (&os, a, 0, DDSI_RTPS_CDR_ENC_VERSION_2);
+  CU_ASSERT (!dds_stream_extract_key_from_key (&is, &os, DDS_CDR_KEY_SERIALIZATION_SAMPLE, a, &desc));
+  CU_ASSERT_EQ (os.m_index, 0);
+  dds_ostream_fini (&os, a);
+
+  dds_istream_init_well_formed (&is, sizeof (buf), buf, DDSI_RTPS_CDR_ENC_VERSION_2);
+  dds_ostreamBE_t osbe;
+  dds_ostreamBE_init (&osbe, a, 0, DDSI_RTPS_CDR_ENC_VERSION_2);
+  CU_ASSERT (!dds_stream_extract_keyBE_from_key (&is, &osbe, DDS_CDR_KEY_SERIALIZATION_KEYHASH, a, &desc));
+  dds_ostreamBE_fini (&osbe, a);
+}
+
 CU_Test(ddsc_cdrstream, direct_keyhash_zero_stride_sequence)
 {
   /* Direct KeyHash recovery requires a nonzero per-element budget charge.

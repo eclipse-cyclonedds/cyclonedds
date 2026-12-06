@@ -295,9 +295,13 @@ static bool gen_serdata_key (const struct dds_sertype_default *type, struct dds_
         if (!dds_stream_extract_key_from_data (input, &os, &dds_cdrstream_default_allocator, &type->type))
           return false;
         break;
-      case GSKIK_CDRKEY:
-        dds_stream_extract_key_from_key (input, &os, DDS_CDR_KEY_SERIALIZATION_SAMPLE, &dds_cdrstream_default_allocator, &type->type);
+      case GSKIK_CDRKEY: {
+        /* A sertype's descriptor always carries its key metadata, so this cannot fail. */
+        const bool extracted = dds_stream_extract_key_from_key (input, &os, DDS_CDR_KEY_SERIALIZATION_SAMPLE, &dds_cdrstream_default_allocator, &type->type);
+        assert (extracted);
+        (void) extracted;
         break;
+      }
     }
     assert (os.m_index < (1u << 30));
     kh->keysize = os.m_index & SERDATA_DEFAULT_KEYSIZE_MASK;
@@ -798,7 +802,12 @@ static bool serdata_default_to_sample_cdr (const struct ddsi_serdata *serdata_co
     assert (DDSI_RTPS_CDR_ENC_IS_NATIVE (d->hdr.identifier));
     istream_from_serdata_default (&is, d);
     if (d->c.kind == SDK_KEY)
-      dds_stream_read_key (&is, sample, &dds_cdrstream_default_allocator, &tp->type);
+    {
+      /* A sertype's descriptor always carries its key metadata, so this cannot fail. */
+      const bool read = dds_stream_read_key (&is, sample, &dds_cdrstream_default_allocator, &tp->type);
+      assert (read);
+      (void) read;
+    }
     else
       dds_stream_read_sample (&is, sample, &dds_cdrstream_default_allocator, &tp->type);
   }
@@ -816,7 +825,10 @@ static bool serdata_default_untyped_to_sample_cdr (const struct ddsi_sertype *se
   assert (DDSI_RTPS_CDR_ENC_IS_NATIVE (d->hdr.identifier));
   if (bufptr) abort(); else { (void)buflim; } /* FIXME: haven't implemented that bit yet! */
   dds_istream_init_well_formed (&is, d->key.keysize, serdata_default_keybuf (d), DDSI_RTPS_CDR_ENC_VERSION_2);
-  dds_stream_read_key (&is, sample, &dds_cdrstream_default_allocator, &tp->type);
+  /* A sertype's descriptor always carries its key metadata, so this cannot fail. */
+  const bool read = dds_stream_read_key (&is, sample, &dds_cdrstream_default_allocator, &tp->type);
+  assert (read);
+  (void) read;
   return true; /* FIXME: can't conversion to sample fail? */
 }
 
@@ -865,7 +877,10 @@ static void serdata_default_get_keyhash (const struct ddsi_serdata *serdata_comm
      regardless of the data representation used for the sample. */
   dds_ostreamBE_t os;
   dds_ostreamBE_init (&os, &dds_cdrstream_default_allocator, 0, DDSI_RTPS_CDR_ENC_VERSION_2);
-  dds_stream_extract_keyBE_from_key (&is, &os, DDS_CDR_KEY_SERIALIZATION_KEYHASH, &dds_cdrstream_default_allocator, &tp->type);
+  /* A sertype's descriptor always carries its key metadata, so this cannot fail. */
+  const bool extracted = dds_stream_extract_keyBE_from_key (&is, &os, DDS_CDR_KEY_SERIALIZATION_KEYHASH, &dds_cdrstream_default_allocator, &tp->type);
+  assert (extracted);
+  (void) extracted;
   assert (is.m_index == d->key.keysize);
 
   /* A type whose key-holder can exceed 16 bytes requires MD5 for every value. */
