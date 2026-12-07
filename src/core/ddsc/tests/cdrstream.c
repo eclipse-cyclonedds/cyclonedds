@@ -2065,11 +2065,13 @@ CU_Theory ((uint32_t version, bool swap), ddsc_cdrstream, normalize_zero_stride_
     const uint32_t expected[] = { 4, lengths[n], 0x12345678 };
     const uint32_t first = (version == XCDR1) ? 1 : 0;
     const uint32_t size = (uint32_t) sizeof (expected) - first * (uint32_t) sizeof (expected[0]);
+    /* Swap all of expected rather than the first size bytes of cdr: gcc's
+       analyzer cannot bound a loop over size / 4 and reports an overflow. */
+    uint32_t input[sizeof (expected) / sizeof (expected[0])];
+    for (size_t i = 0; i < sizeof (expected) / sizeof (expected[0]); i++)
+      input[i] = swap ? ddsrt_bswap4u (expected[i]) : expected[i];
     uint32_t cdr[3];
-    memcpy (cdr, expected + first, size);
-    if (swap)
-      for (uint32_t i = 0; i < size / sizeof (cdr[0]); i++)
-        cdr[i] = ddsrt_bswap4u (cdr[i]);
+    memcpy (cdr, input + first, size);
     uint32_t actual_size = 0;
     const enum dds_stream_normalize_result res = dds_stream_normalize (cdr, size, swap, version, &desc, false, &actual_size);
     CU_ASSERT_EQ (res, DDS_STREAM_NORMALIZE_SUCCESS);
