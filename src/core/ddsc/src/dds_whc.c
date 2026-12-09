@@ -1004,6 +1004,11 @@ static uint32_t whc_default_remove_acked_messages_full (struct whc_impl *whc, dd
   last_to_free->next_seq = NULL;
   *deferred_free_list = (struct ddsi_whc_node *) deferred_list_head.next_seq;
 
+  /* The next lookup needs the last retained node even when the ACK removed the tail. */
+  assert (ndropped <= whc->seq_size);
+  whc->seq_size -= ndropped;
+  whc->maxseq_node = whc_findmax_procedurally (whc);
+
   /* If the history is deeper than durability_service.history (but not KEEP_ALL), then there
    may be old samples in this instance, samples that were retained because they were within
    the T-L history but that are not anymore. Writing new samples will eventually push these
@@ -1064,11 +1069,6 @@ static uint32_t whc_default_remove_acked_messages_full (struct whc_impl *whc, dd
     }
   }
 
-  assert (ndropped <= whc->seq_size);
-  whc->seq_size -= ndropped;
-
-  /* lazy people do it this way: */
-  whc->maxseq_node = whc_findmax_procedurally (whc);
   whc->max_drop_seq = max_drop_seq;
   return ndropped;
 }

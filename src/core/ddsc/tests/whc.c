@@ -132,6 +132,45 @@ static void check_whc_state(dds_entity_t writer, ddsi_seqno_t exp_min, ddsi_seqn
   CU_ASSERT_EQ_FATAL (whcst.max_seq, exp_max);
 }
 
+CU_Test(ddsc_whc, ack_pruning_retains_previous_maximum, .init=whc_init, .fini=whc_fini, .timeout=10)
+{
+  char name[100];
+  create_unique_topic_name ("ddsc_whc_ack_pruning", name, sizeof (name));
+  const dds_entity_t topic = dds_create_topic (g_participant, &Space_Type1_desc, name, NULL, NULL);
+  const dds_entity_t remote_topic = dds_create_topic (g_remote_participant, &Space_Type1_desc, name, NULL, NULL);
+  CU_ASSERT_GT_FATAL (topic, 0);
+  CU_ASSERT_GT_FATAL (remote_topic, 0);
+
+  dds_qset_reliability (g_qos, DDS_RELIABILITY_RELIABLE, DDS_SECS (1));
+  dds_qset_durability (g_qos, DDS_DURABILITY_TRANSIENT_LOCAL);
+  dds_qset_history (g_qos, DDS_HISTORY_KEEP_LAST, 2);
+  dds_qset_durability_service (g_qos, 0, DDS_HISTORY_KEEP_LAST, 1,
+                               DDS_LENGTH_UNLIMITED, DDS_LENGTH_UNLIMITED, DDS_LENGTH_UNLIMITED);
+  const dds_entity_t writer = dds_create_writer (g_publisher, topic, g_qos, NULL);
+  CU_ASSERT_GT_FATAL (writer, 0);
+  const dds_entity_t reader = create_and_sync_reader (g_remote_subscriber, remote_topic, g_qos, writer);
+
+  /* The unregister of key 2 is the newest sample and is dropped on ACK; the transient-local
+     pruning pass that follows must not see it as the highest sequence number in the WHC */
+  const Space_Type1 retained = { 1, 0, 0 }, unregistered = { 2, 0, 0 };
+  dds_instance_handle_t handle;
+  CU_ASSERT_EQ_FATAL (dds_write (writer, &retained), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_wait_for_acks (writer, DDS_SECS (2)), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_register_instance (writer, &handle, &unregistered), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_unregister_instance_ih (writer, handle), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_wait_for_acks (writer, DDS_SECS (2)), DDS_RETCODE_OK);
+
+  struct ddsi_whc_state seqs;
+  get_writer_whc_state (writer, &seqs);
+  CU_ASSERT_EQ (seqs.min_seq, 1);
+  CU_ASSERT_EQ (seqs.max_seq, 1);
+
+  CU_ASSERT_EQ_FATAL (dds_delete (reader), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_delete (writer), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_delete (remote_topic), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_delete (topic), DDS_RETCODE_OK);
+}
+
 #define V DDS_DURABILITY_VOLATILE
 #define TL DDS_DURABILITY_TRANSIENT_LOCAL
 #define R DDS_RELIABILITY_RELIABLE
