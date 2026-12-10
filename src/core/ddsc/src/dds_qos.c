@@ -482,7 +482,7 @@ void dds_qset_data_representation (dds_qos_t *qos, uint32_t n, const dds_data_re
   for (uint32_t x = 0; x < n; x++)
   {
     bool duplicate = false;
-    for (uint32_t c = 0; !duplicate && c < x; c++)
+    for (uint32_t c = 0; !duplicate && c < qos->data_representation.value.n; c++)
       if (qos->data_representation.value.ids[c] == values[x])
         duplicate = true;
     if (!duplicate)

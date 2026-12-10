@@ -715,18 +715,27 @@ static dds_return_t deser_data_representation (void * restrict dst, struct flags
      data representation when the default qos for the entity is merged in. */
   if (cnt == 0)
     return 0;
-  x->value.n = cnt;
+  x->value.n = 0;
   x->value.ids = ddsrt_malloc (cnt * sizeof (*x->value.ids));
   /* coverity[tainted_data: FALSE] */
   for (uint32_t n = 0; n < cnt; n++)
   {
     if (deser_int16 (&v, dd, &srcoff) < 0)
+    {
+      ddsrt_free (x->value.ids);
+      x->value.ids = NULL;
+      x->value.n = 0;
       return DDS_RETCODE_BAD_PARAMETER;
-    for (uint32_t n2 = 0; n2 < n; n2++)
+    }
+    bool duplicate = false;
+    for (uint32_t n2 = 0; !duplicate && n2 < x->value.n; n2++)
       if (x->value.ids[n2] == v)
-        continue;
-    x->value.ids[n] = v;
+        duplicate = true;
+    if (!duplicate)
+      x->value.ids[x->value.n++] = v;
   }
+  if (x->value.n < cnt)
+    x->value.ids = ddsrt_realloc (x->value.ids, x->value.n * sizeof (*x->value.ids));
   *flagset->present |= flag;
   return 0;
 }

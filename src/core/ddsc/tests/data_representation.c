@@ -567,3 +567,31 @@ CU_Test(ddsc_data_representation, qos_annotation, .init = data_representation_in
     fflush (stdout);
   }
 }
+
+CU_Test (ddsc_data_representation, qset_dedup)
+{
+  dds_qos_t *qos = dds_create_qos ();
+  CU_ASSERT_NEQ_FATAL (qos, NULL);
+
+  const dds_data_representation_id_t input[] = {
+    DDS_DATA_REPRESENTATION_XCDR1,
+    DDS_DATA_REPRESENTATION_XCDR1,
+    DDS_DATA_REPRESENTATION_XCDR2,
+    DDS_DATA_REPRESENTATION_XCDR1,
+    DDS_DATA_REPRESENTATION_XML,
+    DDS_DATA_REPRESENTATION_XCDR2
+  };
+  dds_qset_data_representation (qos, (uint32_t) (sizeof (input) / sizeof (input[0])), input);
+
+  uint32_t n = 0;
+  dds_data_representation_id_t *out = NULL;
+  CU_ASSERT_FATAL (dds_qget_data_representation (qos, &n, &out));
+  CU_ASSERT_EQ_FATAL (n, 3);
+  CU_ASSERT_NEQ_FATAL (out, NULL);
+  CU_ASSERT_EQ (out[0], DDS_DATA_REPRESENTATION_XCDR1);
+  CU_ASSERT_EQ (out[1], DDS_DATA_REPRESENTATION_XCDR2);
+  CU_ASSERT_EQ (out[2], DDS_DATA_REPRESENTATION_XML);
+
+  dds_free (out);
+  dds_delete_qos (qos);
+}
