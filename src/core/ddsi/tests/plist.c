@@ -620,34 +620,112 @@ CU_Test (ddsi_plist, locator_lists_accept)
   }
 }
 
-CU_Test (ddsi_plist, data_representation_dedup, .init = ddsi_plist_init_tables)
+static void check_data_representation_dedup (struct ddsi_domaingv *gv, const unsigned char *buf, size_t bufsz, uint32_t expected_n, const dds_data_representation_id_t *expected_ids)
 {
-  const unsigned char data[] = {
-    HDR (DDSI_PID_DATA_REPRESENTATION, 16),
-    0, 0, 0, 5,
-    0, 0,  0, 0,  0, 2,  0, 0,  0, 1,  0, 0,
-    HDR (DDSI_PID_SENTINEL, 0)
-  };
   const ddsi_plist_src_t src = {
     .protocol_version = { 2, 5 },
     .vendorid = DDSI_VENDORID_ECLIPSE,
     .encoding = DDSI_RTPS_PL_CDR_BE,
-    .buf = data,
-    .bufsz = sizeof (data),
+    .buf = buf,
+    .bufsz = bufsz,
     .strict = false
   };
-  struct ddsi_domaingv gv;
-  setup (&gv, 0);
   ddsi_plist_t plist;
   char *nextafter = NULL;
-  const dds_return_t rc = ddsi_plist_init_frommsg (&plist, &nextafter, ~(uint64_t)0, ~(uint64_t)0, &src, &gv, DDSI_PLIST_CONTEXT_ENDPOINT);
+  const dds_return_t rc = ddsi_plist_init_frommsg (&plist, &nextafter, ~(uint64_t)0, ~(uint64_t)0, &src, gv, DDSI_PLIST_CONTEXT_ENDPOINT);
   CU_ASSERT_EQ_FATAL (rc, DDS_RETCODE_OK);
   CU_ASSERT_NEQ_FATAL (plist.qos.present & DDSI_QP_DATA_REPRESENTATION, 0);
-  CU_ASSERT_EQ_FATAL (plist.qos.data_representation.value.n, 3);
+  CU_ASSERT_EQ_FATAL (plist.qos.data_representation.value.n, expected_n);
   CU_ASSERT_NEQ_FATAL (plist.qos.data_representation.value.ids, NULL);
-  CU_ASSERT_EQ (plist.qos.data_representation.value.ids[0], DDS_DATA_REPRESENTATION_XCDR1);
-  CU_ASSERT_EQ (plist.qos.data_representation.value.ids[1], DDS_DATA_REPRESENTATION_XCDR2);
-  CU_ASSERT_EQ (plist.qos.data_representation.value.ids[2], DDS_DATA_REPRESENTATION_XML);
+  for (uint32_t i = 0; i < expected_n; i++)
+    CU_ASSERT_EQ (plist.qos.data_representation.value.ids[i], expected_ids[i]);
   ddsi_plist_fini (&plist);
+}
+
+CU_Test (ddsi_plist, data_representation_dedup, .init = ddsi_plist_init_tables)
+{
+  struct ddsi_domaingv gv;
+  setup (&gv, 0);
+
+  /* Small list (<= 8 elements, linear scan path) */
+  {
+    const unsigned char data[] = {
+      HDR (DDSI_PID_DATA_REPRESENTATION, 16),
+      0, 0, 0, 5,
+      0, 0,  0, 0,  0, 2,  0, 0,  0, 1,  0, 0,
+      HDR (DDSI_PID_SENTINEL, 0)
+    };
+    const dds_data_representation_id_t expected[] = {
+      DDS_DATA_REPRESENTATION_XCDR1,
+      DDS_DATA_REPRESENTATION_XCDR2,
+      DDS_DATA_REPRESENTATION_XML
+    };
+    check_data_representation_dedup (&gv, data, sizeof (data), 3, expected);
+  }
+
+  /* Larger list (> 8 elements, bitset path) with duplicates and negative/boundary int16 values */
+  {
+    const unsigned char data[] = {
+      HDR (DDSI_PID_DATA_REPRESENTATION, 32),
+      0, 0, 0, 14,
+      0x00, 0x00,  0xff, 0xff,  0x80, 0x00,  0x7f, 0xff,
+      0x00, 0x02,  0x00, 0x00,  0xff, 0xff,  0x00, 0x01,
+      0x80, 0x00,  0x7f, 0xff,  0x00, 0x64,  0x00, 0x02,
+      0x00, 0x64,  0xff, 0xfe,
+      HDR (DDSI_PID_SENTINEL, 0)
+    };
+    const dds_data_representation_id_t expected[] = {
+      DDS_DATA_REPRESENTATION_XCDR1, -1, INT16_MIN, INT16_MAX,
+      DDS_DATA_REPRESENTATION_XCDR2, DDS_DATA_REPRESENTATION_XML, 100, -2
+    };
+    check_data_representation_dedup (&gv, data, sizeof (data), 8, expected);
+  }
+
+  /* Bitset path with no duplicates (no realloc shrink) */
+  {
+    const unsigned char data[] = {
+      HDR (DDSI_PID_DATA_REPRESENTATION, 24),
+      0, 0, 0, 10,
+      0x00, 0x00,  0x00, 0x01,  0x00, 0x02,  0xff, 0xff,  0xff, 0xfe,
+      0x00, 0x0a,  0x00, 0x14,  0x00, 0x1e,  0x80, 0x00,  0x7f, 0xff,
+      HDR (DDSI_PID_SENTINEL, 0)
+    };
+    const dds_data_representation_id_t expected[] = {
+      0, 1, 2, -1, -2, 10, 20, 30, INT16_MIN, INT16_MAX
+    };
+    check_data_representation_dedup (&gv, data, sizeof (data), 10, expected);
+  }
+
+  /* Large list (10000 elements, 5000 distinct signed values) to exercise linear-time bitset scaling */
+  {
+    enum { CNT = 10000, DISTINCT = 5000, PARAM_LEN = 4 + CNT * 2 };
+    const size_t bufsz = 4 + PARAM_LEN + 4;
+    unsigned char *buf = ddsrt_malloc (bufsz);
+    dds_data_representation_id_t *expected = ddsrt_malloc (DISTINCT * sizeof (*expected));
+
+    const unsigned char hdr[] = { HDR (DDSI_PID_DATA_REPRESENTATION, PARAM_LEN) };
+    memcpy (buf, hdr, 4);
+    buf[4] = (unsigned char) ((CNT >> 24) & 0xff);
+    buf[5] = (unsigned char) ((CNT >> 16) & 0xff);
+    buf[6] = (unsigned char) ((CNT >> 8) & 0xff);
+    buf[7] = (unsigned char) (CNT & 0xff);
+    for (uint32_t i = 0; i < CNT; i++)
+    {
+      const int16_t val = (int16_t) ((int32_t) (i % DISTINCT) - 2500);
+      const uint16_t uval = (uint16_t) val;
+      buf[8 + i * 2] = (unsigned char) ((uval >> 8) & 0xff);
+      buf[8 + i * 2 + 1] = (unsigned char) (uval & 0xff);
+      if (i < DISTINCT)
+        expected[i] = val;
+    }
+    const unsigned char sentinel[] = { HDR (DDSI_PID_SENTINEL, 0) };
+    memcpy (buf + 4 + PARAM_LEN, sentinel, 4);
+
+    check_data_representation_dedup (&gv, buf, bufsz, DISTINCT, expected);
+
+    ddsrt_free (expected);
+    ddsrt_free (buf);
+  }
+
   teardown (&gv);
 }

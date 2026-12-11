@@ -25,6 +25,7 @@
 #include "dds/ddsi/ddsi_unused.h"
 #include "dds/ddsi/ddsi_domaingv.h"
 #include "dds/ddsi/ddsi_typelib.h"
+#include "ddsi__bitset.h"
 #include "ddsi__plist.h"
 #include "ddsi__time.h"
 #include "ddsi__xmsg.h"
@@ -715,26 +716,46 @@ static dds_return_t deser_data_representation (void * restrict dst, struct flags
      data representation when the default qos for the entity is merged in. */
   if (cnt == 0)
     return 0;
+  /* There are at most 65536 distinct int16_t data representation identifiers. */
+  const uint32_t num_possible_ids = UINT32_C (65536);
+  const uint32_t max_ids = (cnt < num_possible_ids) ? cnt : num_possible_ids;
+  uint32_t *seen = (cnt > 8) ? ddsrt_calloc (num_possible_ids / 32, sizeof (*seen)) : NULL;
   x->value.n = 0;
-  x->value.ids = ddsrt_malloc (cnt * sizeof (*x->value.ids));
+  x->value.ids = ddsrt_malloc (max_ids * sizeof (*x->value.ids));
   /* coverity[tainted_data: FALSE] */
   for (uint32_t n = 0; n < cnt; n++)
   {
     if (deser_int16 (&v, dd, &srcoff) < 0)
     {
+      ddsrt_free (seen);
       ddsrt_free (x->value.ids);
       x->value.ids = NULL;
       x->value.n = 0;
       return DDS_RETCODE_BAD_PARAMETER;
     }
     bool duplicate = false;
-    for (uint32_t n2 = 0; !duplicate && n2 < x->value.n; n2++)
-      if (x->value.ids[n2] == v)
+    if (seen != NULL)
+    {
+      const uint32_t idx = (uint16_t) v;
+      if (ddsi_bitset_isset (num_possible_ids, seen, idx))
         duplicate = true;
+      else
+        ddsi_bitset_set (num_possible_ids, seen, idx);
+    }
+    else
+    {
+      for (uint32_t n2 = 0; !duplicate && n2 < x->value.n; n2++)
+        if (x->value.ids[n2] == v)
+          duplicate = true;
+    }
     if (!duplicate)
+    {
+      assert (x->value.n < max_ids);
       x->value.ids[x->value.n++] = v;
+    }
   }
-  if (x->value.n < cnt)
+  ddsrt_free (seen);
+  if (x->value.n < max_ids)
     x->value.ids = ddsrt_realloc (x->value.ids, x->value.n * sizeof (*x->value.ids));
   *flagset->present |= flag;
   return 0;
