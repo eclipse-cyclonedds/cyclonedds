@@ -1,0 +1,31 @@
+module Fuzz
+{
+  struct Point
+  {
+    int32 x;
+    int32 y;
+  };
+
+  struct Msg
+  {
+    @key int32 id;
+    string<64> text;
+    sequence<int32, 16> vals;
+    double w;
+  };
+
+  union SwitchVal switch (int32)
+  {
+    case 0: int32 a;
+    case 1: float b;
+    default: string<32> c;
+  };
+
+  struct Complex
+  {
+    @key uint32 key;
+    Msg inner;
+    Point p;
+    SwitchVal sw;
+  };
+};
