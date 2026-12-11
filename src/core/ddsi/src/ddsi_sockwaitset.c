@@ -993,7 +993,7 @@ int ddsi_sock_waitset_next_event (struct ddsi_sock_waitset_ctx * ctx, struct dds
   while (ctx->index < ctx->n)
   {
     const uint32_t idx = ctx->index++;
-    if (ctx->pfds[idx].revents == 0)
+    if (ctx->pfds[idx].revents == 0 || (ctx->pfds[idx].revents & POLLNVAL))
       continue;
     if (ctx->evs[idx].conn == NULL)
     {
