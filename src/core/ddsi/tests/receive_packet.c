@@ -563,3 +563,52 @@ CU_Test (ddsi_receive_packet, data_with_bad_octetsToInlineQos)
   receive_packet_fini ();
   CU_ASSERT_EQ (ddsrt_atomic_ld32 (&logger_arg.match), 1);
 }
+
+CU_Test (ddsi_receive_packet, heartbeat_with_negative_lastSN)
+{
+  ddsi_guid_t rdguid = nullguid;
+  ddsi_guid_t wrguid = nullguid;
+  const ddsi_seqno_t seqno = 1;
+
+  ddsrt_atomic_st32 (&logger_arg.match, 0);
+  receive_packet_init (&rdguid, &wrguid, true, seqno);
+  CU_ASSERT_EQ (ddsrt_atomic_ld32 (&logger_arg.match), 0);
+
+  struct ddsi_network_packet_info pktinfo;
+  ddsi_conn_locator (gv.xmit_conns_meta[0], &pktinfo.src);
+  pktinfo.dst.kind = DDSI_LOCATOR_KIND_INVALID;
+  pktinfo.if_index = 0;
+
+  // lastSN = SEQUENCENUMBER_UNKNOWN (high = -1, low = 2^32-1) is not a valid
+  // last sequence number, no matter what firstSN is
+  struct ddsi_rmsg *rmsg = ddsi_rmsg_new (rbufpool);
+  unsigned char *buf = (unsigned char *) DDSI_RMSG_PAYLOAD (rmsg);
+  const ddsi_guid_prefix_t gp = ddsi_hton_guid_prefix (wrguid.prefix);
+  const ddsi_guid_prefix_t dgp = ddsi_hton_guid_prefix (rdguid.prefix);
+  const unsigned char rtps_message[] = {
+    'R', 'T', 'P', 'S',
+    2, 5, gp.s[0], gp.s[1],
+    gp.s[0], gp.s[1], gp.s[2], gp.s[3],
+    gp.s[4], gp.s[5], gp.s[6], gp.s[7],
+    gp.s[8], gp.s[9], gp.s[10], gp.s[11],
+    DDSI_RTPS_SMID_INFO_DST, 0, SER16BE(3 * 4),
+    dgp.s[0], dgp.s[1], dgp.s[2], dgp.s[3],
+    dgp.s[4], dgp.s[5], dgp.s[6], dgp.s[7],
+    dgp.s[8], dgp.s[9], dgp.s[10], dgp.s[11],
+    DDSI_RTPS_SMID_HEARTBEAT, 0, SER16BE(7 * 4),
+    SER32BE(0),
+    SER32BE(wrguid.entityid.u),
+    SER64BE(seqno),
+    SER64BE(UINT64_MAX),
+    SER32BE(2)
+  };
+  memcpy (buf, rtps_message, sizeof (rtps_message));
+  ddsi_rmsg_setsize (rmsg, (uint32_t) sizeof (rtps_message));
+
+  struct ddsi_thread_state * const thrst = ddsi_lookup_thread_state ();
+  ddsi_handle_rtps_message (thrst, &gv, gv.data_conn_uc[0], NULL, rbufpool, rmsg, (uint32_t) sizeof (rtps_message), &pktinfo);
+  ddsi_rmsg_commit (rmsg);
+
+  receive_packet_fini ();
+  CU_ASSERT_EQ (ddsrt_atomic_ld32 (&logger_arg.match), 1);
+}

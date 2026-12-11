@@ -275,7 +275,12 @@ static enum validation_result validate_Heartbeat (ddsi_rtps_heartbeat_t *msg, si
   msg->readerId = ddsi_ntoh_entityid (msg->readerId);
   msg->writerId = ddsi_ntoh_entityid (msg->writerId);
   /* Validation following 8.3.7.5.3; lastSN + 1 == firstSN: no data; test using
-     firstSN-1 because lastSN+1 can overflow and we already know firstSN-1 >= 0 */
+     firstSN-1 because lastSN+1 can overflow and we already know firstSN-1 >= 0
+
+     ddsi_from_seqno yields an unsigned number, so negative sequence numbers
+     (including SEQUENCENUMBER_UNKNOWN) have to be rejected separately */
+  if (msg->firstSN.high < 0 || msg->lastSN.high < 0)
+    return VR_MALFORMED;
   if (ddsi_from_seqno (msg->firstSN) <= 0 || ddsi_from_seqno (msg->lastSN) < ddsi_from_seqno (msg->firstSN) - 1)
     return VR_MALFORMED;
   // do reader/writer entity id validation last: if it returns "NOT_UNDERSTOOD" for an
