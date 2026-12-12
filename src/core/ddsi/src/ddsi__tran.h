@@ -470,6 +470,10 @@ void ddsi_conn_disable_multiplexing (struct ddsi_tran_conn * conn);
 /** @component transport */
 void ddsi_conn_add_ref (struct ddsi_tran_conn * conn);
 
+/** @brief Drop a temporary reference without initiating connection shutdown.
+ * @component transport */
+void ddsi_conn_unref (struct ddsi_tran_conn * conn);
+
 /** @component transport */
 void ddsi_conn_free (struct ddsi_tran_conn * conn);
 

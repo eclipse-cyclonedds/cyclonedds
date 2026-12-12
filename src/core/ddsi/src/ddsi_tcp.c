@@ -410,7 +410,8 @@ static void ddsi_tcp_cache_remove (ddsi_tcp_conn_t conn)
 
   ddsrt_mutex_lock (&fact->ddsi_tcp_cache_lock_g);
   node = ddsrt_avl_lookup_dpath (&ddsi_tcp_treedef, &fact->ddsi_tcp_cache_g, conn, &path);
-  if (node)
+  // A previous write may have failed after a replacement was cached.
+  if (node && node->m_conn == conn)
   {
     sockaddr_to_string_with_port(buff, sizeof(buff), &conn->m_peer_addr.a);
     GVLOG (DDS_LC_TCP, "tcp cache removed socket %"PRIdSOCK" to %s (%p)\n", conn->m_sock, buff, (void *) conn);
@@ -456,6 +457,9 @@ static ddsi_tcp_conn_t ddsi_tcp_cache_find (struct ddsi_tran_factory_tcp *fact, 
     ret = ddsi_tcp_new_conn (fact, NULL, DDSRT_INVALID_SOCKET, false, &key.m_peer_addr.a);
     ddsi_tcp_cache_add (fact, ret, &path);
   }
+  // The receive thread can remove this connection from the cache and
+  // release its own reference while a writer is waiting for m_mutex.
+  ddsi_conn_add_ref (&ret->m_base);
   ddsrt_mutex_unlock (&fact->ddsi_tcp_cache_lock_g);
   return ret;
 }
@@ -895,7 +899,10 @@ static dds_return_t ddsi_tcp_conn_write (struct ddsi_tran_conn * base, const dds
 #ifdef DDS_HAS_TCP_TLS
   struct ddsi_domaingv const * const gv = fact->fact.gv;
   if (gv->config.ssl_enable && (rc = ddsi_tcp_conn_concat_msg (&msg, &concat_msg, msgfrags, size)) != DDS_RETCODE_OK)
+  {
+    ddsi_conn_unref (&conn->m_base);
     return rc;
+  }
 #endif
 
   ddsrt_mutex_lock (&conn->m_mutex);
@@ -918,6 +925,7 @@ static dds_return_t ddsi_tcp_conn_write (struct ddsi_tran_conn * base, const dds
     ddsi_tcp_cache_remove (conn);
 done_no_remove:
   ddsrt_mutex_unlock (&conn->m_mutex);
+  ddsi_conn_unref (&conn->m_base);
   ddsi_tcp_conn_concat_msg_fini (&concat_msg);
   if (bytes_written)
     *bytes_written = cursor;
