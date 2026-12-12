@@ -233,6 +233,11 @@ static dds_return_t deliver_locally_fastpath (struct ddsi_domaingv *gv, struct d
         ddsrt_atomic_add64(&rdary[i]->received_bytes, ddsi_serdata_size (payload));
         while (!ddsi_rhc_store (rdary[i]->rhc, wrinfo, payload, tk))
         {
+          // Deletion removes the reader from the index immediately. Removing
+          // it from rdary is deferred to GC, which cannot run while this
+          // delivery thread stays awake retrying a rejected sample.
+          if (ddsi_entidx_lookup_reader_guid (gv->entity_index, &rdary[i]->e.guid) != rdary[i])
+            break;
           if ((rc = ops->on_failure_fastpath (source_entity, source_entity_locked, fastpath_rdary, vsourceinfo)) != DDS_RETCODE_OK)
           {
             free_sample_after_store (gv, payload, tk);
