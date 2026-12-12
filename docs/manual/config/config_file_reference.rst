@@ -2810,7 +2810,7 @@ The default value is: ``2 s``
 
 Number-with-unit
 
-This element specifies the timeout for blocking TCP write operations. If this timeout expires then the connection is closed.
+This element specifies the timeout for TCP connection establishment and blocking TCP write operations (excluding the TLS handshake). If this timeout expires then the connection is closed.
 
 The unit must be specified explicitly. Recognised units: ns, us, ms, s, min, hr, day.
 
@@ -3076,7 +3076,7 @@ The default value is: ``none``
 ..
    generated from ddsi_config.h[a4ddbd10351819055243b76225db4045efaf6971]
    generated from ddsi_config.c[a225dc7d8f3108dac476b4fa75d6c39983ccb172]
-   generated from ddsi__cfgelems.h[d3532591e404b69ad12716aed595795c7eb73bc6]
+   generated from ddsi__cfgelems.h[0014e0ef99f5495686d381228a0b9d56208e77af]
    generated from cfgunits.h[05f093223fce107d24dd157ebaafa351dc9df752]
    generated from _confgen.h[6ce9b333d9f9482b592e5c3ee8363dcb8aa96978]
    generated from _confgen.c[f0cb14b75abca03c52b29273a2ef42ec1cf6f46d]
