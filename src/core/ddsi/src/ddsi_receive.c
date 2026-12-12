@@ -275,8 +275,16 @@ static enum validation_result validate_Heartbeat (ddsi_rtps_heartbeat_t *msg, si
   msg->readerId = ddsi_ntoh_entityid (msg->readerId);
   msg->writerId = ddsi_ntoh_entityid (msg->writerId);
   /* Validation following 8.3.7.5.3; lastSN + 1 == firstSN: no data; test using
-     firstSN-1 because lastSN+1 can overflow and we already know firstSN-1 >= 0 */
-  if (ddsi_from_seqno (msg->firstSN) <= 0 || ddsi_from_seqno (msg->lastSN) < ddsi_from_seqno (msg->firstSN) - 1)
+     firstSN-1 because lastSN+1 can overflow and we already know firstSN-1 >= 0
+
+     lastSN = 0 is not a valid sequence number, but it is what "no data" looks
+     like when firstSN = 1 */
+  ddsi_seqno_t firstseq, lastseq;
+  if (!ddsi_validating_from_seqno (msg->firstSN, &firstseq))
+    return VR_MALFORMED;
+  if (!ddsi_validating_from_seqno (msg->lastSN, &lastseq) && lastseq != 0)
+    return VR_MALFORMED;
+  if (lastseq < firstseq - 1)
     return VR_MALFORMED;
   // do reader/writer entity id validation last: if it returns "NOT_UNDERSTOOD" for an
   // otherwise malformed message, we still need to discard the message in its entirety
@@ -295,7 +303,8 @@ static enum validation_result validate_HeartbeatFrag (ddsi_rtps_heartbeatfrag_t 
   }
   msg->readerId = ddsi_ntoh_entityid (msg->readerId);
   msg->writerId = ddsi_ntoh_entityid (msg->writerId);
-  if (ddsi_from_seqno (msg->writerSN) <= 0 || msg->lastFragmentNum == 0)
+  ddsi_seqno_t seq;
+  if (!ddsi_validating_from_seqno (msg->writerSN, &seq) || msg->lastFragmentNum == 0)
     return VR_MALFORMED;
   // do reader/writer entity id validation last: if it returns "NOT_UNDERSTOOD" for an
   // otherwise malformed message, we still need to discard the message in its entirety
@@ -316,6 +325,9 @@ static enum validation_result validate_NackFrag (ddsi_rtps_nackfrag_t *msg, size
   msg->readerId = ddsi_ntoh_entityid (msg->readerId);
   msg->writerId = ddsi_ntoh_entityid (msg->writerId);
   /* Validation following 8.3.7.1.3 + 8.3.5.5 */
+  ddsi_seqno_t seq;
+  if (!ddsi_validating_from_seqno (msg->writerSN, &seq))
+    return VR_MALFORMED;
   if (!valid_fragment_number_set (&msg->fragmentNumberState))
     return VR_MALFORMED;
   /* Given the number of bits, we can compute the size of the Nackfrag
