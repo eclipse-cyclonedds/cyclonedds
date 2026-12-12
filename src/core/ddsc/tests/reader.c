@@ -3563,3 +3563,64 @@ CU_Test (ddsc_peek, next)
   rc = dds_delete (dp);
   CU_ASSERT_EQ_FATAL (rc, 0);
 }
+
+// Taking all samples does not free a live instance. Once the reliable
+// reader is deleted, a retry must no longer prevent its reclamation.
+CU_Test (ddsc_reader, delete_after_instance_limit, .timeout = 20)
+{
+  const char *config =
+    "<General><Interfaces><NetworkInterface address=\"127.0.0.1\"/></Interfaces>"
+    "<AllowMulticast>false</AllowMulticast></General>"
+    "<Discovery><ExternalDomainId>0</ExternalDomainId><Tag>${CYCLONEDDS_PID}</Tag>"
+    "<ParticipantIndex>auto</ParticipantIndex><Peers><Peer Address=\"127.0.0.1\"/></Peers></Discovery>"
+    "<Internal><MultipleReceiveThreads>false</MultipleReceiveThreads></Internal>";
+  const dds_entity_t dom0 = dds_create_domain (0, config);
+  const dds_entity_t dom1 = dds_create_domain (1, config);
+  CU_ASSERT_GT_FATAL (dom0, 0);
+  CU_ASSERT_GT_FATAL (dom1, 0);
+  const dds_entity_t pub = dds_create_participant (0, NULL, NULL);
+  const dds_entity_t sub = dds_create_participant (1, NULL, NULL);
+  CU_ASSERT_GT_FATAL (pub, 0);
+  CU_ASSERT_GT_FATAL (sub, 0);
+
+  char name[100];
+  create_unique_topic_name ("instance_limit", name, sizeof (name));
+  const dds_entity_t tw = dds_create_topic (pub, &Space_Type1_desc, name, NULL, NULL);
+  const dds_entity_t tr = dds_create_topic (sub, &Space_Type1_desc, name, NULL, NULL);
+  CU_ASSERT_GT_FATAL (tw, 0);
+  CU_ASSERT_GT_FATAL (tr, 0);
+  dds_qos_t * const qos = dds_create_qos ();
+  dds_qset_reliability (qos, DDS_RELIABILITY_RELIABLE, DDS_SECS (1));
+  const dds_entity_t wr = dds_create_writer (pub, tw, qos, NULL);
+  dds_qset_resource_limits (qos, DDS_LENGTH_UNLIMITED, 3, DDS_LENGTH_UNLIMITED);
+  const dds_entity_t rd = dds_create_reader (sub, tr, qos, NULL);
+  dds_delete_qos (qos);
+  CU_ASSERT_GT_FATAL (wr, 0);
+  CU_ASSERT_GT_FATAL (rd, 0);
+  sync_reader_writer (sub, rd, pub, wr);
+
+  const dds_entity_t ws = dds_create_waitset (sub);
+  CU_ASSERT_GT_FATAL (ws, 0);
+  CU_ASSERT_EQ_FATAL (dds_set_status_mask (rd, DDS_DATA_AVAILABLE_STATUS), 0);
+  CU_ASSERT_EQ_FATAL (dds_waitset_attach (ws, rd, 0), 0);
+  for (int32_t key = 0; key < 3; key++)
+  {
+    CU_ASSERT_EQ_FATAL (dds_write (wr, &(Space_Type1){ key, 0, 0 }), 0);
+    CU_ASSERT_EQ_FATAL (dds_waitset_wait (ws, NULL, 0, DDS_SECS (2)), 1);
+    Space_Type1 sample;
+    void *ptr = &sample;
+    dds_sample_info_t info;
+    CU_ASSERT_EQ_FATAL (dds_take (rd, &ptr, &info, 1, 1), 1);
+    CU_ASSERT_FATAL (info.valid_data);
+    CU_ASSERT_EQ_FATAL (sample.long_1, key);
+  }
+  CU_ASSERT_EQ_FATAL (dds_set_status_mask (rd, DDS_SAMPLE_REJECTED_STATUS), 0);
+  CU_ASSERT_EQ_FATAL (dds_write (wr, &(Space_Type1){ 3, 0, 0 }), 0);
+  CU_ASSERT_EQ_FATAL (dds_waitset_wait (ws, NULL, 0, DDS_SECS (2)), 1);
+  dds_sample_rejected_status_t status;
+  CU_ASSERT_EQ_FATAL (dds_get_sample_rejected_status (rd, &status), 0);
+  CU_ASSERT_EQ_FATAL (status.last_reason, DDS_REJECTED_BY_INSTANCES_LIMIT);
+  CU_ASSERT_EQ_FATAL (dds_delete (rd), 0);
+  CU_ASSERT_EQ_FATAL (dds_delete (dom1), 0);
+  CU_ASSERT_EQ_FATAL (dds_delete (dom0), 0);
+}
