@@ -275,3 +275,122 @@ CU_Test (ddsi_wraddrset, some_cases)
   }
   CU_PASS ("I want to keep this code, but I don't know yet what the test expectation should be ...");
 }
+
+struct unicast_test_conn {
+  struct ddsi_tran_conn base;
+  dds_return_t result[3];
+  uint32_t ports[3];
+  unsigned calls;
+};
+
+static dds_return_t record_unicast (struct ddsi_tran_conn *conn, const ddsi_locator_t *dst,
+                                    const ddsi_tran_write_msgfrags_t *frags, uint32_t flags, size_t *written)
+{
+  struct unicast_test_conn * const test = (struct unicast_test_conn *) conn;
+  (void) frags;
+  (void) flags;
+  (void) written;
+  const unsigned i = test->calls++;
+  if (i >= 3)
+    return DDS_RETCODE_ERROR;
+  test->ports[i] = dst->port;
+  return test->result[i];
+}
+
+CU_Test (ddsi_wraddrset, unicast_fallback)
+{
+  setup ();
+  ddsi_start (&gv);
+  const ddsi_guid_t src = { 0 };
+  struct ddsi_xpack * const xp = ddsi_xpack_new (&gv, false);
+  static const struct {
+    dds_return_t result[3];
+    unsigned calls;
+  } cases[] = {
+    { { DDS_RETCODE_OK }, 1 },
+    { { DDS_RETCODE_ERROR }, 1 },
+    { { DDS_RETCODE_NO_CONNECTION, DDS_RETCODE_OK }, 2 },
+    { { DDS_RETCODE_NO_CONNECTION, DDS_RETCODE_ERROR }, 2 },
+    { { DDS_RETCODE_NO_CONNECTION, DDS_RETCODE_NO_CONNECTION, DDS_RETCODE_OK }, 3 },
+    { { DDS_RETCODE_NO_CONNECTION, DDS_RETCODE_NO_CONNECTION, DDS_RETCODE_NO_CONNECTION }, 3 }
+  };
+  for (size_t i = 0; i < sizeof (cases) / sizeof (cases[0]); i++)
+  {
+    struct unicast_test_conn test = { .base.m_write_fn = record_unicast };
+    memcpy (test.result, cases[i].result, sizeof (test.result));
+    struct ddsi_addrset * const as = ddsi_new_addrset ();
+    ddsi_xlocator_t loc = { .conn = &test.base, .c = { .kind = DDSI_LOCATOR_KIND_UDPv4,
+      .address = { 0,0,0,0, 0,0,0,0, 0,0,0,0, 127,0,0,1 } } };
+    for (loc.c.port = 7410; loc.c.port <= 7412; loc.c.port++)
+      ddsi_add_xlocator_to_addrset (&gv, as, &loc);
+    loc.c.port = 7411; // Preferred locator is in the middle of the traversal order
+    struct ddsi_xmsg * const msg = ddsi_xmsg_new (gv.xmsgpool, &src, NULL, 0, DDSI_XMSG_KIND_CONTROL);
+    if (i % 2 == 0)
+    {
+      struct ddsi_proxy_reader prd = { .e.gv = &gv, .c = { .as = as, .loc_uc = loc, .has_uc_fallback = true } };
+      ddsrt_mutex_init (&prd.c.loc_lock);
+      ddsi_xmsg_setdst_prd (msg, &prd);
+      ddsrt_mutex_destroy (&prd.c.loc_lock);
+    }
+    else
+    {
+      struct ddsi_proxy_writer pwr = { .e.gv = &gv, .c = { .as = as, .loc_uc = loc, .has_uc_fallback = true } };
+      ddsrt_mutex_init (&pwr.c.loc_lock);
+      ddsi_xmsg_setdst_pwr (msg, &pwr);
+      ddsrt_mutex_destroy (&pwr.c.loc_lock);
+    }
+    ddsi_unref_addrset (as); // The endpoint may disappear before the packet is sent
+    ddsi_xmsg_add_entityid (msg);
+    ddsi_xpack_addmsg (xp, msg, 0);
+    ddsi_xpack_send (xp, true);
+    CU_ASSERT_EQ (test.calls, cases[i].calls);
+    CU_ASSERT_EQ (test.ports[0], 7411);
+    if (cases[i].calls >= 2)
+      CU_ASSERT_EQ (test.ports[1], 7410);
+    if (cases[i].calls >= 3)
+      CU_ASSERT_EQ (test.ports[2], 7412);
+  }
+  ddsi_xpack_free (xp);
+  ddsi_stop (&gv);
+  teardown ();
+}
+
+// Two endpoints may share a preferred address but advertise distinct alternatives.
+// A packet for one must never be retried on an address belonging only to the other.
+CU_Test (ddsi_wraddrset, separate_unicast_alternatives)
+{
+  setup ();
+  ddsi_start (&gv);
+  const ddsi_guid_t src = { 0 };
+  struct ddsi_xpack * const xp = ddsi_xpack_new (&gv, false);
+  struct unicast_test_conn primary = { .base.m_write_fn = record_unicast,
+    .result = { DDS_RETCODE_NO_CONNECTION, DDS_RETCODE_NO_CONNECTION } };
+  struct unicast_test_conn backup = { .base.m_write_fn = record_unicast };
+  const ddsi_xlocator_t loc = { .conn = &primary.base, .c = { .kind = DDSI_LOCATOR_KIND_UDPv4,
+    .port = 7410, .address = { 0,0,0,0, 0,0,0,0, 0,0,0,0, 127,0,0,1 } } };
+  for (uint32_t i = 0; i < 2; i++)
+  {
+    struct ddsi_addrset * const as = ddsi_new_addrset ();
+    ddsi_xlocator_t alt = loc;
+    alt.conn = &backup.base;
+    alt.c.port = 7411 + i;
+    ddsi_add_xlocator_to_addrset (&gv, as, &loc);
+    ddsi_add_xlocator_to_addrset (&gv, as, &alt);
+    struct ddsi_proxy_reader prd = { .e.gv = &gv, .c = { .as = as, .loc_uc = loc, .has_uc_fallback = true } };
+    ddsrt_mutex_init (&prd.c.loc_lock);
+    struct ddsi_xmsg * const msg = ddsi_xmsg_new (gv.xmsgpool, &src, NULL, 0, DDSI_XMSG_KIND_CONTROL);
+    ddsi_xmsg_setdst_prd (msg, &prd);
+    ddsrt_mutex_destroy (&prd.c.loc_lock);
+    ddsi_unref_addrset (as);
+    ddsi_xmsg_add_entityid (msg);
+    ddsi_xpack_addmsg (xp, msg, 0);
+  }
+  ddsi_xpack_send (xp, true);
+  CU_ASSERT_EQ (primary.calls, 2);
+  CU_ASSERT_EQ (backup.calls, 2);
+  CU_ASSERT_EQ (backup.ports[0], 7411);
+  CU_ASSERT_EQ (backup.ports[1], 7412);
+  ddsi_xpack_free (xp);
+  ddsi_stop (&gv);
+  teardown ();
+}
