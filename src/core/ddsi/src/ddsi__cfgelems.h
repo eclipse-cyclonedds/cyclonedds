@@ -1961,8 +1961,9 @@ static struct cfgelem tcp_cfgelems[] = {
     MEMBER(tcp_write_timeout),
     FUNCTIONS(0, uf_duration_ms_1hr, 0, pf_duration),
     DESCRIPTION(
-      "<p>This element specifies the timeout for blocking TCP write "
-      "operations. If this timeout expires then the connection is closed.</p>"),
+      "<p>This element specifies the timeout for TCP connection establishment and "
+      "blocking TCP write operations (excluding the TLS handshake). If this timeout "
+      "expires then the connection is closed.</p>"),
     UNIT("duration")),
   BOOL("AlwaysUsePeeraddrForUnicast", NULL, 1, "false",
     MEMBER(tcp_use_peeraddr_for_unicast),

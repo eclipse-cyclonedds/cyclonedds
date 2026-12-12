@@ -244,3 +244,51 @@ CU_Test (ddsc_tcp, inject_oversize_length)
   };
   do_tcp (do_inject, &arg);
 }
+
+CU_Test (ddsc_tcp, connect_refused_then_retry)
+{
+#ifdef DDS_HAS_TCP
+  const dds_entity_t dom = dds_create_domain (0,
+    "<General><Interfaces><NetworkInterface address=\"127.0.0.1\"/></Interfaces>"
+    "<Transport>tcp</Transport></General>"
+    "<TCP><Port>-1</Port><WriteTimeout>100 ms</WriteTimeout></TCP>");
+  CU_ASSERT_GT_FATAL (dom, 0);
+  struct ddsi_domaingv * const gv = get_domaingv (dom);
+  CU_ASSERT_NEQ_FATAL (gv, NULL);
+
+  /* Reserve a loopback port without listening: the first connection is
+     refused.  Then listen on the same port and retry the cached destination. */
+  ddsrt_socket_t listener;
+  CU_ASSERT_EQ_FATAL (ddsrt_socket (&listener, AF_INET, SOCK_STREAM, 0), DDS_RETCODE_OK);
+  struct sockaddr_in addr;
+  memset (&addr, 0, sizeof (addr));
+  addr.sin_family = AF_INET;
+  addr.sin_addr.s_addr = htonl (INADDR_LOOPBACK);
+  CU_ASSERT_EQ_FATAL (ddsrt_bind (listener, (struct sockaddr *) &addr, sizeof (addr)), DDS_RETCODE_OK);
+  socklen_t addrlen = sizeof (addr);
+  CU_ASSERT_EQ_FATAL (ddsrt_getsockname (listener, (struct sockaddr *) &addr, &addrlen), DDS_RETCODE_OK);
+
+  const ddsi_locator_t loc = {
+    .kind = DDSI_LOCATOR_KIND_TCPv4,
+    .port = ntohs (addr.sin_port),
+    .address = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 127, 0, 0, 1 }
+  };
+  char byte = 'x';
+  DDSI_DECL_TRAN_WRITE_MSGFRAGS_PTR (mf, 1);
+  mf->niov = 1;
+  mf->iov[0].iov_base = &byte;
+  mf->iov[0].iov_len = 1;
+  size_t nwritten = 0;
+  CU_ASSERT_LT (ddsi_conn_write (gv->xmit_conns_data[0], &loc, mf, 0, &nwritten), 0);
+  CU_ASSERT_EQ (nwritten, 0);
+
+  CU_ASSERT_EQ_FATAL (ddsrt_listen (listener, 1), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (ddsi_conn_write (gv->xmit_conns_data[0], &loc, mf, 0, &nwritten), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (nwritten, 1);
+  ddsrt_socket_t accepted;
+  CU_ASSERT_EQ_FATAL (ddsrt_accept (listener, NULL, NULL, &accepted), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (dds_delete (dom), DDS_RETCODE_OK);
+  ddsrt_close (accepted);
+  ddsrt_close (listener);
+#endif
+}

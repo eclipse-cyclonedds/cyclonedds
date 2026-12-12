@@ -16,6 +16,7 @@
 #include "dds/ddsrt/heap.h"
 #include "dds/ddsrt/log.h"
 #include "dds/ddsrt/sockets.h"
+#include "dds/ddsrt/time.h"
 #include "dds/ddsrt/avl.h"
 #include "dds/ddsi/ddsi_log.h"
 #include "dds/ddsi/ddsi_endpoint.h"
@@ -257,6 +258,48 @@ static void ddsi_tcp_node_free (ddsi_tcp_node_t node)
   ddsrt_free (node);
 }
 
+/* Wait for an outgoing nonblocking connect, using an absolute deadline so
+   that interrupted waits cannot extend the configured timeout.  Windows
+   reports unsuccessful connects via the exception set. */
+static dds_return_t ddsi_tcp_wait_connect (ddsrt_socket_t sock, ddsrt_mtime_t deadline)
+{
+#if !defined (_WIN32) && !LWIP_SOCKET
+  if (sock >= FD_SETSIZE)
+    return DDS_RETCODE_OUT_OF_RESOURCES;
+#endif
+  for (;;)
+  {
+    fd_set wrset, errset;
+    FD_ZERO (&wrset);
+    FD_ZERO (&errset);
+#if LWIP_SOCKET == 1
+    DDSRT_WARNING_GNUC_OFF(sign-conversion)
+#endif
+    FD_SET (sock, &wrset);
+    FD_SET (sock, &errset);
+#if LWIP_SOCKET == 1
+    DDSRT_WARNING_GNUC_ON(sign-conversion)
+#endif
+    const ddsrt_mtime_t now = ddsrt_time_monotonic ();
+    const dds_duration_t remaining = deadline.v == DDSRT_MTIME_NEVER.v ? DDS_INFINITY :
+      (deadline.v > now.v ? deadline.v - now.v : 0);
+    dds_return_t rc = ddsrt_select (sock + 1, NULL, &wrset, &errset, remaining);
+    if (rc == DDS_RETCODE_INTERRUPTED)
+    {
+      if (remaining == 0)
+        return DDS_RETCODE_TIMEOUT;
+      continue;
+    }
+    if (rc <= 0)
+      return rc == 0 ? DDS_RETCODE_TIMEOUT : rc;
+    int error = 0;
+    socklen_t errorlen = sizeof (error);
+    if ((rc = ddsrt_getsockopt (sock, SOL_SOCKET, SO_ERROR, &error, &errorlen)) != DDS_RETCODE_OK)
+      return rc;
+    return error == 0 && !FD_ISSET (sock, &errset) ? DDS_RETCODE_OK : DDS_RETCODE_NO_CONNECTION;
+  }
+}
+
 ddsrt_attribute_warn_unused_result
 static dds_return_t ddsi_tcp_conn_connect (ddsi_tcp_conn_t conn, const struct sockaddr *msg_name, size_t msg_namelen)
 {
@@ -269,32 +312,43 @@ static dds_return_t ddsi_tcp_conn_connect (ddsi_tcp_conn_t conn, const struct so
   if ((ret = ddsi_tcp_sock_new (fact, &sock, 0)) != DDS_RETCODE_OK)
     return ret;
 
-  /* Attempt to connect, expected that may fail */
-  do {
-    ret = ddsrt_connect(sock, msg_name, (socklen_t) msg_namelen);
-  } while (ret == DDS_RETCODE_INTERRUPTED);
+  if ((ret = ddsrt_setsocknonblocking (sock, true)) != DDS_RETCODE_OK)
+    goto fail_w_socket;
+
+  const ddsrt_mtime_t deadline = ddsrt_mtime_add_duration (ddsrt_time_monotonic (), gv->config.tcp_write_timeout);
+  ret = ddsrt_connect (sock, msg_name, (socklen_t) msg_namelen);
+  if (ret == DDS_RETCODE_IN_PROGRESS || ret == DDS_RETCODE_TRY_AGAIN || ret == DDS_RETCODE_INTERRUPTED)
+    ret = ddsi_tcp_wait_connect (sock, deadline);
   if (ret != DDS_RETCODE_OK)
     goto fail_w_socket;
 
-  ddsi_tcp_conn_set_socket (conn, sock);
 #ifdef DDS_HAS_TCP_TLS
   if (fact->ddsi_tcp_ssl_plugin.connect)
   {
+    /* The existing TLS plugin performs a synchronous handshake.  Preserve
+       its blocking socket semantics; only the TCP connect is bounded here. */
+    if ((ret = ddsrt_setsocknonblocking (sock, false)) != DDS_RETCODE_OK)
+      goto fail_w_socket;
     conn->m_ssl = (fact->ddsi_tcp_ssl_plugin.connect) (conn->m_base.m_base.gv, sock);
     if (conn->m_ssl == NULL)
     {
-      ddsi_tcp_conn_set_socket (conn, DDSRT_INVALID_SOCKET);
+      ret = DDS_RETCODE_ERROR;
+      goto fail_w_socket;
+    }
+    if ((ret = ddsrt_setsocknonblocking (sock, true)) != DDS_RETCODE_OK)
+    {
+      fact->ddsi_tcp_ssl_plugin.ssl_free (conn->m_ssl);
+      conn->m_ssl = NULL;
       goto fail_w_socket;
     }
   }
 #endif
+  ddsi_tcp_conn_set_socket (conn, sock);
 
   sockaddr_to_string_with_port(buff, sizeof(buff), (struct sockaddr *) msg_name);
   GVLOG (DDS_LC_TCP, "tcp connect socket %"PRIdSOCK" port %u to %s\n", sock, get_socket_port (gv, sock), buff);
 
   /* Also may need to receive on connection so add to waitset */
-
-  (void)ddsrt_setsocknonblocking(conn->m_sock, true);
 
   assert (conn->m_base.m_base.gv->n_recv_threads > 0);
   assert (conn->m_base.m_base.gv->recv_threads[0].arg.mode == DDSI_RTM_MANY);
@@ -356,7 +410,8 @@ static void ddsi_tcp_cache_remove (ddsi_tcp_conn_t conn)
 
   ddsrt_mutex_lock (&fact->ddsi_tcp_cache_lock_g);
   node = ddsrt_avl_lookup_dpath (&ddsi_tcp_treedef, &fact->ddsi_tcp_cache_g, conn, &path);
-  if (node)
+  // A previous write may have failed after a replacement was cached.
+  if (node && node->m_conn == conn)
   {
     sockaddr_to_string_with_port(buff, sizeof(buff), &conn->m_peer_addr.a);
     GVLOG (DDS_LC_TCP, "tcp cache removed socket %"PRIdSOCK" to %s (%p)\n", conn->m_sock, buff, (void *) conn);
@@ -402,6 +457,9 @@ static ddsi_tcp_conn_t ddsi_tcp_cache_find (struct ddsi_tran_factory_tcp *fact, 
     ret = ddsi_tcp_new_conn (fact, NULL, DDSRT_INVALID_SOCKET, false, &key.m_peer_addr.a);
     ddsi_tcp_cache_add (fact, ret, &path);
   }
+  // The receive thread can remove this connection from the cache and
+  // release its own reference while a writer is waiting for m_mutex.
+  ddsi_conn_add_ref (&ret->m_base);
   ddsrt_mutex_unlock (&fact->ddsi_tcp_cache_lock_g);
   return ret;
 }
@@ -841,7 +899,10 @@ static dds_return_t ddsi_tcp_conn_write (struct ddsi_tran_conn * base, const dds
 #ifdef DDS_HAS_TCP_TLS
   struct ddsi_domaingv const * const gv = fact->fact.gv;
   if (gv->config.ssl_enable && (rc = ddsi_tcp_conn_concat_msg (&msg, &concat_msg, msgfrags, size)) != DDS_RETCODE_OK)
+  {
+    ddsi_conn_unref (&conn->m_base);
     return rc;
+  }
 #endif
 
   ddsrt_mutex_lock (&conn->m_mutex);
@@ -864,6 +925,7 @@ static dds_return_t ddsi_tcp_conn_write (struct ddsi_tran_conn * base, const dds
     ddsi_tcp_cache_remove (conn);
 done_no_remove:
   ddsrt_mutex_unlock (&conn->m_mutex);
+  ddsi_conn_unref (&conn->m_base);
   ddsi_tcp_conn_concat_msg_fini (&concat_msg);
   if (bytes_written)
     *bytes_written = cursor;

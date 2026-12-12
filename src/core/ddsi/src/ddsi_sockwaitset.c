@@ -366,13 +366,20 @@ static int add_entry_locked (struct ddsi_sock_waitset * ws, struct ddsi_tran_con
       ws->entries[idx].fd = -1;
     fidx = sz;
   }
-  ev.events = EPOLLIN;
-  ev.data.ptr = &ws->entries[fidx];
-  if (epoll_ctl (ws->epfd, EPOLL_CTL_ADD, fd, &ev) == -1)
-    return -1;
+  // An already-readable socket can wake the receive thread before
+  // epoll_ctl returns. Publish a fully initialized entry, otherwise the
+  // receiver may mistake a new connection for the trigger pipe (index 0).
   ws->entries[fidx].conn = conn;
   ws->entries[fidx].fd = fd;
   ws->entries[fidx].index = n;
+  ev.events = EPOLLIN;
+  ev.data.ptr = &ws->entries[fidx];
+  if (epoll_ctl (ws->epfd, EPOLL_CTL_ADD, fd, &ev) == -1)
+  {
+    ws->entries[fidx].fd = -1;
+    ws->entries[fidx].conn = NULL;
+    return -1;
+  }
   return 1;
 }
 
