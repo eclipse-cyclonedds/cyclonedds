@@ -564,14 +564,17 @@ CU_Test (ddsi_receive_packet, data_with_bad_octetsToInlineQos)
   CU_ASSERT_EQ (ddsrt_atomic_ld32 (&logger_arg.match), 1);
 }
 
-CU_Test (ddsi_receive_packet, heartbeat_with_negative_lastSN)
+// Feeds a single submessage to the receive path, as if sent by the proxy writer's
+// participant; "tail" is what follows the readerId and the writerId.  Returns
+// whether it was reported as malformed.
+static uint32_t receive_submsg (unsigned char smid, const unsigned char *tail, size_t tailsize)
 {
   ddsi_guid_t rdguid = nullguid;
   ddsi_guid_t wrguid = nullguid;
-  const ddsi_seqno_t seqno = 1;
 
+  // the HEARTBEAT that the initialization sends has firstSN = 1, lastSN = 0
   ddsrt_atomic_st32 (&logger_arg.match, 0);
-  receive_packet_init (&rdguid, &wrguid, true, seqno);
+  receive_packet_init (&rdguid, &wrguid, true, 1);
   CU_ASSERT_EQ (ddsrt_atomic_ld32 (&logger_arg.match), 0);
 
   struct ddsi_network_packet_info pktinfo;
@@ -579,8 +582,9 @@ CU_Test (ddsi_receive_packet, heartbeat_with_negative_lastSN)
   pktinfo.dst.kind = DDSI_LOCATOR_KIND_INVALID;
   pktinfo.if_index = 0;
 
-  // lastSN = SEQUENCENUMBER_UNKNOWN (high = -1, low = 2^32-1) is not a valid
-  // last sequence number, no matter what firstSN is
+  // a NACKFRAG needs a reader, the others accept an unspecified one
+  const uint32_t rdid = (smid == DDSI_RTPS_SMID_NACK_FRAG) ? rdguid.entityid.u : 0;
+  const uint16_t submsgsize = (uint16_t) (2 * 4 + tailsize);
   struct ddsi_rmsg *rmsg = ddsi_rmsg_new (rbufpool);
   unsigned char *buf = (unsigned char *) DDSI_RMSG_PAYLOAD (rmsg);
   const ddsi_guid_prefix_t gp = ddsi_hton_guid_prefix (wrguid.prefix);
@@ -595,20 +599,95 @@ CU_Test (ddsi_receive_packet, heartbeat_with_negative_lastSN)
     dgp.s[0], dgp.s[1], dgp.s[2], dgp.s[3],
     dgp.s[4], dgp.s[5], dgp.s[6], dgp.s[7],
     dgp.s[8], dgp.s[9], dgp.s[10], dgp.s[11],
-    DDSI_RTPS_SMID_HEARTBEAT, 0, SER16BE(7 * 4),
-    SER32BE(0),
-    SER32BE(wrguid.entityid.u),
-    SER64BE(seqno),
-    SER64BE(UINT64_MAX),
-    SER32BE(2)
+    smid, 0, SER16BE(submsgsize),
+    SER32BE(rdid),
+    SER32BE(wrguid.entityid.u)
   };
+  const uint32_t size = (uint32_t) (sizeof (rtps_message) + tailsize);
   memcpy (buf, rtps_message, sizeof (rtps_message));
-  ddsi_rmsg_setsize (rmsg, (uint32_t) sizeof (rtps_message));
+  memcpy (buf + sizeof (rtps_message), tail, tailsize);
+  ddsi_rmsg_setsize (rmsg, size);
 
   struct ddsi_thread_state * const thrst = ddsi_lookup_thread_state ();
-  ddsi_handle_rtps_message (thrst, &gv, gv.data_conn_uc[0], NULL, rbufpool, rmsg, (uint32_t) sizeof (rtps_message), &pktinfo);
+  ddsi_handle_rtps_message (thrst, &gv, gv.data_conn_uc[0], NULL, rbufpool, rmsg, size, &pktinfo);
   ddsi_rmsg_commit (rmsg);
 
   receive_packet_fini ();
-  CU_ASSERT_EQ (ddsrt_atomic_ld32 (&logger_arg.match), 1);
+  return ddsrt_atomic_ld32 (&logger_arg.match);
+}
+
+// SEQUENCENUMBER_UNKNOWN is { high = -1, low = 0 }
+#define SEQNO_UNKNOWN (UINT64_C (0xffffffff) << 32)
+
+CU_Test (ddsi_receive_packet, heartbeat_seqno)
+{
+  const struct { uint64_t firstSN, lastSN; uint32_t malformed; } tests[] = {
+    { 1, 1, 0 },
+    { 3, 2, 0 }, // lastSN = firstSN - 1: no data
+    { 3, 1, 1 },
+    { 2, 0, 1 }, // lastSN = 0 only goes with firstSN = 1
+    { 0, 0, 1 },
+    { 0, 1, 1 },
+    { 1, UINT64_MAX, 1 }, // -1
+    { 1, SEQNO_UNKNOWN, 1 },
+    { 1, (uint64_t) INT64_MIN, 1 },
+    { SEQNO_UNKNOWN, SEQNO_UNKNOWN, 1 },
+    { UINT64_MAX, 1, 1 }
+  };
+  for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
+  {
+    const unsigned char tail[] = {
+      SER64BE(tests[i].firstSN),
+      SER64BE(tests[i].lastSN),
+      SER32BE(2)
+    };
+    printf ("heartbeat firstSN %"PRIx64" lastSN %"PRIx64"\n", tests[i].firstSN, tests[i].lastSN);
+    CU_ASSERT_EQ (receive_submsg (DDSI_RTPS_SMID_HEARTBEAT, tail, sizeof (tail)), tests[i].malformed);
+  }
+}
+
+CU_Test (ddsi_receive_packet, heartbeatfrag_seqno)
+{
+  const struct { uint64_t writerSN; uint32_t lastFragmentNum; uint32_t malformed; } tests[] = {
+    { 1, 1, 0 },
+    { 1, 0, 1 },
+    { 0, 1, 1 },
+    { UINT64_MAX, 1, 1 }, // -1
+    { SEQNO_UNKNOWN, 1, 1 },
+    { (uint64_t) INT64_MIN, 1, 1 }
+  };
+  for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
+  {
+    const unsigned char tail[] = {
+      SER64BE(tests[i].writerSN),
+      SER32BE(tests[i].lastFragmentNum),
+      SER32BE(1)
+    };
+    printf ("heartbeatfrag writerSN %"PRIx64" lastFragmentNum %"PRIu32"\n", tests[i].writerSN, tests[i].lastFragmentNum);
+    CU_ASSERT_EQ (receive_submsg (DDSI_RTPS_SMID_HEARTBEAT_FRAG, tail, sizeof (tail)), tests[i].malformed);
+  }
+}
+
+CU_Test (ddsi_receive_packet, nackfrag_seqno)
+{
+  const struct { uint64_t writerSN; uint32_t malformed; } tests[] = {
+    { 1, 0 },
+    { 0, 1 },
+    { UINT64_MAX, 1 }, // -1
+    { SEQNO_UNKNOWN, 1 },
+    { (uint64_t) INT64_MIN, 1 }
+  };
+  for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
+  {
+    // fragmentNumberState: base 1, 1 bit, which is set
+    const unsigned char tail[] = {
+      SER64BE(tests[i].writerSN),
+      SER32BE(1),
+      SER32BE(1),
+      SER32BE(UINT32_C (1) << 31),
+      SER32BE(1)
+    };
+    printf ("nackfrag writerSN %"PRIx64"\n", tests[i].writerSN);
+    CU_ASSERT_EQ (receive_submsg (DDSI_RTPS_SMID_NACK_FRAG, tail, sizeof (tail)), tests[i].malformed);
+  }
 }
