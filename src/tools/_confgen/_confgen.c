@@ -298,7 +298,7 @@ int hasattributes(const struct cfgelem *elem)
 /* remove element aliases "s/\|.*$//" */
 static int sanitize_names(struct cfgelem *elem)
 {
-  char *end;
+  const char *end;
   if (!elem->name || ismoved(elem) || isdeprecated(elem))
     return 0;
   if ((end = strchr(elem->name, '|'))) {
