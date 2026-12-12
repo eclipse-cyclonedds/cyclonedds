@@ -1258,7 +1258,7 @@ static bool doreadlike_parse_sample (struct oneliner_ctx *ctx, struct doreadlike
   if (nexttok_if (&ctx->l, TOK_NAME))
   {
     char *inp1 = ctx->l.v.n;
-    char *p;
+    const char *p;
     while (*inp1 && (p = strchr (statechars, *inp1)) != NULL)
     {
       s->state |= statemap[(int) (p - statechars)];
