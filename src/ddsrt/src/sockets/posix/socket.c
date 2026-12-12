@@ -507,6 +507,7 @@ send_error_to_retcode(int errnum)
     case ENOBUFS:
     case ENOMEM:
       return DDS_RETCODE_OUT_OF_RESOURCES;
+    case ENETUNREACH:
     case EHOSTUNREACH:
 #ifdef EHOSTDOWN
     case EHOSTDOWN:
