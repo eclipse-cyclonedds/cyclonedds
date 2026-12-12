@@ -2797,7 +2797,6 @@ int main (int argc, char *argv[])
 
   dds_delete_statistics (stats.pubstat);
   dds_delete_statistics (stats.substat);
-  record_netload_free (netload_state);
   record_cputime_free (cputime_state);
 
 #if _WIN32
@@ -2828,6 +2827,8 @@ int main (int argc, char *argv[])
   }
 
 err_minmatch_wait:
+  record_netload_free (netload_state);
+
   /* stop the listeners before deleting the readers: otherwise they may
      still try to access a reader that has already become inaccessible
      (not quite good, but ...) */
