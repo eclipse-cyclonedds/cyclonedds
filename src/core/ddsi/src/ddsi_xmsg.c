@@ -65,6 +65,11 @@ enum ddsi_xmsg_dstmode {
   NN_XMSG_DST_ALL_UC
 };
 
+struct ddsi_xmsg_dst_one {
+  ddsi_xlocator_t loc;
+  struct ddsi_addrset *fallback; /* optional unicast alternatives for this endpoint */
+};
+
 struct ddsi_xmsg {
   struct ddsi_xmsgpool *pool;
   size_t maxsz;
@@ -97,9 +102,7 @@ struct ddsi_xmsg {
 
   enum ddsi_xmsg_dstmode dstmode;
   union {
-    struct {
-      ddsi_xlocator_t loc;  /* send just to this locator */
-    } one;
+    struct ddsi_xmsg_dst_one one;
     struct {
       struct ddsi_addrset *as;       /* send to all addresses in set */
     } all;
@@ -158,7 +161,7 @@ struct ddsi_xpack
 
   union
   {
-    ddsi_xlocator_t loc; /* send just to this locator */
+    struct ddsi_xmsg_dst_one one;
     struct
     {
       struct ddsi_addrset *as;        /* send to all addresses in set */
@@ -311,18 +314,14 @@ static void ddsi_xmsg_realfree (struct ddsi_xmsg *m)
   ddsrt_free (m);
 }
 
-void ddsi_xmsg_free (struct ddsi_xmsg *m)
+static void xmsg_release_dst (struct ddsi_xmsg *m)
 {
-  struct ddsi_xmsgpool *pool = m->pool;
-  if (m->refd_payload)
-    ddsi_serdata_to_ser_unref (m->refd_payload, &m->refd_payload_iov);
-#ifdef DDS_HAS_SECURITY
-  ddsrt_free(m->refd_payload_encoded);
-#endif
   switch (m->dstmode)
   {
     case NN_XMSG_DST_UNSET:
+      break;
     case NN_XMSG_DST_ONE:
+      ddsi_unref_addrset (m->dstaddr.one.fallback);
       break;
     case NN_XMSG_DST_ALL:
       ddsi_unref_addrset (m->dstaddr.all.as);
@@ -331,6 +330,17 @@ void ddsi_xmsg_free (struct ddsi_xmsg *m)
       ddsi_unref_addrset (m->dstaddr.all_uc.as);
       break;
   }
+}
+
+void ddsi_xmsg_free (struct ddsi_xmsg *m)
+{
+  struct ddsi_xmsgpool *pool = m->pool;
+  if (m->refd_payload)
+    ddsi_serdata_to_ser_unref (m->refd_payload, &m->refd_payload_iov);
+#ifdef DDS_HAS_SECURITY
+  ddsrt_free(m->refd_payload_encoded);
+#endif
+  xmsg_release_dst (m);
   /* Only cache the smallest xmsgs; data messages store the payload by reference and are small */
   if (m->maxsz > DDSI_XMSG_CHUNK_SIZE || !ddsi_freelist_push (&pool->freelist, m))
   {
@@ -709,26 +719,15 @@ void ddsi_xmsg_setdst1 (struct ddsi_domaingv *gv, struct ddsi_xmsg *m, const dds
   assert (loc->c.kind != DDSI_LOCATOR_KIND_PSMX);
   m->dstmode = NN_XMSG_DST_ONE;
   m->dstaddr.one.loc = *loc;
+  m->dstaddr.one.fallback = NULL;
   ddsi_xmsg_setdst1_common (gv, m, gp);
 }
 
 void ddsi_xmsg_setdst1_generic (struct ddsi_domaingv *gv, struct ddsi_xmsg *m, const ddsi_guid_prefix_t *gp, const ddsi_xlocator_t *loc)
 {
-  switch (m->dstmode)
-  {
-    case NN_XMSG_DST_UNSET:
-    case NN_XMSG_DST_ONE:
-      break;
-    case NN_XMSG_DST_ALL:
-      ddsi_unref_addrset (m->dstaddr.all.as);
-      break;
-    case NN_XMSG_DST_ALL_UC:
-      ddsi_unref_addrset (m->dstaddr.all_uc.as);
-      break;
-  }
-  m->dstmode = NN_XMSG_DST_ONE;
-  m->dstaddr.one.loc = *loc;
-  ddsi_xmsg_setdst1_common (gv, m, gp);
+  xmsg_release_dst (m);
+  m->dstmode = NN_XMSG_DST_UNSET;
+  ddsi_xmsg_setdst1 (gv, m, gp, loc);
 }
 
 bool ddsi_xmsg_getdst1_prefix (struct ddsi_xmsg *m, ddsi_guid_prefix_t *gp)
@@ -741,45 +740,46 @@ bool ddsi_xmsg_getdst1_prefix (struct ddsi_xmsg *m, ddsi_guid_prefix_t *gp)
   return false;
 }
 
-void ddsi_xmsg_setdst_prd (struct ddsi_xmsg *m, const struct ddsi_proxy_reader *prd)
+static void xmsg_setdst_proxy (struct ddsi_xmsg *m, const struct ddsi_entity_common *e,
+                               const struct ddsi_proxy_endpoint_common *c, bool redundant)
 {
-  // only accepting endpoints that have an address
   assert (m->dstmode == NN_XMSG_DST_UNSET);
-  if (!prd->redundant_networking)
-    ddsi_xmsg_setdst1 (prd->e.gv, m, &prd->e.guid.prefix, &prd->c.loc_uc);
+  ddsrt_mutex_t * const lock = (ddsrt_mutex_t *) &c->loc_lock;
+  ddsrt_mutex_lock (lock);
+  if (!redundant)
+  {
+    m->dstmode = NN_XMSG_DST_ONE;
+    m->dstaddr.one.loc = c->loc_uc;
+    m->dstaddr.one.fallback = c->has_uc_fallback ? ddsi_ref_addrset (c->as) : NULL;
+  }
   else
   {
-    // FIXME: maybe I should work on the merging instead ...
     if (m->kind == DDSI_XMSG_KIND_DATA_REXMIT)
       m->kind = DDSI_XMSG_KIND_DATA_REXMIT_NOMERGE;
     m->dstmode = NN_XMSG_DST_ALL_UC;
-    m->dstaddr.all_uc.as = ddsi_ref_addrset (prd->c.as);
-    ddsi_xmsg_setdst1_common (prd->e.gv, m, &prd->e.guid.prefix);
+    m->dstaddr.all_uc.as = ddsi_ref_addrset (c->as);
   }
+  ddsrt_mutex_unlock (lock);
+  ddsi_xmsg_setdst1_common (e->gv, m, &e->guid.prefix);
+}
+
+void ddsi_xmsg_setdst_prd (struct ddsi_xmsg *m, const struct ddsi_proxy_reader *prd)
+{
+  xmsg_setdst_proxy (m, &prd->e, &prd->c, prd->redundant_networking);
 }
 
 void ddsi_xmsg_setdst_pwr (struct ddsi_xmsg *m, const struct ddsi_proxy_writer *pwr)
 {
-  // only accepting endpoints that have an address
-  assert (m->dstmode == NN_XMSG_DST_UNSET);
-  if (!pwr->redundant_networking)
-    ddsi_xmsg_setdst1 (pwr->e.gv, m, &pwr->e.guid.prefix, &pwr->c.loc_uc);
-  else
-  {
-    // FIXME: maybe I should work on the merging instead ...
-    if (m->kind == DDSI_XMSG_KIND_DATA_REXMIT)
-      m->kind = DDSI_XMSG_KIND_DATA_REXMIT_NOMERGE;
-    m->dstmode = NN_XMSG_DST_ALL_UC;
-    m->dstaddr.all_uc.as = ddsi_ref_addrset (pwr->c.as);
-    ddsi_xmsg_setdst1_common (pwr->e.gv, m, &pwr->e.guid.prefix);
-  }
+  xmsg_setdst_proxy (m, &pwr->e, &pwr->c, pwr->redundant_networking);
 }
 
 void ddsi_xmsg_setdst_addrset (struct ddsi_xmsg *m, struct ddsi_addrset *as)
 {
   assert (m->dstmode == NN_XMSG_DST_UNSET || m->dstmode == NN_XMSG_DST_ONE);
+  ddsi_ref_addrset (as);
+  xmsg_release_dst (m);
   m->dstmode = NN_XMSG_DST_ALL;
-  m->dstaddr.all.as = ddsi_ref_addrset (as);
+  m->dstaddr.all.as = as;
 }
 
 void ddsi_xmsg_set_data_reader_id (struct ddsi_xmsg *m, ddsi_entityid_t *readerId)
@@ -856,8 +856,7 @@ int ddsi_xmsg_merge_rexmit_destinations_wrlock_held (struct ddsi_domaingv *gv, s
         case NN_XMSG_DST_ALL:
           GVTRACE ("1+*->*)");
           clear_readerId (m);
-          m->dstmode = NN_XMSG_DST_ALL;
-          m->dstaddr.all.as = ddsi_ref_addrset (madd->dstaddr.all.as);
+          ddsi_xmsg_setdst_addrset (m, madd->dstaddr.all.as);
           return 1;
 
         case NN_XMSG_DST_ONE:
@@ -879,10 +878,14 @@ int ddsi_xmsg_merge_rexmit_destinations_wrlock_held (struct ddsi_domaingv *gv, s
             {
               GVTRACE ("1+1->*)");
               clear_readerId (m);
-              m->dstmode = NN_XMSG_DST_ALL;
-              m->dstaddr.all.as = ddsi_ref_addrset (wr->as);
+              ddsi_xmsg_setdst_addrset (m, wr->as);
               return 1;
             }
+          }
+          else if (m->dstaddr.one.fallback != madd->dstaddr.one.fallback)
+          {
+            GVTRACE ("different unicast alternatives)");
+            return 0;
           }
           else if (readerId_compatible (m, madd))
           {
@@ -1208,6 +1211,24 @@ static void ddsi_xpack_send1v (const ddsi_xlocator_t *loc, void * varg)
   (void) ddsi_xpack_send1 (loc, varg, NULL);
 }
 
+struct unicast_retry {
+  struct ddsi_xpack *xp;
+  dds_return_t rc;
+  size_t calls;
+};
+
+static void retry_unicast (const ddsi_xlocator_t *loc, void *arg)
+{
+  struct unicast_retry * const retry = arg;
+  const ddsi_xlocator_t * const primary = &retry->xp->dstaddr.one.loc;
+  if (retry->rc == DDS_RETCODE_NO_CONNECTION && loc->c.kind == primary->c.kind &&
+      ddsi_compare_xlocators (loc, primary) != 0)
+  {
+    retry->rc = ddsi_xpack_send1 (loc, retry->xp, NULL);
+    retry->calls++;
+  }
+}
+
 ddsrt_nonnull_all
 static void ddsi_xpack_send_real (struct ddsi_xpack *xp)
 {
@@ -1240,9 +1261,18 @@ static void ddsi_xpack_send_real (struct ddsi_xpack *xp)
       assert (0);
       break;
     case NN_XMSG_DST_ONE:
-      (void) ddsi_xpack_send1 (&xp->dstaddr.loc, xp, NULL);
-      calls++;
+    {
+      const struct ddsi_xmsg_dst_one * const dst = &xp->dstaddr.one;
+      const dds_return_t rc = ddsi_xpack_send1 (&dst->loc, xp, NULL);
+      calls = 1;
+      if (rc == DDS_RETCODE_NO_CONNECTION && dst->fallback)
+      {
+        struct unicast_retry retry = { xp, rc, 0 };
+        (void) ddsi_addrset_forall_uc_count (dst->fallback, retry_unicast, &retry);
+        calls += retry.calls;
+      }
       break;
+    }
     case NN_XMSG_DST_ALL:
       /* Send to all addresses in as - as ultimately references the writer's
          address set, which is currently replaced rather than changed whenever
@@ -1377,7 +1407,8 @@ static void copy_addressing_info (struct ddsi_xpack *xp, const struct ddsi_xmsg 
       assert (0);
       break;
     case NN_XMSG_DST_ONE:
-      xp->dstaddr.loc = m->dstaddr.one.loc;
+      // The included message owns the fallback set until after the last send.
+      xp->dstaddr.one = m->dstaddr.one;
       break;
     case NN_XMSG_DST_ALL:
       xp->dstaddr.all.as = ddsi_ref_addrset (m->dstaddr.all.as);
@@ -1397,7 +1428,8 @@ static int addressing_info_eq_onesidederr (const struct ddsi_xpack *xp, const st
     case NN_XMSG_DST_UNSET:
       assert (0);
     case NN_XMSG_DST_ONE:
-      return (memcmp (&xp->dstaddr.loc, &m->dstaddr.one.loc, sizeof (xp->dstaddr.loc)) == 0);
+      return xp->dstaddr.one.fallback == m->dstaddr.one.fallback &&
+             ddsi_compare_xlocators (&xp->dstaddr.one.loc, &m->dstaddr.one.loc) == 0;
     case NN_XMSG_DST_ALL:
       return ddsi_addrset_eq_onesidederr (xp->dstaddr.all.as, m->dstaddr.all.as);
     case NN_XMSG_DST_ALL_UC:
