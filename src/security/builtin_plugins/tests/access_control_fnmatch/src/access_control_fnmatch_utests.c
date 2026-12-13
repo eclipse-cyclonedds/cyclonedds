@@ -63,3 +63,42 @@ CU_Test(ddssec_builtin_access_control_fnmatch, basic)
   CU_ASSERT (!ac_fnmatch("a[!b-d]", "ac"));
   CU_ASSERT (!ac_fnmatch("a[!-b]", "ab"));
 }
+
+CU_Test(ddssec_builtin_access_control_subject_name, equal)
+{
+  const char *grant = "CN=safety_admin,OU=control,O=AcmeCorp,C=US";
+  CU_ASSERT (ac_check_subjects_are_equal (grant, "CN=safety_admin,OU=control,O=AcmeCorp,C=US"));
+  // different order and whitespace around the separators
+  CU_ASSERT (ac_check_subjects_are_equal (grant, "C=US,O=AcmeCorp,OU=control,CN=safety_admin"));
+  CU_ASSERT (ac_check_subjects_are_equal (grant, "C = US, O = AcmeCorp, OU = control, CN = safety_admin"));
+  CU_ASSERT (ac_check_subjects_are_equal ("CN=a,OU=x,OU=y", "OU=y,CN=a,OU=x"));
+}
+
+CU_Test(ddssec_builtin_access_control_subject_name, not_equal)
+{
+  const char *grant = "CN=safety_admin,OU=control,O=AcmeCorp,C=US";
+  CU_ASSERT (!ac_check_subjects_are_equal (grant, "CN=safety_admin,OU=control,O=AcmeCorp,C=NL"));
+  CU_ASSERT (!ac_check_subjects_are_equal (grant, "CN=other,OU=control,O=AcmeCorp,C=US"));
+  // the identity's subject name has an attribute the grant doesn't have
+  CU_ASSERT (!ac_check_subjects_are_equal (grant, "CN=safety_admin,OU=control,O=AcmeCorp,C=US,L=Here"));
+  // in the identity's subject name, "/" and "|" are part of the value, and empty
+  // attributes are invalid
+  CU_ASSERT (!ac_check_subjects_are_equal ("CN=test,O=Example", "CN=test/,O=Example"));
+  CU_ASSERT (!ac_check_subjects_are_equal ("CN=test,O=Example", "CN=test|,O=Example"));
+  CU_ASSERT (!ac_check_subjects_are_equal ("CN=test,O=Example", "CN=test,,O=Example"));
+  CU_ASSERT (!ac_check_subjects_are_equal ("CN=test,O=Example", "CN=test,O=Example,"));
+  // an escaped comma doesn't separate attributes
+  CU_ASSERT (!ac_check_subjects_are_equal ("CN=test,O=Example", "CN=test\\,O=Example"));
+}
+
+CU_Test(ddssec_builtin_access_control_subject_name, subset)
+{
+  // the identity's subject name has a subset of the attributes of the grant
+  const char *grant = "CN=safety_admin,OU=control,O=AcmeCorp,C=US";
+  CU_ASSERT (!ac_check_subjects_are_equal (grant, "O=AcmeCorp,C=US"));
+  CU_ASSERT (!ac_check_subjects_are_equal (grant, "CN=safety_admin,O=AcmeCorp,C=US"));
+  CU_ASSERT (!ac_check_subjects_are_equal (grant, "O=AcmeCorp,O=AcmeCorp,C=US,C=US"));
+  CU_ASSERT (!ac_check_subjects_are_equal (grant, ""));
+  CU_ASSERT (!ac_check_subjects_are_equal ("CN=a,OU=x,OU=y", "CN=a,OU=x,OU=x"));
+  CU_ASSERT (!ac_check_subjects_are_equal ("CN=a,OU=x,OU=x", "CN=a,OU=x,OU=y"));
+}

@@ -359,6 +359,19 @@ err_read_data:
   return result;
 }
 
+static bool add_name_value_property(char *tok, DDS_Security_PropertySeq *properties)
+{
+  char *name = ddsrt_strsep (&tok, "=");
+  name = ddsrt_str_trim_ord_space(name);
+  tok = ddsrt_str_trim_ord_space(tok);
+  if (name == NULL || strlen(name) == 0 || tok == NULL || properties->_length >= properties->_maximum)
+    return false;
+  properties->_buffer[properties->_length].name = ddsrt_strdup(name);
+  properties->_buffer[properties->_length].value = ddsrt_strdup(tok);
+  properties->_length++;
+  return true;
+}
+
 static bool string_to_properties(const char *str, DDS_Security_PropertySeq *properties)
 {
   char *copy = ddsrt_strdup (str), *cursor = copy, *tok;
@@ -366,55 +379,84 @@ static bool string_to_properties(const char *str, DDS_Security_PropertySeq *prop
   {
     if (strlen(tok) == 0)
       continue;
-    char *name = ddsrt_strsep (&tok, "=");
-    name = ddsrt_str_trim_ord_space(name);
-    tok = ddsrt_str_trim_ord_space(tok);
-    if (name == NULL || tok == NULL || properties->_length >= properties->_maximum)
+    if (!add_name_value_property(tok, properties))
     {
       ddsrt_free (copy);
       return false;
     }
-    properties->_buffer[properties->_length].name = ddsrt_strdup(name);
-    properties->_buffer[properties->_length].value = ddsrt_strdup(tok);
-    properties->_length++;
   }
   ddsrt_free (copy);
   return true;
 }
 
+// The subject name of a certificate is in the RFC 2253 format, in which only an
+// unescaped comma separates the attributes: other characters, such as "/" and "|",
+// are part of the value and an empty attribute is invalid
+static bool rfc2253_to_properties(const char *str, DDS_Security_PropertySeq *properties)
+{
+  bool result = true;
+  char *copy = ddsrt_strdup (str), *tok = copy;
+  for (char *c = copy; result; c++)
+  {
+    if (*c == '\\' && c[1] != '\0')
+      c++;
+    else if (*c == ',' || *c == '\0')
+    {
+      const bool last = (*c == '\0');
+      *c = '\0';
+      result = add_name_value_property(tok, properties);
+      if (last)
+        break;
+      tok = c + 1;
+    }
+  }
+  ddsrt_free (copy);
+  return result;
+}
+
 bool ac_check_subjects_are_equal(const char *permissions_sn, const char *identity_sn)
 {
+  // Both subject names must consist of the same attributes: every attribute of one
+  // must match a distinct attribute of the other, independent of the order. Checking
+  // only that every attribute of the identity occurs in the permissions grant would
+  // allow a certificate with a subset of the attributes (or with duplicates of some
+  // attribute) to match a grant meant for a different subject.
   bool result = false;
-  char *copy_idsn = ddsrt_strdup (identity_sn), *cursor_idsn = copy_idsn, *tok_idsn;
-  DDS_Security_PropertySeq prop_pmsn;
-  prop_pmsn._length = 0;
-  prop_pmsn._maximum = 20;
+  bool *matched = NULL;
+  DDS_Security_PropertySeq prop_pmsn, prop_idsn;
+  prop_pmsn._length = prop_idsn._length = 0;
+  prop_pmsn._maximum = prop_idsn._maximum = 20;
   prop_pmsn._buffer = ddsrt_malloc(prop_pmsn._maximum * sizeof(DDS_Security_Property_t));
+  prop_idsn._buffer = ddsrt_malloc(prop_idsn._maximum * sizeof(DDS_Security_Property_t));
 
-  if (!string_to_properties(permissions_sn, &prop_pmsn))
+  if (!string_to_properties(permissions_sn, &prop_pmsn) || !rfc2253_to_properties(identity_sn, &prop_idsn))
+    goto check_subj_equal_failed;
+  if (prop_pmsn._length == 0 || prop_pmsn._length != prop_idsn._length)
     goto check_subj_equal_failed;
 
-  while ((tok_idsn = ddsrt_strsep (&cursor_idsn, ",/|")) != NULL)
+  matched = ddsrt_malloc (prop_pmsn._length * sizeof (*matched));
+  for (uint32_t i = 0; i < prop_pmsn._length; i++)
+    matched[i] = false;
+  for (uint32_t i = 0; i < prop_idsn._length; i++)
   {
-    char *value_pmsn;
-    char *name_idsn = ddsrt_strsep (&tok_idsn, "=");
-    name_idsn = ddsrt_str_trim_ord_space(name_idsn);
-    tok_idsn = ddsrt_str_trim_ord_space(tok_idsn);
-    if (name_idsn == NULL || tok_idsn == NULL)
-      goto check_subj_equal_failed;
-    value_pmsn = DDS_Security_Property_get_value(&prop_pmsn, name_idsn);
-    if (value_pmsn == NULL || strcmp(tok_idsn, value_pmsn) != 0)
+    uint32_t j;
+    for (j = 0; j < prop_pmsn._length; j++)
     {
-      ddsrt_free(value_pmsn);
-      goto check_subj_equal_failed;
+      if (!matched[j] &&
+          strcmp (prop_idsn._buffer[i].name, prop_pmsn._buffer[j].name) == 0 &&
+          strcmp (prop_idsn._buffer[i].value, prop_pmsn._buffer[j].value) == 0)
+        break;
     }
-    ddsrt_free(value_pmsn);
+    if (j == prop_pmsn._length)
+      goto check_subj_equal_failed;
+    matched[j] = true;
   }
   result = true;
 
 check_subj_equal_failed:
-  ddsrt_free(copy_idsn);
+  ddsrt_free(matched);
   DDS_Security_PropertySeq_deinit(&prop_pmsn);
+  DDS_Security_PropertySeq_deinit(&prop_idsn);
   return result;
 }
 

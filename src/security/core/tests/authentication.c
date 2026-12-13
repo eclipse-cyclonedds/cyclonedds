@@ -616,14 +616,19 @@ CU_TheoryDataPoints(ddssec_authentication, crl) = {
 CU_Theory((const char * crl, bool exp_fail), ddssec_authentication, crl)
 {
   print_test_msg ("Testing CRL: %s\n", crl);
+  // The subject name of the revoked identity differs from that of the identity in the
+  // default permissions document (it has no emailAddress), so it needs its own grant
+  char *grant = get_permissions_default_grant ("revoked",
+      "CN=Alice Example,O=Example Organization,OU=Organizational Unit Name,L=Locality Name,ST=OV,C=NL", "*");
+  char *perm_config = get_permissions_config (&grant, 1, true);
   authentication_init (
-      true, TEST_REVOKED_IDENTITY_CERTIFICATE, TEST_REVOKED_IDENTITY_PRIVATE_KEY, CA1, exp_fail, DEF_GOV_CONF, DEF_PERM_CONF,
-      true, TEST_REVOKED_IDENTITY_CERTIFICATE, TEST_REVOKED_IDENTITY_PRIVATE_KEY, CA1, exp_fail, DEF_GOV_CONF, DEF_PERM_CONF,
+      true, TEST_REVOKED_IDENTITY_CERTIFICATE, TEST_REVOKED_IDENTITY_PRIVATE_KEY, CA1, exp_fail, DEF_GOV_CONF, perm_config,
+      true, TEST_REVOKED_IDENTITY_CERTIFICATE, TEST_REVOKED_IDENTITY_PRIVATE_KEY, CA1, exp_fail, DEF_GOV_CONF, perm_config,
       NULL, crl);
   if (!exp_fail)
   {
     validate_handshake_nofail (DDS_DOMAINID1, DDS_SECS (2));
     validate_handshake_nofail (DDS_DOMAINID2, DDS_SECS (2));
   }
-  authentication_fini (!exp_fail, !exp_fail, NULL, 0);
+  authentication_fini (!exp_fail, !exp_fail, (void *[]) { grant, perm_config }, 2);
 }
