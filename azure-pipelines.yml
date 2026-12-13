@@ -89,18 +89,18 @@ jobs:
         topic_discovery: off
         idlc_xtests: off # temporary disabled because of passing -t option to idlc in this test for recursive types
         cc: clang
-      'macOS 14 + Clang (Deb, x86_64)':
-        image: macos-14
+      'macOS 15 + Clang (Deb, x86_64)':
+        image: macos-15
         sanitizer: address,undefined
         cc: clang
         coverage: on
-      'macOS 14 + Clang (Rel, x86_64)':
-        image: macos-14
+      'macOS 15 + Clang (Rel, x86_64)':
+        image: macos-15
         build_type: Release
         sanitizer: undefined
         cc: clang
-      'macOS 14 + GCC 14 (Deb, analyzer, x86_64)':
-        image: macos-14
+      'macOS 15 + GCC 14 (Deb, analyzer, x86_64)':
+        image: macos-15
         cc: gcc-14
         analyzer: on
       # 32-bit Windows: without SSL/security because Chocolateley only provides 64-bit OpenSSL
