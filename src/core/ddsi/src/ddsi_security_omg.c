@@ -3822,8 +3822,9 @@ else
 
   ddsrt_free (dstbuf);
 
+  // The header is copied from the received message, in which the GUID prefix has
+  // already been converted to host byte order
   *hdr = (ddsi_rtps_header_t *) *buff;
-  (*hdr)->guid_prefix = ddsi_ntoh_guid_prefix ((*hdr)->guid_prefix);
   *sz = dstlen;
   return DDSI_RTPS_MSG_STATE_ENCODED;
 }

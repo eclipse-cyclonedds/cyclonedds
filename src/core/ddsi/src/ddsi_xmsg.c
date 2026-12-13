@@ -1453,6 +1453,10 @@ static int ddsi_xpack_mayaddmsg (const struct ddsi_xpack *xp, const struct ddsi_
   /* Don't mix up encoded and plain rtps messages */
   if (xp->sec_info.use_rtps_encoding != m->sec_info.use_rtps_encoding)
     return 0;
+  /* The whole message gets protected with the keys of the participant in the RTPS
+     header, and so it can't contain submessages of other participants */
+  if (xp->sec_info.use_rtps_encoding && !ddsi_guid_prefix_eq (&xp->hdr.guid_prefix, &m->data->src.guid_prefix))
+    return 0;
 #endif
 
   return addressing_info_eq_onesidederr (xp, m);
