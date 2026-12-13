@@ -3824,7 +3824,7 @@ static const uint32_t *dds_stream_read_mutable_uni_xcdr2 (dds_istream_t *is, cha
 
 static const uint32_t *dds_stream_read_mutable_uni_xcdr1 (dds_istream_t *is, char * restrict discaddr, char * restrict baseaddr, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc_mid_table *mid_table, const uint32_t *ops, uint32_t insn, enum cdr_data_kind cdr_kind, enum sample_data_state sample_state)
 {
-  uint32_t param_mid, param_len;
+  uint32_t param_mid, param_len = 0;
   const bool have_disc = stream_read_xcdr1_paramheader (is, &param_mid, &param_len);
   assert (have_disc);
   assert (param_mid == 0);
@@ -7418,6 +7418,8 @@ static void dds_stream_skip_subtype (dds_istream_t *is, uint32_t num, uint32_t i
       break;
     }
     case DDS_SOP_VAL_SEQ: case DDS_SOP_VAL_BSQ: case DDS_SOP_VAL_ARR: case DDS_SOP_VAL_UNI: case DDS_SOP_VAL_STU: {
+      if (subops == NULL)
+        abort ();
       if (*subops == DDS_OP_RTS)
         break;
       for (uint32_t i = 0; i < num; i++)
@@ -8324,7 +8326,7 @@ static const uint32_t *prtf_mutable_uni_xcdr2 (char **buf, size_t *bufsize, dds_
 ddsrt_attribute_warn_unused_result
 static const uint32_t *prtf_mutable_uni_xcdr1 (char **buf, size_t *bufsize, dds_istream_t *is, const uint32_t *ops, uint32_t insn, enum cdr_data_kind cdr_kind)
 {
-  uint32_t param_mid, param_len;
+  uint32_t param_mid, param_len = 0;
   const bool have_disc = stream_read_xcdr1_paramheader (is, &param_mid, &param_len);
   assert (have_disc);
   assert (param_mid == 0);
