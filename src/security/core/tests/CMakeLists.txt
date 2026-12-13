@@ -127,6 +127,7 @@ if(ENABLE_SSL AND OPENSSL_FOUND)
     "handshake.c"
     "spdp_dispose.c"
     "rtps_info_src.c"
+    "crypto_token_sender.c"
     "mixed_participant.c"
     "plugin_loading.c"
     "secure_communication.c"
