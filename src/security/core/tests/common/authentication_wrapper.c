@@ -46,6 +46,8 @@ struct dds_security_authentication_impl
   DDS_Security_IdentityHandle controlled_identity;
   DDS_Security_ValidationResult_t handshake_result;
   bool handshake_override_seen;
+  const dds_security_authentication_listener *listener;
+  dds_security_authentication_listener wrapped_listener;
 };
 
 static struct dds_security_authentication_impl **auth_impl;
@@ -409,6 +411,21 @@ static DDS_Security_boolean test_get_authenticated_peer_credential_token(
   }
 }
 
+/* Records the revocation of an identity (with the handle as ridHandle) and forwards it */
+static DDS_Security_boolean test_on_revoke_identity(const dds_security_authentication *plugin, const DDS_Security_IdentityHandle handle)
+{
+  for (size_t i = 0; i < auth_impl_idx; i++)
+  {
+    struct dds_security_authentication_impl *impl = auth_impl[i];
+    if (impl != NULL && impl->instance == plugin)
+    {
+      add_message(&impl->msg_queue, MESSAGE_KIND_REVOKE_IDENTITY, 0, handle, 0, NULL, NULL, DDS_SECURITY_VALIDATION_OK, NULL, NULL, impl);
+      return impl->listener->on_revoke_identity(plugin, handle);
+    }
+  }
+  return false;
+}
+
 static DDS_Security_boolean test_set_listener(dds_security_authentication *instance,
     const dds_security_authentication_listener *listener,
     DDS_Security_SecurityException *ex)
@@ -417,7 +434,12 @@ static DDS_Security_boolean test_set_listener(dds_security_authentication *insta
   switch (impl->mode)
   {
     case PLUGIN_MODE_WRAPPED:
-      return impl->instance->set_listener(impl->instance, listener, ex);
+      if (listener == NULL)
+        return impl->instance->set_listener(impl->instance, NULL, ex);
+      impl->listener = listener;
+      impl->wrapped_listener = *listener;
+      impl->wrapped_listener.on_revoke_identity = test_on_revoke_identity;
+      return impl->instance->set_listener(impl->instance, &impl->wrapped_listener, ex);
     case PLUGIN_MODE_ALL_OK:
     default:
       return true;

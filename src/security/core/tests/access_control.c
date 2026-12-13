@@ -260,6 +260,83 @@ CU_Theory(
 }
 
 
+CU_TheoryDataPoints(ddssec_access_control, permissions_ca_validity) = {
+    CU_DataPoints(const char *,
+    /*                      */"valid",
+    /*                       |     */"expired",
+    /*                       |      |     */"not yet valid",
+    /*                       |      |      |     */"expires while running"),
+    CU_DataPoints(int32_t,   0,     -7200, 3600,  0),     /* permissions CA not before (offset from local time) */
+    CU_DataPoints(int32_t,   3600,  -3600, 7200,  4),     /* permissions CA not after (offset from local time) */
+    CU_DataPoints(bool,      false, true,  true,  false), /* expect pp create failure */
+    CU_DataPoints(uint32_t,  1,     0,     0,     10000), /* write/read data during x ms */
+    CU_DataPoints(bool,      false, false, false, true),  /* expect read data failure */
+    CU_DataPoints(bool,      false, false, false, true),  /* expect failure creating another pp afterwards */
+};
+/* The validity period of the permissions CA must be respected, both when validating
+   the governance and permissions documents and for the expiry of the permissions */
+CU_Theory(
+  (const char * test_descr, int32_t ca_not_before, int32_t ca_not_after, bool exp_pp_fail, uint32_t write_read_dur, bool exp_read_fail, bool exp_late_pp_fail),
+  ddssec_access_control, permissions_ca_validity, .timeout=30)
+{
+  print_test_msg ("running test permissions_ca_validity: %s\n", test_descr);
+
+  char topic_name[100];
+  create_topic_name ("ddssec_access_control_", g_topic_nr++, topic_name, sizeof (topic_name));
+
+  char *ca, *id1, *id2, *id1_subj, *id2_subj;
+  ca = generate_ca ("ca1", TEST_IDENTITY_CA1_PRIVATE_KEY, 0, 3600);
+  id1 = generate_identity (ca, TEST_IDENTITY_CA1_PRIVATE_KEY, "id1", TEST_IDENTITY1_PRIVATE_KEY, 0, 3600, &id1_subj);
+  id2 = generate_identity (ca, TEST_IDENTITY_CA1_PRIVATE_KEY, "id2", TEST_IDENTITY1_PRIVATE_KEY, 0, 3600, &id2_subj);
+
+  char *perm_ca = generate_ca ("perm_ca", TEST_IDENTITY_CA2_PRIVATE_KEY, ca_not_before, ca_not_after);
+  struct smime_signer_ca signer = { .ca_cert = perm_ca, .ca_priv_key = TEST_IDENTITY_CA2_PRIVATE_KEY };
+  char *perm_ca_config;
+  ddsrt_asprintf (&perm_ca_config, "data:,%s", perm_ca);
+
+  dds_time_t now = dds_time ();
+  char * rules_xml = get_permissions_rules (NULL, topic_name, topic_name, NULL, NULL);
+  char * grants[] = {
+    get_permissions_grant ("id1", id1_subj, now, now + DDS_SECS(3600), rules_xml, NULL),
+    get_permissions_grant ("id2", id2_subj, now, now + DDS_SECS(3600), rules_xml, NULL) };
+  char * perm_config = get_permissions_config_ex (grants, 2, smime_sign_with_ca, &signer, true);
+  char * gov_topic_rule = get_governance_topic_rule (topic_name, false, false, true, true, PK_N, BPK_N);
+  char * gov_config = get_governance_config_ex (false, true, PK_N, PK_N, PK_N, gov_topic_rule, smime_sign_with_ca, &signer, true);
+
+  access_control_init (
+      2,
+      (const char *[]) { id1, id2 },
+      (const char *[]) { TEST_IDENTITY1_PRIVATE_KEY, TEST_IDENTITY1_PRIVATE_KEY },
+      (const char *[]) { ca, ca },
+      (bool []) { exp_pp_fail, exp_pp_fail }, NULL, NULL,
+      (bool []) { true, true }, (const char *[]) { gov_config, gov_config },
+      (bool []) { true, true }, (const char *[]) { perm_config, perm_config },
+      (bool []) { true, true }, (const char *[]) { perm_ca_config, perm_ca_config });
+
+  // A second participant in the same domain shares the permissions of the first
+  if (!exp_pp_fail)
+    CU_ASSERT_GT_FATAL (dds_create_participant (DDS_DOMAINID, NULL, NULL), 0);
+
+  if (write_read_dur > 0)
+  {
+    dds_entity_t wr = 0, rd = 0;
+    dds_entity_t pub, sub;
+    dds_entity_t topic0, topic1;
+    rd_wr_init (g_participant[0], &pub, &topic0, &wr, g_participant[1], &sub, &topic1, &rd, topic_name);
+    sync_writer_to_readers(g_participant[0], wr, 1, dds_time() + DDS_SECS(2));
+    write_read_for (wr, g_participant[1], rd, DDS_MSECS (write_read_dur), false, exp_read_fail);
+  }
+
+  // Once the permissions CA has expired, no new participant may use the permissions
+  if (!exp_pp_fail)
+  {
+    const dds_entity_t pp = dds_create_participant (DDS_DOMAINID, NULL, NULL);
+    CU_ASSERT_EQ (pp <= 0, exp_late_pp_fail);
+  }
+
+  access_control_fini (2, (void * []) { gov_topic_rule, gov_config, rules_xml, grants[0], grants[1], perm_config, perm_ca, perm_ca_config, ca, id1_subj, id2_subj, id1, id2 }, 13);
+}
+
 static dds_time_t ceiling_sec (dds_time_t t)
 {
   const dds_time_t s = DDS_SECS (1);

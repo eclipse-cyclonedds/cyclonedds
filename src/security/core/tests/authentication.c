@@ -9,7 +9,13 @@
 // SPDX-License-Identifier: EPL-2.0 OR BSD-3-Clause
 
 #include <stdlib.h>
+#include <stdio.h>
 #include <assert.h>
+#ifdef _WIN32
+#include <direct.h>
+#else
+#include <sys/stat.h>
+#endif
 
 #include "dds/dds.h"
 #include "CUnit/Test.h"
@@ -20,6 +26,7 @@
 #include "dds/ddsrt/environ.h"
 #include "dds/ddsrt/heap.h"
 #include "dds/ddsrt/io.h"
+#include "dds/ddsrt/process.h"
 #include "dds/ddsrt/string.h"
 #include "dds/ddsi/ddsi_domaingv.h"
 #include "dds/ddsi/ddsi_xqos.h"
@@ -251,18 +258,19 @@ CU_TheoryDataPoints(ddssec_authentication, expired_cert) = {
     /*                       |      |      |      |     */"ca and id1 1min valid",
     /*                       |      |      |      |      |     */"id1 and id2 1s valid, delay 2100ms",
     /*                       |      |      |      |      |      |     */"id1 valid after 1s, delay 1100ms",
-    /*                       |      |      |      |      |      |      |     */"id1 expires during session"),
-    CU_DataPoints(int32_t,   0,     -M(1), 0,     0,     0,     0,     0,     0     ),  /* CA1 not before */
-    CU_DataPoints(int32_t,   D(1),  -S(1), D(1),  D(1),  M(1),  D(1),  D(1),  D(1)  ),  /* CA1 not after (offset from local time) */
-    CU_DataPoints(int32_t,   0,     0,     -D(1), 0,     0,     0,     S(1),  0     ),  /* ID1 not before (offset from local time) */
-    CU_DataPoints(int32_t,   D(1),  D(1),  -S(1), D(1),  M(1),  S(1),  D(1),  S(4)  ),  /* ID1 not after (offset from local time) */
-    CU_DataPoints(bool,      false, true,  true,  false, false, true,  false, false ),  /* expect validate local ID1 fail */
-    CU_DataPoints(int32_t,   0,     0,     0,     -D(1), 0,     0,     0,     0     ),  /* ID2 not before (offset from local time) */
-    CU_DataPoints(int32_t,   D(1),  D(1),  D(1),  -S(1), D(1),  S(1),  D(1),  D(1)  ),  /* ID2 not after (offset from local time) */
-    CU_DataPoints(bool,      false, true,  false, true,  false, true,  false, false ),  /* expect validate local ID2 fail */
-    CU_DataPoints(uint32_t,  0,     0,     0,     0,     0,     2100,  1100,  0     ),  /* delay (ms) after generating certificate */
-    CU_DataPoints(uint32_t,  1,     0,     0,     0,     1,     0,     1,     10000 ),  /* write/read data during x ms */
-    CU_DataPoints(bool,      false, false, false, false, false, false, false, true  ),  /* expect read data failure */
+    /*                       |      |      |      |      |      |      |     */"id1 expires during session",
+    /*                       |      |      |      |      |      |      |      |      */"ca expires during session"),
+    CU_DataPoints(int32_t,   0,     -M(1), 0,     0,     0,     0,     0,     0,      0     ),  /* CA1 not before */
+    CU_DataPoints(int32_t,   D(1),  -S(1), D(1),  D(1),  M(1),  D(1),  D(1),  D(1),   S(4)  ),  /* CA1 not after (offset from local time) */
+    CU_DataPoints(int32_t,   0,     0,     -D(1), 0,     0,     0,     S(1),  0,      0     ),  /* ID1 not before (offset from local time) */
+    CU_DataPoints(int32_t,   D(1),  D(1),  -S(1), D(1),  M(1),  S(1),  D(1),  S(4),   D(1)  ),  /* ID1 not after (offset from local time) */
+    CU_DataPoints(bool,      false, true,  true,  false, false, true,  false, false,  false ),  /* expect validate local ID1 fail */
+    CU_DataPoints(int32_t,   0,     0,     0,     -D(1), 0,     0,     0,     0,      0     ),  /* ID2 not before (offset from local time) */
+    CU_DataPoints(int32_t,   D(1),  D(1),  D(1),  -S(1), D(1),  S(1),  D(1),  D(1),   D(1)  ),  /* ID2 not after (offset from local time) */
+    CU_DataPoints(bool,      false, true,  false, true,  false, true,  false, false,  false ),  /* expect validate local ID2 fail */
+    CU_DataPoints(uint32_t,  0,     0,     0,     0,     0,     2100,  1100,  0,      0     ),  /* delay (ms) after generating certificate */
+    CU_DataPoints(uint32_t,  1,     0,     0,     0,     1,     0,     1,     10000,  10000 ),  /* write/read data during x ms */
+    CU_DataPoints(bool,      false, false, false, false, false, false, false, true,   true  ),  /* expect read data failure */
 };
 /* Test the security handshake result and check communication for scenarios using
    valid identities, identities that are expired and identities that are not yet valid.
@@ -307,6 +315,90 @@ CU_Theory(
 #undef D
 #undef H
 #undef M
+
+/* Creates a directory with a file for each of the certificates, in that order of names */
+static char *create_trusted_ca_dir (const char *name, const char *certs[], size_t ncerts)
+{
+  char *dir;
+  ddsrt_asprintf (&dir, "ddssec_authentication_%s_%"PRIdPID, name, ddsrt_getpid ());
+#ifdef _WIN32
+  CU_ASSERT_EQ_FATAL (_mkdir (dir), 0);
+#else
+  CU_ASSERT_EQ_FATAL (mkdir (dir, 0700), 0);
+#endif
+  for (size_t i = 0; i < ncerts; i++)
+  {
+    char *path;
+    ddsrt_asprintf (&path, "%s/%c.pem", dir, (char) ('a' + i));
+    FILE *fp = fopen (path, "w");
+    CU_ASSERT_FATAL (fp != NULL);
+    CU_ASSERT_EQ_FATAL (fputs (certs[i], fp) >= 0, true);
+    fclose (fp);
+    ddsrt_free (path);
+  }
+  return dir;
+}
+
+static void remove_trusted_ca_dir (char *dir, size_t ncerts)
+{
+  for (size_t i = 0; i < ncerts; i++)
+  {
+    char *path;
+    ddsrt_asprintf (&path, "%s/%c.pem", dir, (char) ('a' + i));
+    (void) remove (path);
+    ddsrt_free (path);
+  }
+#ifdef _WIN32
+  (void) _rmdir (dir);
+#else
+  (void) rmdir (dir);
+#endif
+  ddsrt_free (dir);
+}
+
+/* A remote identity can't remain valid beyond the end of the validity period of the
+   trusted CA that it was verified with. Domain 1 trusts CA A and then CA B, and the
+   identity of domain 2 is signed by B, which expires long before that identity and
+   before A. Domain 2 uses a renewed certificate of B (with the same name and key) as
+   its identity CA, so that only domain 1 revokes an identity when B expires. */
+CU_Test(ddssec_authentication, trusted_ca_expiry, .timeout = 30)
+{
+  char topic_name[100];
+  create_topic_name ("ddssec_authentication_", g_topic_nr++, topic_name, sizeof (topic_name));
+
+  char *ca_a = generate_ca ("ca_a", CA1K, 0, 86400);
+  char *ca_b = generate_ca ("ca_b", CA2K, 0, 4);
+  char *ca_b_renewed = generate_ca ("ca_b", CA2K, 0, 86400);
+  char *id1_subj, *id2_subj;
+  char *id1 = generate_identity (ca_a, CA1K, "id1", ID1K, 0, 86400, &id1_subj);
+  char *id2 = generate_identity (ca_b, CA2K, "id2", ID1K, 0, 86400, &id2_subj);
+  char *dir1 = create_trusted_ca_dir ("ca_dir1", (const char *[]) { ca_a, ca_b }, 2);
+  char *dir2 = create_trusted_ca_dir ("ca_dir2", (const char *[]) { ca_a, ca_b_renewed }, 2);
+
+  char *grants[] = {
+    get_permissions_default_grant ("id1", id1_subj, topic_name),
+    get_permissions_default_grant ("id2", id2_subj, topic_name) };
+  char *perm_config = get_permissions_config (grants, 2, true);
+  init_domain_pp (true, false, DDS_DOMAINID1, id1, ID1K, ca_a, DEF_GOV_CONF, perm_config, dir1, NULL, NULL, &g_domain1, &g_participant1);
+  init_domain_pp (true, false, DDS_DOMAINID2, id2, ID1K, ca_b_renewed, DEF_GOV_CONF, perm_config, dir2, NULL, NULL, &g_domain2, &g_participant2);
+
+  struct message *msg;
+  const ddsrt_mtime_t tend = ddsrt_mtime_add_duration (ddsrt_time_monotonic (), DDS_SECS (2));
+  CU_ASSERT_EQ_FATAL (test_authentication_plugin_take_msg (DDS_DOMAINID1, MESSAGE_KIND_VALIDATE_REMOTE_IDENTITY, 0, 0, 0, tend, &msg), TAKE_MESSAGE_OK);
+  const DDS_Security_IdentityHandle remote_identity = msg->ridHandle;
+  test_authentication_plugin_release_msg (msg);
+  validate_handshake_nofail (DDS_DOMAINID1, DDS_SECS (2));
+
+  // Domain 1 revokes the identity of domain 2 when B expires, after about 4s
+  const ddsrt_mtime_t trevoke = ddsrt_mtime_add_duration (ddsrt_time_monotonic (), DDS_SECS (10));
+  CU_ASSERT_EQ_FATAL (test_authentication_plugin_take_msg (DDS_DOMAINID1, MESSAGE_KIND_REVOKE_IDENTITY, 0, 0, 0, trevoke, &msg), TAKE_MESSAGE_OK);
+  CU_ASSERT_EQ (msg->ridHandle, remote_identity);
+  test_authentication_plugin_release_msg (msg);
+
+  authentication_fini (true, true, (void * []) { grants[0], grants[1], perm_config, ca_a, ca_b, ca_b_renewed, id1_subj, id2_subj, id1, id2 }, 10);
+  remove_trusted_ca_dir (dir1, 2);
+  remove_trusted_ca_dir (dir2, 2);
+}
 
 /* Test communication for a non-secure participant with a secure participant that
    allows unauthenticated nodes in its governance configuration. Samples for a secured
