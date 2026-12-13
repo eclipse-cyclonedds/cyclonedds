@@ -571,3 +571,160 @@ bool ac_fnmatch(const char* pat, const char* str)
   }
 }
 
+// Partition patterns: a token is a literal character, "?", "*" or (in a permissions
+// document only) a character class
+enum ppat_kind { PPAT_LIT, PPAT_ANY, PPAT_STAR, PPAT_CLASS, PPAT_NONE };
+struct ppat_token {
+  enum ppat_kind kind;
+  char c;               // PPAT_LIT
+  const char *cls;      // PPAT_CLASS: first character after the "["
+};
+
+// Tokenizes a pattern, with "allow_class" set it uses the syntax of ac_fnmatch, else
+// that of the partition matching in DDSI ("*" and "?" are the only special characters).
+// A sequence of "*" and "?" is normalized to all "?" followed by a single "*" (if
+// there is any "*"), which doesn't change the set of matching strings.
+static bool ppat_class_matches (const struct ppat_token *t, char c)
+{
+  char *end;
+  return sequencematch (t->cls, c, &end) == SEQ_MATCH;
+}
+
+static struct ppat_token *ppat_tokenize (const char *pat, bool allow_class, size_t *ntokens)
+{
+  struct ppat_token *ts = ddsrt_malloc ((strlen (pat) + 1) * sizeof (*ts));
+  size_t n = 0;
+  while (*pat)
+  {
+    if (*pat == '*' || *pat == '?')
+    {
+      bool star = false;
+      for (; *pat == '*' || *pat == '?'; pat++)
+      {
+        if (*pat == '*')
+          star = true;
+        else
+          ts[n++] = (struct ppat_token) { .kind = PPAT_ANY };
+      }
+      if (star)
+        ts[n++] = (struct ppat_token) { .kind = PPAT_STAR };
+    }
+    else if (*pat == '[' && allow_class)
+    {
+      char *end;
+      if (sequencematch (pat + 1, 0, &end) == SEQ_ERR)
+      {
+        // ac_fnmatch fails on reaching an invalid class, i.e., it matches no character
+        ts[n++] = (struct ppat_token) { .kind = PPAT_NONE };
+        break;
+      }
+      ts[n] = (struct ppat_token) { .kind = PPAT_CLASS, .cls = pat + 1 };
+      // a class that matches no character at all can't match anything
+      bool empty = true;
+      for (int c = 1; c < 256 && empty; c++)
+        if (ppat_class_matches (&ts[n], (char) c))
+          empty = false;
+      if (empty)
+        ts[n].kind = PPAT_NONE;
+      n++;
+      pat = end;
+    }
+    else
+    {
+      ts[n++] = (struct ppat_token) { .kind = PPAT_LIT, .c = *pat++ };
+    }
+  }
+  *ntokens = n;
+  return ts;
+}
+
+// Whether there is a single character matching both rule token r and partition token p
+// (neither of which is "*"), errs on the side of "true" for a character class and "?"
+static bool ppat_char_intersects (const struct ppat_token *r, const struct ppat_token *p)
+{
+  if (r->kind == PPAT_NONE)
+    return false;
+  if (r->kind == PPAT_ANY || p->kind == PPAT_ANY)
+    return true;
+  assert (p->kind == PPAT_LIT);
+  return (r->kind == PPAT_LIT) ? (r->c == p->c) : ppat_class_matches (r, p->c);
+}
+
+// Whether all characters matching partition token p also match rule token r (neither
+// of which is "*"), errs on the side of "false" for a character class and "?"
+static bool ppat_char_covers (const struct ppat_token *r, const struct ppat_token *p)
+{
+  switch (r->kind)
+  {
+    case PPAT_ANY: return true;
+    case PPAT_LIT: return p->kind == PPAT_LIT && r->c == p->c;
+    case PPAT_CLASS: return p->kind == PPAT_LIT && ppat_class_matches (r, p->c);
+    default: return false;
+  }
+}
+
+enum ppat_op { PPAT_INTERSECTS, PPAT_CONTAINS };
+
+// Dynamic programming over the suffixes of the tokenized rule and partition patterns,
+// cur[j] (next[j]) is the result for rule suffix i (i+1) and partition suffix j.
+static bool ppat_eval (const char *rule_pat, const char *partition, enum ppat_op op)
+{
+  size_t n, m;
+  struct ppat_token *r = ppat_tokenize (rule_pat, true, &n);
+  struct ppat_token *p = ppat_tokenize (partition, false, &m);
+  bool *next = ddsrt_malloc ((m + 1) * sizeof (*next));
+  bool *cur = ddsrt_malloc ((m + 1) * sizeof (*cur));
+  for (size_t i = n + 1; i-- > 0; )
+  {
+    for (size_t j = m + 1; j-- > 0; )
+    {
+      const bool rstar = (i < n && r[i].kind == PPAT_STAR);
+      const bool pstar = (j < m && p[j].kind == PPAT_STAR);
+      bool res;
+      if (op == PPAT_INTERSECTS)
+      {
+        // some string matches both
+        res = (i == n && j == m);
+        if (rstar) // "*" matching nothing, or a character matched by p[j] and possibly more
+          res = res || next[j] || (j < m && !pstar && cur[j + 1]);
+        if (pstar) // "*" matching nothing, or a character matched by r[i] and possibly more
+          res = res || cur[j + 1] || (i < n && !rstar && r[i].kind != PPAT_NONE && next[j]);
+        if (i < n && j < m && !rstar && !pstar)
+          res = res || (ppat_char_intersects (&r[i], &p[j]) && next[j + 1]);
+      }
+      else
+      {
+        // all strings matching the partition match the rule
+        if (i == n)
+          res = (j == m);
+        else if (rstar) // "*" covering nothing, or p[j] and possibly more
+          res = next[j] || (j < m && cur[j + 1]);
+        else if (j == m)
+          res = false;
+        else if (pstar) // "*" matching nothing, or a first character that r[i] must cover whatever it is
+          res = r[i].kind == PPAT_ANY && cur[j + 1] && next[j];
+        else
+          res = ppat_char_covers (&r[i], &p[j]) && next[j + 1];
+      }
+      cur[j] = res;
+    }
+    bool *tmp = next; next = cur; cur = tmp;
+  }
+  const bool result = next[0];
+  ddsrt_free (cur);
+  ddsrt_free (next);
+  ddsrt_free (p);
+  ddsrt_free (r);
+  return result;
+}
+
+bool ac_partition_pattern_intersects (const char *rule_pat, const char *partition)
+{
+  return ppat_eval (rule_pat, partition, PPAT_INTERSECTS);
+}
+
+bool ac_partition_pattern_contains (const char *rule_pat, const char *partition)
+{
+  return ppat_eval (rule_pat, partition, PPAT_CONTAINS);
+}
+

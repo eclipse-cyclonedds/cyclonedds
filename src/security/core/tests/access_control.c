@@ -1151,6 +1151,17 @@ CU_Test(ddssec_access_control, partition)
     { PS("Q"), PS("", "x"), PS("", "x"), true },
     { PS("Q"), PS("", "x"), PS("x", "y"), true },
     { PS("Q"), PS("", "x"), PS("y"), false },
+
+    // wildcards in the partition QoS: denied if any matching partition is denied,
+    // allowed only if all matching partitions are allowed
+    { PS("Q"), PS("xy"), PS("x*"), true },
+    { PS("Q"), PS("xy"), PS("*"), true },
+    { PS("Q"), PS("xy"), PS("x?"), true },
+    { PS("Q"), PS("xy"), PS("y*"), false },
+    { PS("x?"), PS("*"), PS("x*"), true },
+    { PS("x?"), PS("*"), PS("x?"), false },
+    { PS("x*"), PS("*"), PS("xy*"), false },
+    { PS("??"), PS("*"), PS("*"), true },
 #undef PS
   };
   // The generated configuration has the allow rule comes first,

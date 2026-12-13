@@ -73,7 +73,7 @@ static remote_participant_access_rights *find_remote_rights_by_identity(dds_secu
 static DDS_Security_boolean domainid_within_sets(struct domain_id_set *domain, int domain_id);
 static DDS_Security_boolean is_topic_in_criteria(const struct criteria *criteria, const char *topic_name);
 static DDS_Security_boolean is_partition_qos_in_criteria(const struct criteria *criteria, const DDS_Security_PartitionQosPolicy *partitions, permission_rule_type rule_type) ddsrt_nonnull_all ddsrt_attribute_warn_unused_result;
-static DDS_Security_boolean is_partition_in_criteria(const struct criteria *criteria, const char *partition_name);
+static DDS_Security_boolean is_partition_in_criteria(const struct criteria *criteria, const char *partition_name, permission_rule_type rule_type);
 static struct domain_rule *find_domain_rule_in_governance(struct domain_rule *rule, int domain_id);
 static DDS_Security_boolean get_participant_sec_attributes(dds_security_access_control *instance, const DDS_Security_PermissionsHandle permissions_handle,
     DDS_Security_ParticipantSecurityAttributes *attributes, DDS_Security_SecurityException *ex);
@@ -1133,12 +1133,12 @@ is_partition_qos_in_criteria(
   {
     case ALLOW_RULE: // allow rules: all partitions must be allowed
       for (unsigned partition_index = 0; partition_index < partitionsToCheck->name._length; partition_index++)
-        if (!is_partition_in_criteria (criteria, partitionsToCheck->name._buffer[partition_index]))
+        if (!is_partition_in_criteria (criteria, partitionsToCheck->name._buffer[partition_index], rule_type))
           return false;
       return true;
     case DENY_RULE: // deny rules: some partitions disallowed
       for (unsigned partition_index = 0; partition_index < partitionsToCheck->name._length; partition_index++)
-        if (is_partition_in_criteria (criteria, partitionsToCheck->name._buffer[partition_index]))
+        if (is_partition_in_criteria (criteria, partitionsToCheck->name._buffer[partition_index], rule_type))
           return true;
       return false;
   }
@@ -1149,7 +1149,8 @@ is_partition_qos_in_criteria(
 static DDS_Security_boolean
 is_partition_in_criteria (
     const struct criteria *criteria,
-    const char *partition_name)
+    const char *partition_name,
+    permission_rule_type rule_type)
 {
   struct partitions *current_partitions;
   struct string_value *current_partition;
@@ -1157,19 +1158,15 @@ is_partition_in_criteria (
   if (criteria == NULL || partition_name == NULL)
     return false;
 
-  // FIXME: the spec is wrong in requiring "fnmatch" because of wildcards in partitions
+  // The spec requires "fnmatch", but that is wrong because partitions in the QoS may contain
+  // wildcards as well. With fnmatch, "allow ?" and "read/write *" would match (because "*" is a
+  // single character and hence matches the pattern "?"), even though "*" matches partition names
+  // that do not consist of a single character, and "deny x" and "read/write *" wouldn't match.
   //
-  // (naturally without specifying what options to use for "fnmatch" even though the spec it refers
-  // to for fnmatch has options ...)
-  //
-  // To match an allow rule, the set of partitions spanned by the partition set of the reader/writer
-  // should be fully contained in the set of partitions spanned by the set in the rule, but with
-  // fnmatch, "allow ?" and "read/write *" match (because "*" is a single character and hence matches
-  // the pattern "?", but it clearly can result in matching partition names that do not consist of a
-  // single character.
-  //
-  // Deny rules are similar: instead of "contained in" what matters is that the intersection of the
-  // two sets must be empty, or it must be denied.
+  // So instead: to match an allow rule, the set of partitions spanned by the partition of the
+  // reader/writer must be fully contained in the set of partitions spanned by the rule, and to match
+  // a deny rule, the intersection of the two sets must be non-empty. For partition names without
+  // wildcards, both are equivalent to fnmatch.
 
   current_partitions = (struct partitions *) criteria->partitions;
   while (current_partitions != NULL)
@@ -1178,7 +1175,8 @@ is_partition_in_criteria (
     while (current_partition != NULL)
     {
       // empty partition string in permission document comes out as a null pointer
-      if (ac_fnmatch (current_partition->value ? current_partition->value : "", partition_name))
+      const char *rule_partition = current_partition->value ? current_partition->value : "";
+      if (rule_type == ALLOW_RULE ? ac_partition_pattern_contains (rule_partition, partition_name) : ac_partition_pattern_intersects (rule_partition, partition_name))
         return true;
       current_partition = (struct string_value *)current_partition->node.next;
     }
