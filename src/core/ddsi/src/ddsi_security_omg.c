@@ -3520,6 +3520,7 @@ static bool ddsi_omg_security_decode_rtps_message (struct ddsi_proxy_participant
     }
     *dst_buf = plain_buffer._buffer;
     *dst_len = plain_buffer._length;
+    break;
   }
   ddsrt_mutex_unlock (&proxypp->sec_attr->lock);
   if (*dst_buf == NULL)
