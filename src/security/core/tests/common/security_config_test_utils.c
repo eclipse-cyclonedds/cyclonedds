@@ -151,30 +151,8 @@ static char * get_xml_datetime(dds_time_t t, char * buf, size_t len)
   return buf;
 }
 
-static char * smime_sign(char * ca_cert_path, char * ca_priv_key_path, const char * data)
+static char * smime_sign_cert_key (X509 *ca_cert, EVP_PKEY *ca_priv_key, const char * data)
 {
-  dds_openssl_init ();
-
-  // Read CA certificate
-  BIO *ca_cert_bio = BIO_new (BIO_s_file ());
-  if (BIO_read_filename (ca_cert_bio, ca_cert_path) <= 0)
-  {
-      printf ("Error reading CA certificate file %s\n", ca_cert_path);
-      CU_FAIL_FATAL ("error reading CA certificate");
-  }
-
-  // Read CA private key
-  BIO *ca_priv_key_bio = BIO_new (BIO_s_file ());
-  if (BIO_read_filename (ca_priv_key_bio, ca_priv_key_path) <= 0)
-  {
-      printf ("Error reading CA private key file %s\n", ca_priv_key_path);
-      CU_FAIL_FATAL ("error reading CA private key");
-  }
-
-  // Create Openssl certificate and private key from the BIO's
-  X509 *ca_cert = PEM_read_bio_X509_AUX (ca_cert_bio, NULL, NULL, NULL);
-  EVP_PKEY* ca_priv_key = PEM_read_bio_PrivateKey (ca_priv_key_bio, NULL, 0, NULL);
-
   // Read the data
   BIO *data_bio = BIO_new (BIO_s_mem ());
   if (BIO_puts (data_bio, data) <= 0) {
@@ -206,11 +184,57 @@ static char * smime_sign(char * ca_cert_path, char * ca_priv_key_path, const cha
   BIO_free (output_bio);
   PKCS7_free (signed_data);
   BIO_free (data_bio);
+  return output;
+}
+
+static char * smime_sign(char * ca_cert_path, char * ca_priv_key_path, const char * data)
+{
+  dds_openssl_init ();
+
+  // Read CA certificate
+  BIO *ca_cert_bio = BIO_new (BIO_s_file ());
+  if (BIO_read_filename (ca_cert_bio, ca_cert_path) <= 0)
+  {
+      printf ("Error reading CA certificate file %s\n", ca_cert_path);
+      CU_FAIL_FATAL ("error reading CA certificate");
+  }
+
+  // Read CA private key
+  BIO *ca_priv_key_bio = BIO_new (BIO_s_file ());
+  if (BIO_read_filename (ca_priv_key_bio, ca_priv_key_path) <= 0)
+  {
+      printf ("Error reading CA private key file %s\n", ca_priv_key_path);
+      CU_FAIL_FATAL ("error reading CA private key");
+  }
+
+  // Create Openssl certificate and private key from the BIO's
+  X509 *ca_cert = PEM_read_bio_X509_AUX (ca_cert_bio, NULL, NULL, NULL);
+  EVP_PKEY* ca_priv_key = PEM_read_bio_PrivateKey (ca_priv_key_bio, NULL, 0, NULL);
+
+  char *output = smime_sign_cert_key (ca_cert, ca_priv_key, data);
+
   EVP_PKEY_free (ca_priv_key);
   X509_free (ca_cert);
   BIO_free (ca_priv_key_bio);
   BIO_free (ca_cert_bio);
 
+  return output;
+}
+
+char *smime_sign_with_ca (const char *data, void *arg)
+{
+  const struct smime_signer_ca *signer = arg;
+  dds_openssl_init ();
+  BIO *ca_cert_bio = BIO_new_mem_buf (signer->ca_cert, -1);
+  BIO *ca_priv_key_bio = BIO_new_mem_buf (signer->ca_priv_key, -1);
+  X509 *ca_cert = PEM_read_bio_X509 (ca_cert_bio, NULL, NULL, NULL);
+  EVP_PKEY *ca_priv_key = PEM_read_bio_PrivateKey (ca_priv_key_bio, NULL, NULL, NULL);
+  CU_ASSERT_FATAL (ca_cert != NULL && ca_priv_key != NULL);
+  char *output = smime_sign_cert_key (ca_cert, ca_priv_key, data);
+  EVP_PKEY_free (ca_priv_key);
+  X509_free (ca_cert);
+  BIO_free (ca_priv_key_bio);
+  BIO_free (ca_cert_bio);
   return output;
 }
 

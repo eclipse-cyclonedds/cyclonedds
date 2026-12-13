@@ -295,6 +295,42 @@ static bool PKCS7_document_from_data(const char *data, size_t len, PKCS7 **p7, B
   return true;
 }
 
+bool ac_X509_certificate_check_validity(const X509 *cert, DDS_Security_SecurityException *ex)
+{
+  if (X509_cmp_current_time (X509_get0_notBefore (cert)) >= 0)
+  {
+    DDS_Security_Exception_set(ex, DDS_ACCESS_CONTROL_PLUGIN_CONTEXT, DDS_SECURITY_ERR_CERT_STARTDATE_IN_FUTURE_CODE, 0, DDS_SECURITY_ERR_CERT_STARTDATE_IN_FUTURE_MESSAGE);
+    return false;
+  }
+  if (X509_cmp_current_time (X509_get0_notAfter (cert)) <= 0)
+  {
+    DDS_Security_Exception_set(ex, DDS_ACCESS_CONTROL_PLUGIN_CONTEXT, DDS_SECURITY_ERR_CERT_EXPIRED_CODE, 0, DDS_SECURITY_ERR_CERT_EXPIRED_MESSAGE);
+    return false;
+  }
+  return true;
+}
+
+dds_time_t ac_X509_certificate_expiry(const X509 *cert)
+{
+  // Certificate times are in whole seconds, so take the difference with the current time
+  // rounded down to a second: otherwise the result is up to 1s too late and depends on
+  // when it is computed
+  int days = 0, seconds = 0;
+  const int64_t now = dds_time () / DDS_NSECS_IN_SEC;
+  ASN1_TIME *asn1_now = ASN1_TIME_set (NULL, (time_t) now);
+  const int ok = (asn1_now != NULL) && ASN1_TIME_diff (&days, &seconds, asn1_now, X509_get0_notAfter (cert)) == 1;
+  ASN1_TIME_free (asn1_now);
+  if (!ok)
+    return DDS_TIME_INVALID;
+  const int64_t expiry = now + (int64_t) days * 86400 + seconds;
+  if (expiry <= now)
+    return now * DDS_NSECS_IN_SEC;
+  else if (expiry >= INT64_MAX / DDS_NSECS_IN_SEC)
+    return DDS_NEVER;
+  else
+    return expiry * DDS_NSECS_IN_SEC;
+}
+
 static bool PKCS7_document_verify(PKCS7 *p7, X509 *cert, BIO *inbio, BIO **outbio, DDS_Security_SecurityException *ex)
 {
   bool result = false;
@@ -304,6 +340,14 @@ static bool PKCS7_document_verify(PKCS7 *p7, X509 *cert, BIO *inbio, BIO **outbi
   assert(cert);
   assert(inbio);
   assert(outbio);
+
+  // The document is signed by the permissions CA itself, which is trusted without
+  // building a chain (PKCS7_NOVERIFY), so its validity period must be checked here
+  if (!ac_X509_certificate_check_validity(cert, ex))
+  {
+    *outbio = NULL;
+    return false;
+  }
 
   if ((*outbio = BIO_new(BIO_s_mem())) == NULL)
     DDS_Security_Exception_set_with_openssl_error(ex, DDS_ACCESS_CONTROL_PLUGIN_CONTEXT, DDS_SECURITY_ERR_ALLOCATION_FAILED_CODE, 0, DDS_SECURITY_ERR_ALLOCATION_FAILED_MESSAGE ": ");

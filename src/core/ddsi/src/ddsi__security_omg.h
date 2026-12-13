@@ -188,6 +188,25 @@ bool ddsi_omg_proxy_participant_is_secure (const struct ddsi_proxy_participant *
  */
 dds_return_t ddsi_omg_security_check_create_participant (struct ddsi_participant *pp, uint32_t domain_id);
 
+/**
+ * @brief Marks the start of registering a participant with the security plugins.
+ * @component security_entity
+ *
+ * An identity or permissions handle revoked by the plugins before all registrations have
+ * ended is revoked again afterwards, when the participant using it can be found.
+ *
+ * @param[in] gv  The domain.
+ */
+void ddsi_omg_security_registration_begin (struct ddsi_domaingv *gv);
+
+/**
+ * @brief Marks the end of registering a participant with the security plugins.
+ * @component security_entity
+ *
+ * @param[in] gv  The domain.
+ */
+void ddsi_omg_security_registration_end (struct ddsi_domaingv *gv);
+
 /** @component security_entity */
 void ddsi_omg_security_participant_set_initialized (struct ddsi_participant *pp);
 

@@ -31,6 +31,7 @@ function(add_wrapper libname linklibs)
         init_test_${libname}_init_error finalize_test_${libname}_init_error)
     elseif(libname STREQUAL access_control)
       set_property(GLOBAL APPEND PROPERTY dds_security_${libname}_wrapper_symbols
+        init_test_${libname}_wrapped_no_listener
         init_test_${libname}_local_participant_not_allowed
         init_test_${libname}_local_topic_not_allowed
         init_test_${libname}_local_writer_not_allowed

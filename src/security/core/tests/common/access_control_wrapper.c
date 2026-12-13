@@ -75,7 +75,23 @@ struct dds_security_access_control_impl {
   ddsrt_mutex_t returns_log_lock;
   struct ddsrt_circlist returns_log;
   bool invalid_return;
+  bool no_listener;
 };
+
+static dds_time_t check_local_until, check_remote_until;
+
+void test_access_control_set_check_delay(dds_time_t local_until, dds_time_t remote_until)
+{
+  check_local_until = local_until;
+  check_remote_until = remote_until;
+}
+
+static void delay_until(dds_time_t until)
+{
+  const dds_time_t now = dds_time ();
+  if (now < until)
+    dds_sleepfor (until - now);
+}
 
 
 static void init_returns_log(struct dds_security_access_control_impl *impl)
@@ -232,7 +248,12 @@ static DDS_Security_boolean check_create_participant(
       }
       /* fall through */
     case PLUGIN_MODE_WRAPPED:
-      return impl->instance->check_create_participant(impl->instance, permissions_handle, domain_id, participant_qos, ex);
+      {
+        const DDS_Security_boolean allowed = impl->instance->check_create_participant(impl->instance, permissions_handle, domain_id, participant_qos, ex);
+        if (allowed)
+          delay_until (check_local_until);
+        return allowed;
+      }
 
     default:
       return true;
@@ -384,7 +405,12 @@ static DDS_Security_boolean check_remote_participant(
       }
       /* fall through */
     case PLUGIN_MODE_WRAPPED:
-      return impl->instance->check_remote_participant(impl->instance, permissions_handle, domain_id, participant_data, ex);
+      {
+        const DDS_Security_boolean allowed = impl->instance->check_remote_participant(impl->instance, permissions_handle, domain_id, participant_data, ex);
+        if (allowed)
+          delay_until (check_remote_until);
+        return allowed;
+      }
 
     default:
       return true;
@@ -619,6 +645,8 @@ static DDS_Security_boolean set_listener(
   {
     case PLUGIN_MODE_WRAPPED:
     case PLUGIN_MODE_NOT_ALLOWED:
+      if (impl->no_listener)
+        return true;
       return impl->instance->set_listener (impl->instance, listener, ex);
 
     default:
@@ -923,6 +951,14 @@ int init_test_access_control_wrapped(const char *argument, void **context, struc
   init_returns_log (impl);
   *context = impl;
   return DDS_SECURITY_SUCCESS;
+}
+
+int init_test_access_control_wrapped_no_listener(const char *argument, void **context, struct ddsi_domaingv *gv)
+{
+  const int ret = init_test_access_control_wrapped (argument, context, gv);
+  if (ret == DDS_SECURITY_SUCCESS)
+    ((struct dds_security_access_control_impl *) *context)->no_listener = true;
+  return ret;
 }
 
 int finalize_test_access_control_wrapped(void *context)

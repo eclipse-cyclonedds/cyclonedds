@@ -29,6 +29,8 @@ bool ac_X509_certificate_from_data(const char *data, int len, X509 **x509Cert, D
 char *ac_get_certificate_subject_name(X509 *cert, DDS_Security_SecurityException *ex);
 bool ac_PKCS7_document_check(const char *data, size_t len, X509 *cert, char **document, DDS_Security_SecurityException *ex);
 SECURITY_EXPORT bool ac_check_subjects_are_equal(const char *permissions_sn, const char *identity_sn);
+bool ac_X509_certificate_check_validity(const X509 *cert, DDS_Security_SecurityException *ex);
+dds_time_t ac_X509_certificate_expiry(const X509 *cert);
 
 /* Whether some partition name matches both the pattern rule_pat (from a permissions
    document, using the syntax of ac_fnmatch) and the partition (from a partition QoS,
