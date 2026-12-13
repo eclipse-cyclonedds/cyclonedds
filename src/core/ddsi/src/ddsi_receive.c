@@ -3143,6 +3143,17 @@ static int handle_submsg_sequence
       }
       case DDSI_RTPS_SMID_INFO_SRC: {
         if ((vr = validate_InfoSRC (&sm->infosrc, submsg_size, byteswap)) == VR_ACCEPT) {
+          if (rst->rtps_encoded)
+          {
+            // The RTPS protection authenticates the sender in the RTPS header, an INFO_SRC
+            // inside the protected message (the plugin includes one) must not change that
+            const ddsi_guid_prefix_t infosrc_prefix = ddsi_ntoh_guid_prefix (sm->infosrc.guid_prefix);
+            if (!ddsi_guid_prefix_eq (&infosrc_prefix, src_prefix))
+            {
+              vr = VR_MALFORMED;
+              break;
+            }
+          }
           rst = rst_cow_if_needed (&rst_live, rmsg, rst);
           handle_InfoSRC (rst, &sm->infosrc);
         }
