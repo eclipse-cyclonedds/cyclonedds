@@ -432,6 +432,9 @@ register_matched_remote_participant(
       }
       key_material->local_P2P_key_material->receiver_specific_key_id = ddsrt_atomic_inc32_ov(&implementation->next_key_id);
     }
+    /* the remote participant crypto is shared by all local participants it is matched
+       with, release the reference taken when it was registered with another one */
+    CRYPTO_OBJECT_RELEASE(rmt_pp_crypto->session);
     rmt_pp_crypto->session = (session_key_material *)CRYPTO_OBJECT_KEEP(loc_pp_crypto->session);
 
     crypto_local_participant_add_keymat(loc_pp_crypto, key_material);
