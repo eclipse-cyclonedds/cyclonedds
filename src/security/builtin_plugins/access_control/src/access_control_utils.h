@@ -28,7 +28,7 @@ bool ac_X509_certificate_read(const char *data, X509 **x509Cert, DDS_Security_Se
 bool ac_X509_certificate_from_data(const char *data, int len, X509 **x509Cert, DDS_Security_SecurityException *ex);
 char *ac_get_certificate_subject_name(X509 *cert, DDS_Security_SecurityException *ex);
 bool ac_PKCS7_document_check(const char *data, size_t len, X509 *cert, char **document, DDS_Security_SecurityException *ex);
-bool ac_check_subjects_are_equal(const char *permissions_sn, const char *identity_sn);
+SECURITY_EXPORT bool ac_check_subjects_are_equal(const char *permissions_sn, const char *identity_sn);
 size_t ac_regular_file_size(const char *filename);
 SECURITY_EXPORT bool ac_fnmatch(const char* pattern, const char* string);
 
