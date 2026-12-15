@@ -19,6 +19,7 @@
 #include "dds/ddsrt/heap.h"
 #include "dds/ddsrt/io.h"
 #include "dds/ddsrt/process.h"
+#include "dds/ddsrt/string.h"
 #include "test_util.h"
 
 
@@ -185,7 +186,9 @@ CU_Test(ddsc_participant, create_with_conf_no_env) {
     CU_ASSERT_EQ_FATAL (status, DDS_RETCODE_OK);
     status = test_save_envvar (&saved_max_participants, "MAX_PARTICIPANTS");
     CU_ASSERT_EQ_FATAL (status, DDS_RETCODE_OK);
-    char *config = test_config_from_env (CONFIG_ENV_SIMPLE_UDP, valid_domain);
+    // Only inherit CYCLONEDDS_URI when it selects fakeudp: anything else, such
+    // as an interface selection, may conflict with the config file under test
+    char *config = test_config_inherits_fakeudp () ? test_config_from_env (CONFIG_ENV_SIMPLE_UDP, valid_domain) : ddsrt_strdup (CONFIG_ENV_SIMPLE_UDP);
     status = ddsrt_setenv("CYCLONEDDS_URI", config);
     ddsrt_free (config);
     if (status == DDS_RETCODE_OK)
