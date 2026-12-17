@@ -1008,7 +1008,8 @@ static int defrag_try_merge_with_succ (const struct ddsi_defrag *defrag, struct 
 
     node->last->nextfrag = succ->first;
     node->last = succ->last;
-    node->maxp1 = succ_maxp1;
+    if (succ_maxp1 > node->maxp1)
+      node->maxp1 = succ_maxp1;
 
     /* if the new fragment contains data beyond succ it may even
        allow merging with succ-succ */
