@@ -378,6 +378,8 @@ set_remote_datawriter_crypto_tokens(
     return false;
   }
 
+  memset(remote_key_mat, 0, sizeof(remote_key_mat));
+
   for (i = 0; result && (i < tokens->_length); i++)
   {
     const DDS_Security_OctetSeq *tdata = &tokens->_buffer[i].binary_properties._buffer[0].value;
