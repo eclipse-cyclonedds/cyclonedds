@@ -45,7 +45,7 @@ int LLVMFuzzerTestOneInput(
     struct ddsi_domaingv gv;
 
     if (!size)
-        return EXIT_FAILURE;
+        return 0;
 
     ddsi_iid_init();
     ddsi_thread_states_init();
@@ -60,7 +60,7 @@ int LLVMFuzzerTestOneInput(
     char *str = NULL;
 
     if ((str = (char *)ddsrt_malloc_s(size + 1)) == NULL)
-        return EXIT_FAILURE;
+        return 0;
 
     memcpy(str, data, size);
     str[size] = '\0';
@@ -68,10 +68,10 @@ int LLVMFuzzerTestOneInput(
     if ((cfgst = ddsi_config_init(str, &gv.config, 0)) == NULL)
     {
         ddsrt_free(str);
-        return EXIT_FAILURE;
+        return 0;
     }
 
     ddsrt_free(str);
     ddsi_config_fini(cfgst);
-    return EXIT_SUCCESS;
+    return 0;
 }
