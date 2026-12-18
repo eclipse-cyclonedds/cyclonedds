@@ -2138,7 +2138,7 @@ static const struct piddesc piddesc_eclipse[] = {
 #ifdef DDS_HAS_TOPIC_DISCOVERY
   PP  (CYCLONE_TOPIC_GUID,               topic_guid, XG),
 #endif
-  PP  (ADLINK_PARTICIPANT_VERSION_INFO,  adlink_participant_version_info, Xux5, XS),
+  PP  (CYCLONE_VERSION_INFO,             cyclone_version_info, Xox2, Xox2, Xu, Xox2, Xox2, Xox2, Xox2, Xox2, Xox2, XS),
   PP  (CYCLONE_RECEIVE_BUFFER_SIZE,      cyclone_receive_buffer_size, Xu),
   PP  (CYCLONE_REQUESTS_KEYHASH,         cyclone_requests_keyhash, Xb),
   PP  (CYCLONE_REDUNDANT_NETWORKING,     cyclone_redundant_networking, Xb),
@@ -2151,7 +2151,6 @@ static const struct piddesc piddesc_adlink[] = {
   QP  (ADLINK_READER_LIFESPAN,           reader_lifespan, Xb, XD),
   QP  (ADLINK_WRITER_DATA_LIFECYCLE,     writer_data_lifecycle, Xb),
   QP  (ADLINK_READER_DATA_LIFECYCLE,     reader_data_lifecycle, XDx2),
-  PP  (ADLINK_PARTICIPANT_VERSION_INFO,  adlink_participant_version_info, Xux5, XS),
   { DDSI_PID_SENTINEL, 0, 0, NULL, 0, 0, { .desc = { XSTOP } }, 0 }
 };
 
@@ -3991,4 +3990,35 @@ size_t ddsi_plist_print_generic (char *buf, size_t bufsize, const void *src, con
   if (desc != NULL)
     (void) print_generic (&buf, &bufsize, src, 0, desc);
   return bufsize_in - bufsize;
+}
+
+static int hexdigit_value (char c)
+{
+  if (c >= '0' && c <= '9')
+    return c - '0';
+  else if (c >= 'a' && c <= 'f')
+    return c - 'a' + 10;
+  else if (c >= 'A' && c <= 'F')
+    return c - 'A' + 10;
+  else
+    return -1;
+}
+
+void ddsi_cyclone_version_info_set_version (ddsi_cyclone_version_info_t *vi, unsigned major, unsigned minor, unsigned patch, const char *git_hash)
+{
+  vi->major = (uint8_t) (major > UINT8_MAX ? UINT8_MAX : major);
+  vi->minor = (uint8_t) (minor > UINT8_MAX ? UINT8_MAX : minor);
+  vi->patch = (uint8_t) (patch > UINT8_MAX ? UINT8_MAX : patch);
+  vi->revision = 0;
+  memset (vi->commit, 0, sizeof (vi->commit));
+  uint8_t commit[DDSI_CYCLONE_VERSION_INFO_COMMIT_SIZE];
+  for (size_t i = 0; i < sizeof (commit); i++)
+  {
+    const int hi = hexdigit_value (git_hash[2 * i]);
+    const int lo = (hi < 0) ? -1 : hexdigit_value (git_hash[2 * i + 1]);
+    if (hi < 0 || lo < 0)
+      return;
+    commit[i] = (uint8_t) (16 * hi + lo);
+  }
+  memcpy (vi->commit, commit, sizeof (vi->commit));
 }

@@ -9,6 +9,7 @@
 // SPDX-License-Identifier: EPL-2.0 OR BSD-3-Clause
 
 #include "CUnit/Test.h"
+#include "dds/version.h"
 #include "dds/ddsrt/cdtors.h"
 #include "dds/ddsrt/heap.h"
 #include "dds/ddsrt/endian.h"
@@ -329,7 +330,7 @@ static void ddsi_plist_leasedur_new_proxypp_impl (bool include_lease_duration, b
     HDR (DDSI_PID_PARTICIPANT_LEASE_DURATION, 8),   SER32BE (3), SER32BE (0x12345679),
   };
   const unsigned char pkt_version_info[] = {
-    HDR (DDSI_PID_ADLINK_PARTICIPANT_VERSION_INFO, 28),
+    HDR (DDSI_PID_CYCLONE_VERSION_INFO, 28),
     SER32BE (0), SER32BE ((uint32_t) tc->version_flags), SER32BE (0), SER32BE (0), SER32BE (0),
     SER32BE (1), 0,0,0,0 /* empty internals string */
   };
@@ -453,8 +454,33 @@ CU_Test (ddsi_plist, spdp_type_consistency_default, .init = setup_and_start, .fi
   ddsrt_mutex_unlock (&pp->e.lock);
   ddsi_thread_state_asleep (thrst);
   CU_ASSERT_FATAL (decoded);
-  CU_ASSERT ((plist.present & PP_ADLINK_PARTICIPANT_VERSION_INFO) &&
-             (plist.adlink_participant_version_info.flags & DDSI_CYCLONE_FL_DISCOVERY_TCE_DISALLOW));
+  CU_ASSERT ((plist.present & PP_CYCLONE_VERSION_INFO) &&
+             (plist.cyclone_version_info.flags & DDSI_CYCLONE_FL_DISCOVERY_TCE_DISALLOW));
+  ddsi_plist_fini (&plist);
+}
+
+CU_Test (ddsi_plist, spdp_version_info, .init = setup_and_start, .fini = stop_and_teardown)
+{
+  const ddsi_guid_t guid = create_local_participant ();
+  struct ddsi_thread_state * const thrst = ddsi_lookup_thread_state ();
+  ddsi_thread_state_awake (thrst, &gv);
+  struct ddsi_participant *pp = ddsi_entidx_lookup_participant_guid (gv.entity_index, &guid);
+  CU_ASSERT_NEQ_FATAL (pp, NULL);
+  ddsi_plist_t plist;
+  ddsrt_mutex_lock (&pp->e.lock);
+  const bool decoded = pp->spdp_serdata && ddsi_serdata_to_sample (pp->spdp_serdata, &plist, NULL, NULL);
+  ddsrt_mutex_unlock (&pp->e.lock);
+  ddsi_thread_state_asleep (thrst);
+  CU_ASSERT_FATAL (decoded);
+  CU_ASSERT_FATAL (plist.present & PP_CYCLONE_VERSION_INFO);
+  ddsi_cyclone_version_info_t exp;
+  ddsi_cyclone_version_info_set_version (&exp, DDS_VERSION_MAJOR, DDS_VERSION_MINOR, DDS_VERSION_PATCH, DDS_GIT_HASH);
+  const ddsi_cyclone_version_info_t *vi = &plist.cyclone_version_info;
+  CU_ASSERT_EQ (vi->major, DDS_VERSION_MAJOR);
+  CU_ASSERT_EQ (vi->minor, DDS_VERSION_MINOR);
+  CU_ASSERT_EQ (vi->patch, DDS_VERSION_PATCH);
+  CU_ASSERT_EQ (vi->revision, 0);
+  CU_ASSERT_EQ (memcmp (vi->commit, exp.commit, sizeof (vi->commit)), 0);
   ddsi_plist_fini (&plist);
 }
 
@@ -622,7 +648,7 @@ CU_Test (ddsi_plist, type_consistency_discovery)
   const struct reader_discovery_case cases[] = {
     legacy_reader,
     { DDSI_VENDORID_MINOR_ECLIPSE, 0, -1, false, true },
-    { DDSI_VENDORID_MINOR_ECLIPSE, DDSI_ADLINK_FL_PTBES_FIXED_0, -1, false, true },
+    { DDSI_VENDORID_MINOR_ECLIPSE, 1 << 2, -1, false, true }, /* a flag older versions set */
     { DDSI_VENDORID_MINOR_ECLIPSE, current, -1, false, false },
     { DDSI_VENDORID_MINOR_ADLINK_LITE, 0, -1, false, false },
     { DDSI_VENDORID_MINOR_RTI, -1, -1, false, false },

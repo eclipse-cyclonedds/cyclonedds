@@ -148,20 +148,20 @@ void ddsi_get_participant_builtin_topic_data (const struct ddsi_participant *pp,
     locators_add_one (&meta_mc, &gv->loc_meta_mc, DDSI_LOCATOR_PORT_INVALID);
   }
 
-  /* Add Adlink specific version information */
+  /* Add Cyclone version information */
   {
-    dst->present |= PP_ADLINK_PARTICIPANT_VERSION_INFO;
-    memset (&dst->adlink_participant_version_info, 0, sizeof (dst->adlink_participant_version_info));
-    dst->adlink_participant_version_info.version = 0;
-    dst->adlink_participant_version_info.flags = DDSI_CYCLONE_FL_DISCOVERY_TCE_DISALLOW;
+    dst->present |= PP_CYCLONE_VERSION_INFO;
+    memset (&dst->cyclone_version_info, 0, sizeof (dst->cyclone_version_info));
+    ddsi_cyclone_version_info_set_version (&dst->cyclone_version_info, DDS_VERSION_MAJOR, DDS_VERSION_MINOR, DDS_VERSION_PATCH, DDS_GIT_HASH);
+    dst->cyclone_version_info.flags = DDSI_CYCLONE_FL_DISCOVERY_TCE_DISALLOW;
 #if DDSRT_HAVE_GETHOSTNAME
     if (ddsrt_gethostname(node, sizeof(node)-1) < 0)
 #endif
       (void) ddsrt_strlcpy (node, "unknown", sizeof (node));
     size = strlen(node) + strlen(DDS_VERSION) + strlen(DDS_HOST_NAME) + strlen(DDS_TARGET_NAME) + 4; // + '///' + '\0';
-    dst->adlink_participant_version_info.internals = ddsrt_malloc(size);
-    (void) snprintf(dst->adlink_participant_version_info.internals, size, "%s/%s/%s/%s", node, DDS_VERSION, DDS_HOST_NAME, DDS_TARGET_NAME);
-    ETRACE (pp, "ddsi_spdp_write("PGUIDFMT") - internals: %s\n", PGUID (pp->e.guid), dst->adlink_participant_version_info.internals);
+    dst->cyclone_version_info.internals = ddsrt_malloc(size);
+    (void) snprintf(dst->cyclone_version_info.internals, size, "%s/%s/%s/%s", node, DDS_VERSION, DDS_HOST_NAME, DDS_TARGET_NAME);
+    ETRACE (pp, "ddsi_spdp_write("PGUIDFMT") - internals: %s\n", PGUID (pp->e.guid), dst->cyclone_version_info.internals);
   }
 
   /* Add Cyclone specific information */
@@ -603,15 +603,14 @@ static enum handle_spdp_result handle_spdp_alive (const struct ddsi_receiver_sta
   const uint32_t builtin_endpoint_set = get_builtin_endpoint_set (rst, datap, is_secure);
   GVLOGDISC ("SPDP ST0 "PGUIDFMT" bes %"PRIx32"%s NEW", PGUID (datap->participant_guid), builtin_endpoint_set, is_secure ? " (secure)" : "");
 
-  if (datap->present & PP_ADLINK_PARTICIPANT_VERSION_INFO)
+  if (datap->present & PP_CYCLONE_VERSION_INFO)
   {
-    GVLOGDISC (" (0x%08"PRIx32"-0x%08"PRIx32"-0x%08"PRIx32"-0x%08"PRIx32"-0x%08"PRIx32" %s)",
-               datap->adlink_participant_version_info.version,
-               datap->adlink_participant_version_info.flags,
-               datap->adlink_participant_version_info.unused[0],
-               datap->adlink_participant_version_info.unused[1],
-               datap->adlink_participant_version_info.unused[2],
-               datap->adlink_participant_version_info.internals);
+    const ddsi_cyclone_version_info_t *vi = &datap->cyclone_version_info;
+    char commit[2 * DDSI_CYCLONE_VERSION_INFO_COMMIT_SIZE + 1];
+    for (size_t i = 0; i < DDSI_CYCLONE_VERSION_INFO_COMMIT_SIZE; i++)
+      (void) snprintf (commit + 2 * i, 3, "%02x", vi->commit[i]);
+    GVLOGDISC (" (%u.%u.%u.%u-0x%08"PRIx32"-%s %s)",
+               vi->major, vi->minor, vi->patch, vi->revision, vi->flags, commit, vi->internals);
   }
 
   /* Can't do "mergein_missing" because of constness of *datap */

@@ -93,13 +93,22 @@ typedef struct ddsi_reader_favours_ssm {
 #endif /* DDSRT_HAVE_SSM */
 
 
-typedef struct ddsi_adlink_participant_version_info
+/* Participant version information (vendor-specific, sent in SPDP only).  The
+   layout on the wire is the same as that of older versions, which had a uint32_t
+   "version" field (always 0) instead of the four version numbers and an unused
+   uint32_t[3] (always 0) instead of the commit, so all-zero means unknown. */
+#define DDSI_CYCLONE_VERSION_INFO_COMMIT_SIZE 12
+
+typedef struct ddsi_cyclone_version_info
 {
-  uint32_t version;
+  uint8_t major;
+  uint8_t minor;
+  uint8_t patch;
+  uint8_t revision;
   uint32_t flags;
-  uint32_t unused[3];
+  uint8_t commit[DDSI_CYCLONE_VERSION_INFO_COMMIT_SIZE]; /* leading bytes of the git commit hash */
   char *internals;
-} ddsi_adlink_participant_version_info_t;
+} ddsi_cyclone_version_info_t;
 
 typedef struct ddsi_plist {
   uint64_t present;
@@ -132,7 +141,7 @@ typedef struct ddsi_plist {
   /* int type_max_size_serialized; */
   ddsi_keyhash_t keyhash;
   uint32_t statusinfo;
-  ddsi_adlink_participant_version_info_t adlink_participant_version_info;
+  ddsi_cyclone_version_info_t cyclone_version_info;
 #ifdef DDS_HAS_SECURITY
   ddsi_token_t identity_token;
   ddsi_token_t permissions_token;

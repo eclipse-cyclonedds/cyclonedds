@@ -51,7 +51,7 @@ struct ddsi_xmsg;
 #define PP_STATUSINFO                           ((uint64_t)1 << 22)
 #define PP_ORIGINAL_WRITER_INFO                 ((uint64_t)1 << 23)
 #define PP_ENDPOINT_GUID                        ((uint64_t)1 << 24)
-#define PP_ADLINK_PARTICIPANT_VERSION_INFO      ((uint64_t)1 << 26)
+#define PP_CYCLONE_VERSION_INFO                 ((uint64_t)1 << 26)
 #define PP_ADLINK_TYPE_DESCRIPTION              ((uint64_t)1 << 27)
 // ((uint64_t)1 << 28) is available
 #ifdef DDSRT_HAVE_SSM
@@ -77,17 +77,10 @@ struct ddsi_xmsg;
 #define PP_INCOMPATIBLE                         ((uint64_t)1 << 63)
 
 
-#define DDSI_ADLINK_PARTICIPANT_VERSION_INFO_FIXED_CDRSIZE (24)
+#define DDSI_CYCLONE_VERSION_INFO_FIXED_CDRSIZE (24)
 
-#define DDSI_ADLINK_FL_KERNEL_SEQUENCE_NUMBER     (1u << 0)
-#define DDSI_ADLINK_FL_DISCOVERY_INCLUDES_GID     (1u << 1)
-#define DDSI_ADLINK_FL_PTBES_FIXED_0              (1u << 2)
-#define DDSI_ADLINK_FL_DDSI2_PARTICIPANT_FLAG     (1u << 3)
-#define DDSI_ADLINK_FL_PARTICIPANT_IS_DDSI2       (1u << 4)
-#define DDSI_ADLINK_FL_MINIMAL_BES_MODE           (1u << 5)
-#define DDSI_ADLINK_FL_SUPPORTS_STATUSINFOX       (1u << 5)
-/* SUPPORTS_STATUSINFOX: when set, also means any combination of
-   write/unregister/dispose supported */
+/* Flags in the Cyclone version info.  Bits 0 .. 5 were set by older
+   versions (inherited from OpenSplice) and must not be reused. */
 
 /* Cyclone uses the DDS-XTypes DISALLOW default for an omitted reader TCE policy. */
 #define DDSI_CYCLONE_FL_DISCOVERY_TCE_DISALLOW    (1u << 6)
@@ -396,6 +389,20 @@ unsigned char *ddsi_plist_quickscan (struct ddsi_rsample_info *dest, const ddsi_
  * @retval DDS_RETCODE_OK             valid input, `needle` is present
 */
 dds_return_t ddsi_plist_findparam_checking (const void *buf, size_t bufsz, uint16_t encoding, ddsi_parameterid_t needle, void **needlep, size_t *needlesz);
+
+/**
+ * @brief Set the version numbers and commit in participant version information
+ * @component parameter_list
+ *
+ * @param[out] vi         version information to update
+ * @param[in]  major      major version number
+ * @param[in]  minor      minor version number
+ * @param[in]  patch      patch version number
+ * @param[in]  git_hash   git commit hash as a hex string; the leading
+ *                        DDSI_CYCLONE_VERSION_INFO_COMMIT_SIZE bytes are stored and
+ *                        the commit is left all-zero if it is not a hex string
+ */
+void ddsi_cyclone_version_info_set_version (ddsi_cyclone_version_info_t *vi, unsigned major, unsigned minor, unsigned patch, const char *git_hash);
 
 #if defined (__cplusplus)
 }

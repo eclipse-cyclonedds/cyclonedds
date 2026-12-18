@@ -729,3 +729,126 @@ CU_Test (ddsi_plist, data_representation_dedup, .init = ddsi_plist_init_tables)
 
   teardown (&gv);
 }
+
+static void check_cyclone_version_info (int encoding, const unsigned char *data, size_t size, const ddsi_cyclone_version_info_t *exp)
+{
+  const ddsi_plist_src_t src = {
+    .protocol_version = { 2, 5 },
+    .vendorid = DDSI_VENDORID_ECLIPSE,
+    .encoding = encoding,
+    .buf = data,
+    .bufsz = size,
+    .strict = false
+  };
+  struct ddsi_domaingv gv;
+  setup (&gv, 0);
+  ddsi_plist_t plist;
+  const dds_return_t rc = ddsi_plist_init_frommsg (&plist, NULL, ~(uint64_t)0, ~(uint64_t)0, &src, &gv, DDSI_PLIST_CONTEXT_PARTICIPANT);
+  CU_ASSERT_EQ_FATAL (rc, DDS_RETCODE_OK);
+  CU_ASSERT_FATAL (plist.present & PP_CYCLONE_VERSION_INFO);
+  const ddsi_cyclone_version_info_t *vi = &plist.cyclone_version_info;
+  CU_ASSERT_EQ (vi->major, exp->major);
+  CU_ASSERT_EQ (vi->minor, exp->minor);
+  CU_ASSERT_EQ (vi->patch, exp->patch);
+  CU_ASSERT_EQ (vi->revision, exp->revision);
+  CU_ASSERT_EQ (vi->flags, exp->flags);
+  CU_ASSERT_EQ (memcmp (vi->commit, exp->commit, sizeof (vi->commit)), 0);
+  CU_ASSERT_STREQ (vi->internals, exp->internals);
+  ddsi_plist_fini (&plist);
+  teardown (&gv);
+}
+
+// The version numbers and commit are octets, so they are the same in either
+// byte order; the flags are a uint32_t
+CU_Test (ddsi_plist, cyclone_version_info_wire_format, .init = ddsi_plist_init_tables)
+{
+  const ddsi_cyclone_version_info_t exp = {
+    .major = 11, .minor = 2, .patch = 3, .revision = 0, .flags = 0x40,
+    .commit = { 0xb1, 0x60, 0x40, 0xf0, 0x33, 0xe3, 0xce, 0x8d, 0xcf, 0xd7, 0xcd, 0x7c },
+    .internals = "a/b"
+  };
+  const unsigned char data_be[] = {
+    HDR (DDSI_PID_CYCLONE_VERSION_INFO, 28),
+    11, 2, 3, 0, SER32BE (0x40),
+    0xb1, 0x60, 0x40, 0xf0, 0x33, 0xe3, 0xce, 0x8d, 0xcf, 0xd7, 0xcd, 0x7c,
+    SER32BE (4), 'a', '/', 'b', 0,
+    HDR (DDSI_PID_SENTINEL, 0)
+  };
+  check_cyclone_version_info (DDSI_RTPS_PL_CDR_BE, data_be, sizeof (data_be), &exp);
+  const unsigned char data_le[] = {
+    0x07, 0x80, 28, 0,
+    11, 2, 3, 0, 0x40, 0, 0, 0,
+    0xb1, 0x60, 0x40, 0xf0, 0x33, 0xe3, 0xce, 0x8d, 0xcf, 0xd7, 0xcd, 0x7c,
+    4, 0, 0, 0, 'a', '/', 'b', 0,
+    0x01, 0x00, 0, 0
+  };
+  check_cyclone_version_info (DDSI_RTPS_PL_CDR_LE, data_le, sizeof (data_le), &exp);
+}
+
+// Older versions send a uint32_t version and uint32_t[3] unused, all 0: that
+// must decode as an unknown version and commit
+CU_Test (ddsi_plist, cyclone_version_info_old_format, .init = ddsi_plist_init_tables)
+{
+  const ddsi_cyclone_version_info_t exp = {
+    .flags = 0x40, .internals = "host/11.1.0/Linux/Linux"
+  };
+  const unsigned char data[] = {
+    HDR (DDSI_PID_CYCLONE_VERSION_INFO, 48),
+    SER32BE (0), SER32BE (0x40), SER32BE (0), SER32BE (0), SER32BE (0),
+    SER32BE (24), 'h','o','s','t','/','1','1','.','1','.','0','/','L','i','n','u','x','/','L','i','n','u','x',0,
+    HDR (DDSI_PID_SENTINEL, 0)
+  };
+  check_cyclone_version_info (DDSI_RTPS_PL_CDR_BE, data, sizeof (data), &exp);
+}
+
+// OpenSplice uses the same parameter id with its own vendor id; Cyclone no
+// longer interprets it, so it must be ignored
+CU_Test (ddsi_plist, cyclone_version_info_ignored_from_opensplice, .init = ddsi_plist_init_tables)
+{
+  const unsigned char data[] = {
+    HDR (DDSI_PID_CYCLONE_VERSION_INFO, 28),
+    SER32BE (0), SER32BE (0x40), SER32BE (0), SER32BE (0), SER32BE (0),
+    SER32BE (4), 'a','/','b',0,
+    HDR (DDSI_PID_SENTINEL, 0)
+  };
+  const ddsi_plist_src_t src = {
+    .protocol_version = { 2, 1 },
+    .vendorid = DDSI_VENDORID (ADLINK_OSPL),
+    .encoding = DDSI_RTPS_PL_CDR_BE,
+    .buf = data,
+    .bufsz = sizeof (data),
+    .strict = false
+  };
+  struct ddsi_domaingv gv;
+  setup (&gv, 0);
+  ddsi_plist_t plist;
+  const dds_return_t rc = ddsi_plist_init_frommsg (&plist, NULL, ~(uint64_t)0, ~(uint64_t)0, &src, &gv, DDSI_PLIST_CONTEXT_PARTICIPANT);
+  CU_ASSERT_EQ_FATAL (rc, DDS_RETCODE_OK);
+  CU_ASSERT (!(plist.present & PP_CYCLONE_VERSION_INFO));
+  ddsi_plist_fini (&plist);
+  teardown (&gv);
+}
+
+CU_Test (ddsi_plist, cyclone_version_info_set_version)
+{
+  ddsi_cyclone_version_info_t vi;
+  memset (&vi, 0xff, sizeof (vi));
+  ddsi_cyclone_version_info_set_version (&vi, 11, 2, 300, "b16040f033e3ce8dcfd7cd7c553b6015452e6301");
+  CU_ASSERT_EQ (vi.major, 11);
+  CU_ASSERT_EQ (vi.minor, 2);
+  CU_ASSERT_EQ (vi.patch, 255);
+  CU_ASSERT_EQ (vi.revision, 0);
+  const uint8_t commit[] = { 0xb1, 0x60, 0x40, 0xf0, 0x33, 0xe3, 0xce, 0x8d, 0xcf, 0xd7, 0xcd, 0x7c };
+  CU_ASSERT_EQ (memcmp (vi.commit, commit, sizeof (commit)), 0);
+
+  // "unknown" (no git), a hash that is too short and one with an invalid
+  // character all leave the commit as all-zero
+  static const char *invalid[] = { "unknown", "", "b16040f0", "b16040f033e3ce8dcfd7cd7X553b6015452e6301" };
+  const uint8_t zero[DDSI_CYCLONE_VERSION_INFO_COMMIT_SIZE] = { 0 };
+  for (size_t i = 0; i < sizeof (invalid) / sizeof (invalid[0]); i++)
+  {
+    memset (&vi, 0xff, sizeof (vi));
+    ddsi_cyclone_version_info_set_version (&vi, 1, 2, 3, invalid[i]);
+    CU_ASSERT_EQ (memcmp (vi.commit, zero, sizeof (zero)), 0);
+  }
+}
