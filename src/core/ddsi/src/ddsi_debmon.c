@@ -13,6 +13,7 @@
 #include <stddef.h>
 
 #include "dds/ddsrt/heap.h"
+#include "dds/ddsrt/io.h"
 #include "dds/ddsrt/log.h"
 #include "dds/ddsrt/sync.h"
 #include "dds/ddsrt/misc.h"
@@ -96,15 +97,43 @@ static void cpf (struct st *st, const char *fmt, ...)
   else
   {
     va_list ap;
+    const size_t avail = sizeof (st->chunkbuf) - st->pos;
     va_start (ap, fmt);
-    const int cnt = vsnprintf (st->chunkbuf + st->pos, sizeof (st->chunkbuf) - st->pos, fmt, ap);
-    if (cnt < 0 || cnt > UINT16_MAX - st->pos)
-      st->error = true;
-    else
-      st->pos = (uint16_t) (st->pos + cnt);
+    const int cnt = vsnprintf (st->chunkbuf + st->pos, avail, fmt, ap);
     va_end (ap);
+    if (cnt < 0)
+      st->error = true;
+    else if ((size_t) cnt < avail)
+      st->pos = (uint16_t) (st->pos + cnt);
+    else
+    {
+      // Truncated (only possible for long user-controlled strings): format it
+      // separately and send it in as many chunks as needed
+      char *str;
+      va_start (ap, fmt);
+      const int len = ddsrt_vasprintf (&str, fmt, ap);
+      va_end (ap);
+      if (len < 0)
+        st->error = true;
+      else
+      {
+        size_t off = 0;
+        while (!st->error && off < (size_t) len)
+        {
+          size_t n = sizeof (st->chunkbuf) - st->pos;
+          if (n > (size_t) len - off)
+            n = (size_t) len - off;
+          memcpy (st->chunkbuf + st->pos, str + off, n);
+          st->pos = (uint16_t) (st->pos + n);
+          off += n;
+          if (off < (size_t) len)
+            cpemitchunk (st, loc);
+        }
+        ddsrt_free (str);
+      }
+    }
 
-    if (st->pos > sizeof (st->chunkbuf) / 2)
+    if (!st->error && st->pos > sizeof (st->chunkbuf) / 2)
       cpemitchunk(st, loc);
   }
 }
