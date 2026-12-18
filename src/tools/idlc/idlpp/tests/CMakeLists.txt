@@ -3,7 +3,7 @@
 
 include(CUnit)
 
-add_cunit_executable(cunit_idlpp support.c expand.c)
+add_cunit_executable(cunit_idlpp support.c expand.c include.c)
 # These tests include implementation sources and need the same warning policy.
 idlpp_set_warning_options(cunit_idlpp)
 target_link_libraries(cunit_idlpp PRIVATE idlpp ddsrt-internal)
