@@ -360,3 +360,47 @@ CU_Test (ddsc_debmon, smell)
   rc = dds_delete (dom0);
   CU_ASSERT_EQ_FATAL (rc, DDS_RETCODE_OK);
 }
+
+CU_Test (ddsc_debmon, long_topic_name)
+{
+  if (test_config_inherits_fakeudp ())
+  {
+    CU_PASS ("debug monitor uses a host TCP listener, not fakeudp");
+    return;
+  }
+
+  // A topic name that does not fit in the debug monitor's output buffer
+  // used to make it send bytes beyond the end of that buffer
+  const size_t long_name_len = 6000;
+  char *topic_name = ddsrt_malloc (long_name_len + 1);
+  create_unique_topic_name ("ddsc_debmon_long", topic_name, long_name_len + 1);
+  size_t n = strlen (topic_name);
+  memset (topic_name + n, 'x', long_name_len - n);
+  topic_name[long_name_len] = 0;
+
+  const dds_entity_t dom = create_domain_for_debmon (0);
+  struct ddsi_domaingv *gv = get_domaingv (dom);
+  CU_ASSERT_NEQ_FATAL (gv, NULL);
+  struct debmon_entities ents = create_entities (0, topic_name);
+  (void) ents;
+
+  ddsi_locator_t loc;
+  CU_ASSERT_FATAL (ddsi_get_debug_monitor_locator (gv->debmon, &loc));
+
+  struct bytebuf response = { 0 };
+  struct bytebuf body = { 0 };
+  read_debmon_response (&loc, &response);
+  CU_ASSERT_NEQ_FATAL (response.data, NULL);
+  static const char header[] = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n";
+  const size_t header_len = strlen (header);
+  CU_ASSERT_EQ_FATAL (strncmp (response.data, header, header_len), 0);
+  dechunk_response_body (response.data + header_len, response.size - header_len, &body);
+  CU_ASSERT_FATAL (looks_like_json (body.data));
+  CU_ASSERT_NEQ (strstr (body.data, topic_name), NULL);
+  bytebuf_fini (&body);
+  bytebuf_fini (&response);
+
+  dds_return_t rc = dds_delete (dom);
+  CU_ASSERT_EQ_FATAL (rc, DDS_RETCODE_OK);
+  ddsrt_free (topic_name);
+}
