@@ -883,7 +883,7 @@ static int handle_AckNack (struct ddsi_receiver_state *rst, ddsrt_etime_t tnow, 
      work so well if the timestamp can be a left over from some other
      submessage -- but then, it is no more than a quick hack at the
      moment. */
-  if (rst->gv->config.meas_hb_to_ack_latency && timestamp.v)
+  if (rst->gv->config.meas_hb_to_ack_latency && timestamp.v != DDSRT_WCTIME_INVALID.v)
   {
     ddsrt_wctime_t tstamp_now = ddsrt_time_wallclock ();
     ddsi_lat_estim_update (&rn->hb_to_ack_latency, tstamp_now.v - timestamp.v);
@@ -1246,6 +1246,10 @@ static void handle_Heartbeat_helper (void *vwn, void *varg)
     wn->ack_requested = 1;
   if (arg->directed_heartbeat)
     wn->directed_heartbeat = 1;
+  // Remember the timestamp of the heartbeat so the AckNack can echo it, for
+  // measuring the heartbeat-to-ack latency
+  if (rst->gv->config.meas_hb_to_ack_latency && arg->timestamp.v != DDSRT_WCTIME_INVALID.v)
+    wn->hb_timestamp = arg->timestamp;
 
   ddsi_sched_acknack_if_needed (wn->acknack_xevent, pwr, wn, arg->tnow_mt);
 }
