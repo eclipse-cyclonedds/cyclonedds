@@ -1,0 +1,2 @@
+#include <sub/dir/outer.idl>
+struct top { long x; };

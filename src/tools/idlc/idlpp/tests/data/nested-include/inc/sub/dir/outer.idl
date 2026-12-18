@@ -1,0 +1,2 @@
+#include "inner.idl"
+struct outer { long y; };
