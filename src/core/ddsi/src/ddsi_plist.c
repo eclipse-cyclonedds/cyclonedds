@@ -19,6 +19,7 @@
 #include "dds/ddsrt/log.h"
 #include "dds/ddsrt/heap.h"
 #include "dds/ddsrt/string.h"
+#include "dds/ddsrt/io.h"
 #include "dds/ddsrt/static_assert.h"
 #include "dds/ddsrt/avl.h"
 #include "dds/ddsi/ddsi_log.h"
@@ -2155,6 +2156,24 @@ static const struct piddesc piddesc_adlink[] = {
   { DDSI_PID_SENTINEL, 0, 0, NULL, 0, 0, { .desc = { XSTOP } }, 0 }
 };
 
+/* Understood parameters for RTI vendor codes */
+static const struct piddesc piddesc_rti[] = {
+  PP  (PRODUCT_VERSION,                  product_version, Xox2, Xox2),
+  { DDSI_PID_SENTINEL, 0, 0, NULL, 0, 0, { .desc = { XSTOP } }, 0 }
+};
+
+/* Understood parameters for eProsima vendor code */
+static const struct piddesc piddesc_eprosima[] = {
+  PP  (PRODUCT_VERSION,                  product_version, Xox2, Xox2),
+  { DDSI_PID_SENTINEL, 0, 0, NULL, 0, 0, { .desc = { XSTOP } }, 0 }
+};
+
+/* Understood parameters for Twin Oaks (CoreDX) vendor code */
+static const struct piddesc piddesc_twinoaks[] = {
+  PP  (PRODUCT_VERSION,                  product_version, Xox2, Xox2),
+  { DDSI_PID_SENTINEL, 0, 0, NULL, 0, 0, { .desc = { XSTOP } }, 0 }
+};
+
 #undef PPM
 #undef PP
 #undef QP
@@ -2176,7 +2195,10 @@ static const struct piddesc *piddesc_tables_output[] = {
    and that require fini/unalias processing */
 static const struct piddesc *piddesc_tables_all[] = {
   piddesc_omg,
-  piddesc_eclipse
+  piddesc_eclipse,
+  piddesc_rti,
+  piddesc_eprosima,
+  piddesc_twinoaks
 };
 
 struct piddesc_index {
@@ -2216,6 +2238,9 @@ struct piddesc_index {
 static const struct piddesc *piddesc_omg_index[DEFAULT_OMG_PIDS_ARRAY_SIZE + SECURITY_OMG_PIDS_ARRAY_SIZE];
 static const struct piddesc *piddesc_eclipse_index[30];
 static const struct piddesc *piddesc_adlink_index[17];
+static const struct piddesc *piddesc_rti_index[1];
+static const struct piddesc *piddesc_eprosima_index[1];
+static const struct piddesc *piddesc_twinoaks_index[1];
 
 #define INDEX_ANY(vendorid_, tab_) [vendorid_] = { \
     .index_max = sizeof (piddesc_##tab_##_index) / sizeof (piddesc_##tab_##_index[0]) - 1, \
@@ -2230,7 +2255,11 @@ static const struct piddesc_index piddesc_vendor_index[] = {
   INDEX (ADLINK_JAVA, adlink),
   INDEX (ADLINK_LITE, adlink),
   INDEX (ADLINK_GATEWAY, adlink),
-  INDEX (ADLINK_CLOUD, adlink)
+  INDEX (ADLINK_CLOUD, adlink),
+  INDEX (RTI, rti),
+  INDEX (RTI_MICRO, rti),
+  INDEX (EPROSIMA, eprosima),
+  INDEX (TWINOAKS, twinoaks)
 };
 
 #undef INDEX
@@ -3991,4 +4020,95 @@ size_t ddsi_plist_print_generic (char *buf, size_t bufsize, const void *src, con
   if (desc != NULL)
     (void) print_generic (&buf, &bufsize, src, 0, desc);
   return bufsize_in - bufsize;
+}
+
+static char *version_string_text (const ddsi_plist_t *plist)
+{
+  /* Cyclone and OpenSplice: the version number is always 0, the version
+     information is the text, each with its own layout */
+  if (!(plist->present & PP_ADLINK_PARTICIPANT_VERSION_INFO) || plist->adlink_participant_version_info.internals == NULL)
+    return NULL;
+  return ddsrt_strdup (plist->adlink_participant_version_info.internals);
+}
+
+static char *version_numbers (unsigned a, unsigned b, unsigned c, unsigned d)
+{
+  char *str;
+  if (ddsrt_asprintf (&str, "%u.%u.%u.%u", a, b, c, d) < 0)
+    return NULL;
+  return str;
+}
+
+static char *version_string_rti (const ddsi_plist_t *plist)
+{
+  /* major, minor, release, revision; before 5.0 the release is a letter
+     (e.g. 4.5f), as Wireshark decodes it */
+  if (!(plist->present & PP_PRODUCT_VERSION))
+    return NULL;
+  const ddsi_product_version_t *pv = &plist->product_version;
+  if (pv->major >= 5)
+    return version_numbers (pv->major, pv->minor, pv->patch, pv->revision);
+  char *str;
+  char release[8];
+  if (pv->patch >= 0x20 && pv->patch < 0x7f)
+    (void) snprintf (release, sizeof (release), "%c", pv->patch);
+  else
+    (void) snprintf (release, sizeof (release), ".%u", pv->patch);
+  if (pv->revision != 0)
+  {
+    if (ddsrt_asprintf (&str, "%u.%u%s rev%u", pv->major, pv->minor, release, pv->revision) < 0)
+      return NULL;
+  }
+  else
+  {
+    if (ddsrt_asprintf (&str, "%u.%u%s", pv->major, pv->minor, release) < 0)
+      return NULL;
+  }
+  return str;
+}
+
+static char *version_string_rti_micro (const ddsi_plist_t *plist)
+{
+  /* major, minor, release, revision; before 3.0 release and revision are
+     swapped, as Wireshark decodes it */
+  if (!(plist->present & PP_PRODUCT_VERSION))
+    return NULL;
+  const ddsi_product_version_t *pv = &plist->product_version;
+  if (pv->major < 3)
+    return version_numbers (pv->major, pv->minor, pv->revision, pv->patch);
+  return version_numbers (pv->major, pv->minor, pv->patch, pv->revision);
+}
+
+static char *version_string_eprosima (const ddsi_plist_t *plist)
+{
+  /* major, minor, patch, tweak */
+  if (!(plist->present & PP_PRODUCT_VERSION))
+    return NULL;
+  const ddsi_product_version_t *pv = &plist->product_version;
+  return version_numbers (pv->major, pv->minor, pv->patch, pv->revision);
+}
+
+static char *version_string_coredx (const ddsi_plist_t *plist)
+{
+  /* major, minor, patch, 0 as observed from CoreDX 6.15.3 */
+  if (!(plist->present & PP_PRODUCT_VERSION))
+    return NULL;
+  const ddsi_product_version_t *pv = &plist->product_version;
+  return version_numbers (pv->major, pv->minor, pv->patch, pv->revision);
+}
+
+char *ddsi_plist_version_string (ddsi_vendorid_t vendor, const ddsi_plist_t *plist)
+{
+  if (ddsi_vendor_is_eclipse_or_adlink (vendor))
+    return version_string_text (plist);
+  else if (ddsi_vendor_is_rti (vendor))
+    return version_string_rti (plist);
+  else if (ddsi_vendor_is_rti_micro (vendor))
+    return version_string_rti_micro (plist);
+  else if (ddsi_vendor_is_eprosima (vendor))
+    return version_string_eprosima (plist);
+  else if (ddsi_vendor_is_twinoaks (vendor))
+    return version_string_coredx (plist);
+  else
+    return NULL;
 }

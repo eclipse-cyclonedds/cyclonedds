@@ -38,6 +38,7 @@
 #include "ddsi__xqos.h"
 #include "ddsi__inverse_uint32_set.h"
 #include "ddsi__spdp_schedule.h"
+#include "ddsi__proxy_participant.h"
 #include "dds__whc.h"
 
 int compare_ldur (const void *va, const void *vb);
@@ -1144,4 +1145,40 @@ dds_duration_t ddsi_participant_get_pmd_interval (struct ddsi_participant *pp)
     intv = pp->plist->qos.liveliness.lease_duration;
   ddsrt_mutex_unlock (&pp->e.lock);
   return intv;
+}
+
+dds_return_t ddsi_participant_version_info (const struct ddsi_domaingv *gv, const struct ddsi_guid *ppguid, ddsi_vendorid_t *vendor, ddsi_protocol_version_t *protover, char **version)
+{
+  struct ddsi_participant *pp;
+  struct ddsi_proxy_participant *proxypp;
+  if ((pp = ddsi_entidx_lookup_participant_guid (gv->entity_index, ppguid)) != NULL)
+  {
+    /* what we send in SPDP */
+    ddsi_plist_t plist;
+    struct ddsi_participant_builtin_topic_data_locators locs;
+    ddsrt_mutex_lock (&pp->e.lock);
+    ddsi_get_participant_builtin_topic_data (pp, &plist, &locs);
+    ddsrt_mutex_unlock (&pp->e.lock);
+    *vendor = plist.vendorid;
+    *protover = plist.protocol_version;
+    *version = ddsi_plist_version_string (*vendor, &plist);
+    ddsi_plist_fini (&plist);
+    return DDS_RETCODE_OK;
+  }
+  else if ((proxypp = ddsi_entidx_lookup_proxy_participant_guid (gv->entity_index, ppguid)) != NULL)
+  {
+    /* vendor and the discovery data other than the QoS never change */
+    *vendor = proxypp->vendor;
+    if (proxypp->plist->present & PP_PROTOCOL_VERSION)
+      *protover = proxypp->plist->protocol_version;
+    else
+      *protover = (ddsi_protocol_version_t) { 0, 0 };
+    *version = ddsi_plist_version_string (proxypp->vendor, proxypp->plist);
+    return DDS_RETCODE_OK;
+  }
+  else
+  {
+    *version = NULL;
+    return DDS_RETCODE_NOT_FOUND;
+  }
 }

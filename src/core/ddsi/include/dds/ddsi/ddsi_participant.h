@@ -136,6 +136,25 @@ dds_return_t ddsi_delete_participant (struct ddsi_domaingv *gv, const struct dds
  */
 void ddsi_update_participant_plist (struct ddsi_participant *pp, const struct ddsi_plist *plist);
 
+/**
+ * @brief Looks up the vendor, protocol version and product version of a local or remote participant
+ * @component ddsi_participant
+ *
+ * The caller must be awake.
+ *
+ * @param[in] gv            Domain
+ * @param[in] ppguid        GUID of the participant
+ * @param[out] vendor       Vendor id of the participant
+ * @param[out] protover     RTPS protocol version the participant advertises in discovery,
+ *                          0.0 if it sent none
+ * @param[out] version      Version information as text (to be freed with ddsrt_free),
+ *                          NULL if the participant sent none
+ *
+ * @retval DDS_RETCODE_OK         Participant found
+ * @retval DDS_RETCODE_NOT_FOUND  No such participant
+ */
+dds_return_t ddsi_participant_version_info (const struct ddsi_domaingv *gv, const struct ddsi_guid *ppguid, ddsi_vendorid_t *vendor, ddsi_protocol_version_t *protover, char **version);
+
 #if defined (__cplusplus)
 }
 #endif
