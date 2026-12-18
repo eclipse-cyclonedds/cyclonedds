@@ -261,7 +261,7 @@ static dds_return_t ddsi_udp_conn_write (struct ddsi_tran_conn * conn_cmn, const
   ddsi_udp_conn_t conn = (ddsi_udp_conn_t) conn_cmn;
   struct ddsi_domaingv * const gv = conn->m_base.m_base.gv;
   dds_return_t rc;
-  size_t nsent;
+  size_t nsent = 0;
   unsigned retry = 2;
   int sendflags = 0;
 #if defined _WIN32 && !defined WINCE

@@ -36,6 +36,8 @@ struct ddsi_proxy_endpoint_common
   struct ddsi_proxy_endpoint_common *next_ep; /* next \ endpoint belonging to this proxy participant */
   struct ddsi_proxy_endpoint_common *prev_ep; /* prev / -- this is in arbitrary ordering */
   struct dds_qos *xqos; /* proxy endpoint QoS lives here; FIXME: local ones should have it moved to common as well */
+  ddsrt_mutex_t loc_lock; /* snapshot as and loc_uc together without taking the entity lock */
+  bool has_uc_fallback;
   struct ddsi_addrset *as; /* address set to use for communicating with this endpoint */
   ddsi_xlocator_t loc_uc; /* preferred address for sending unicast */
   ddsi_guid_t group_guid; /* 0:0:0:0 if not available */

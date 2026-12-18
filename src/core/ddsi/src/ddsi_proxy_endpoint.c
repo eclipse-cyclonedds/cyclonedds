@@ -90,7 +90,7 @@ static void determine_preferred_uc_locator_helper (const ddsi_xlocator_t *loc, v
   }
 }
 
-static void determine_preferred_uc_locator (ddsi_xlocator_t *dst, struct ddsi_addrset *as)
+static bool determine_preferred_uc_locator (ddsi_xlocator_t *dst, struct ddsi_addrset *as)
 {
   // we require unicast addresses and check this in the validation of incoming discovery messages
   assert (ddsi_addrset_count_uc (as) > 0);
@@ -109,8 +109,24 @@ static void determine_preferred_uc_locator (ddsi_xlocator_t *dst, struct ddsi_ad
   //
   // (Similar considerations hold for writers sending data to one reader only.)
   ddsi_set_unspec_xlocator (dst);
-  (void) ddsi_addrset_forall_uc_count (as, determine_preferred_uc_locator_helper, dst);
+  const size_t count = ddsi_addrset_forall_uc_count (as, determine_preferred_uc_locator_helper, dst);
   assert (!ddsi_is_unspec_xlocator (dst));
+  return count > 1 && (dst->c.kind == DDSI_LOCATOR_KIND_UDPv4 || dst->c.kind == DDSI_LOCATOR_KIND_UDPv6);
+}
+
+// The caller holds the entity lock, but some senders only hold a local
+// writer's lock. Publish the preferred locator and its alternatives together.
+static void update_proxy_locators (struct ddsi_proxy_endpoint_common *c, struct ddsi_addrset *as)
+{
+  ddsi_xlocator_t loc;
+  const bool has_fallback = determine_preferred_uc_locator (&loc, as);
+  struct ddsi_addrset * const old = c->as;
+  ddsrt_mutex_lock (&c->loc_lock);
+  c->as = ddsi_ref_addrset (as);
+  c->loc_uc = loc;
+  c->has_uc_fallback = has_fallback;
+  ddsrt_mutex_unlock (&c->loc_lock);
+  ddsi_unref_addrset (old);
 }
 
 static dds_return_t proxy_endpoint_common_init (struct ddsi_entity_common *e, struct ddsi_proxy_endpoint_common *c, enum ddsi_entity_kind kind, const struct ddsi_guid *guid, ddsrt_wctime_t tcreate, ddsi_seqno_t seq, struct ddsi_proxy_participant *proxypp, struct ddsi_addrset *as, const ddsi_plist_t *plist)
@@ -125,7 +141,8 @@ static dds_return_t proxy_endpoint_common_init (struct ddsi_entity_common *e, st
   ddsi_entity_common_init (e, proxypp->e.gv, guid, kind, tcreate, proxypp->vendor, false);
   c->xqos = ddsi_xqos_dup (&plist->qos);
   c->as = ddsi_ref_addrset (as);
-  determine_preferred_uc_locator (&c->loc_uc, as);
+  ddsrt_mutex_init (&c->loc_lock);
+  c->has_uc_fallback = determine_preferred_uc_locator (&c->loc_uc, as);
   c->vendor = proxypp->vendor;
   c->seq = seq;
 #ifdef DDS_HAS_TYPELIB
@@ -180,6 +197,7 @@ err:
 #endif
     ddsi_xqos_fini (c->xqos);
     ddsrt_free (c->xqos);
+    ddsrt_mutex_destroy (&c->loc_lock);
     ddsi_unref_addrset (c->as);
     ddsi_entity_common_fini (e);
   }
@@ -192,6 +210,7 @@ static void proxy_endpoint_common_fini (struct ddsi_entity_common *e, struct dds
   ddsi_unref_proxy_participant (c->proxypp, c);
   ddsi_xqos_fini (c->xqos);
   ddsrt_free (c->xqos);
+  ddsrt_mutex_destroy (&c->loc_lock);
   ddsi_unref_addrset (c->as);
   ddsi_entity_common_fini (e);
 }
@@ -461,9 +480,7 @@ void ddsi_update_proxy_writer (struct ddsi_proxy_writer *pwr, ddsi_seqno_t seq, 
 #ifdef DDSRT_HAVE_SSM
       pwr->supports_ssm = (ddsi_addrset_contains_ssm (pwr->e.gv, as) && addrset_interfaces_allow_ssm (as)) ? 1 : 0;
 #endif
-      ddsi_unref_addrset (pwr->c.as);
-      ddsi_ref_addrset (as);
-      pwr->c.as = as;
+      update_proxy_locators (&pwr->c, as);
       m = ddsrt_avl_iter_first (&ddsi_pwr_readers_treedef, &pwr->readers, &iter);
       while (m)
       {
@@ -746,9 +763,7 @@ void ddsi_update_proxy_reader (struct ddsi_proxy_reader *prd, ddsi_seqno_t seq, 
     {
       /* Update proxy reader endpoints (from SEDP alive) */
 
-      ddsi_unref_addrset (prd->c.as);
-      ddsi_ref_addrset (as);
-      prd->c.as = as;
+      update_proxy_locators (&prd->c, as);
 
       /* Rebuild writer endpoints */
 
