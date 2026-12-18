@@ -13,6 +13,7 @@
 #include "dds/ddsrt/heap.h"
 #include "dds/ddsrt/endian.h"
 #include "dds/ddsrt/environ.h"
+#include "dds/ddsrt/sync.h"
 #include "dds/ddsi/ddsi_iid.h"
 #include "dds/ddsi/ddsi_proxy_participant.h"
 #include "dds/ddsi/ddsi_entity_index.h"
@@ -690,4 +691,98 @@ CU_Test (ddsi_receive_packet, nackfrag_seqno)
     printf ("nackfrag writerSN %"PRIx64"\n", tests[i].writerSN);
     CU_ASSERT_EQ (receive_submsg (DDSI_RTPS_SMID_NACK_FRAG, tail, sizeof (tail)), tests[i].malformed);
   }
+}
+
+struct dqueue_sync {
+  ddsrt_mutex_t lock;
+  ddsrt_cond_t cond;
+  bool done;
+};
+
+static void dqueue_sync_cb (void *varg)
+{
+  struct dqueue_sync *arg = varg;
+  ddsrt_mutex_lock (&arg->lock);
+  arg->done = true;
+  ddsrt_cond_broadcast (&arg->cond);
+  ddsrt_mutex_unlock (&arg->lock);
+}
+
+static void wait_for_builtins_dqueue (void)
+{
+  // Everything enqueued before the callback has been processed once the callback runs
+  struct dqueue_sync arg = { .done = false };
+  ddsrt_mutex_init (&arg.lock);
+  ddsrt_cond_init (&arg.cond);
+  ddsi_dqueue_enqueue_callback (gv.builtins_dqueue, dqueue_sync_cb, &arg);
+  ddsrt_mutex_lock (&arg.lock);
+  while (!arg.done)
+    ddsrt_cond_wait (&arg.cond, &arg.lock);
+  ddsrt_mutex_unlock (&arg.lock);
+  ddsrt_cond_destroy (&arg.cond);
+  ddsrt_mutex_destroy (&arg.lock);
+}
+
+static void receive_spdp_with_unknown_participant_guid (bool dispose)
+{
+  // SPDP DATA(p) from a source with an all-zero GUID prefix, carrying an all-zero
+  // PID_PARTICIPANT_GUID (i.e., GUID_UNKNOWN). The GUID prefix matches the RTPS
+  // header so the check on the source prefix passes, but GUID_UNKNOWN is never
+  // a valid participant GUID.
+  unsigned char rtps_message[] = {
+    'R','T','P','S', 0x02,0x05, 0x01,0x10,
+    0x00,0x00,0x00,0x00, 0x00,0x00,0x00,0x00, 0x00,0x00,0x00,0x00, // guid prefix
+    0x15,0x07,0x54,0x00, // DATA, flags E|Q|D, octetsToNextHeader = 84
+    0x00,0x00, 0x10,0x00, // extra flags, octetsToInlineQos
+    0x00,0x01,0x00,0xc7, // reader: SPDP reader
+    0x00,0x01,0x00,0xc2, // writer: SPDP writer
+    0x00,0x00,0x00,0x00, 0x01,0x00,0x00,0x00, // seq# 1
+    0x71,0x00,0x04,0x00, 0x00,0x00,0x00,0x00, // PID_STATUS_INFO (patched below)
+    0x01,0x00,0x00,0x00, // PID_SENTINEL
+    0x00,0x03,0x00,0x00, // PL_CDR_LE
+    0x50,0x00,0x10,0x00, // PID_PARTICIPANT_GUID: GUID_UNKNOWN
+    0x00,0x00,0x00,0x00, 0x00,0x00,0x00,0x00, 0x00,0x00,0x00,0x00, 0x00,0x00,0x00,0x00,
+    0x58,0x00,0x04,0x00, 0x3f,0x0c,0x00,0x00, // PID_BUILTIN_ENDPOINT_SET
+    0x15,0x00,0x04,0x00, 0x02,0x05,0x00,0x00, // PID_PROTOCOL_VERSION
+    0x16,0x00,0x04,0x00, 0x01,0x10,0x00,0x00, // PID_VENDORID
+    0x01,0x00,0x00,0x00  // PID_SENTINEL
+  };
+  if (dispose)
+    rtps_message[51] = DDSI_STATUSINFO_DISPOSE | DDSI_STATUSINFO_UNREGISTER;
+
+  setup_and_start ();
+
+  // Source address must not be one of our own, or the SPDP message gets discarded
+  // as one we sent ourselves
+  struct ddsi_network_packet_info pktinfo = {
+    .src = { .kind = DDSI_LOCATOR_KIND_UDPv4, .address = {0,0,0,0, 0,0,0,0, 0,0,0,0, 192,16,1,1}, .port = 7410 },
+    .dst = { .kind = DDSI_LOCATOR_KIND_INVALID },
+    .if_index = 0
+  };
+
+  struct ddsi_rmsg *rmsg = ddsi_rmsg_new (rbufpool);
+  unsigned char *buf = (unsigned char *) DDSI_RMSG_PAYLOAD (rmsg);
+  memcpy (buf, rtps_message, sizeof (rtps_message));
+  ddsi_rmsg_setsize (rmsg, (uint32_t) sizeof (rtps_message));
+
+  struct ddsi_thread_state * const thrst = ddsi_lookup_thread_state ();
+  ddsi_handle_rtps_message (thrst, &gv, gv.data_conn_uc[0], NULL, rbufpool, rmsg, (uint32_t) sizeof (rtps_message), &pktinfo);
+  ddsi_rmsg_commit (rmsg);
+  wait_for_builtins_dqueue ();
+
+  ddsi_thread_state_awake (thrst, &gv);
+  CU_ASSERT (ddsi_entidx_lookup_guid_untyped (gv.entity_index, &nullguid) == NULL);
+  ddsi_thread_state_asleep (thrst);
+
+  stop_and_teardown ();
+}
+
+CU_Test (ddsi_receive_packet, spdp_alive_with_unknown_participant_guid)
+{
+  receive_spdp_with_unknown_participant_guid (false);
+}
+
+CU_Test (ddsi_receive_packet, spdp_dead_with_unknown_participant_guid)
+{
+  receive_spdp_with_unknown_participant_guid (true);
 }

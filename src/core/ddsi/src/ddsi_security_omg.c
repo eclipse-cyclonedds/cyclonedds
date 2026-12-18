@@ -12,6 +12,7 @@
 
 #ifdef DDS_HAS_SECURITY
 
+#include <stddef.h>
 #include <string.h>
 #include <stdarg.h>
 
@@ -27,6 +28,7 @@
 #include "dds/ddsi/ddsi_log.h"
 #include "dds/ddsi/ddsi_endpoint.h"
 #include "ddsi__radmin.h"
+#include "ddsi__protocol.h"
 #include "ddsi__misc.h"
 #include "ddsi__entity_index.h"
 #include "ddsi__security_msg.h"
@@ -38,6 +40,7 @@
 #include "ddsi__participant.h"
 #include "ddsi__xevent.h"
 #include "ddsi__sysdeps.h"
+#include "ddsi__endpoint.h"
 #include "ddsi__endpoint_match.h"
 #include "ddsi__plist.h"
 #include "ddsi__proxy_endpoint.h"
@@ -3047,6 +3050,118 @@ end_enc_dwr_subm:
   return result;
 }
 
+/* Checks that the crypto handle the plugin used for decoding a protected submessage
+   belongs to a match with the remote endpoint the decoded submessage is from. The
+   plugin selects the keys based on the key id in the SEC_PREFIX, and those keys may
+   be known to others (e.g., all readers of a writer know the keys of the writer), so
+   without this check those keys could be used to protect submessages claiming to
+   come from another endpoint of the same participant. */
+static bool decoded_submsg_matches_crypto_handle (const struct ddsi_domaingv *gv, const ddsi_guid_prefix_t *src_prefix, DDS_Security_SecureSubmessageCategory_t cat, int64_t remote_crypto_hdl, const unsigned char *submsg, size_t submsg_len)
+{
+  /* offsets of readerId and writerId in the submessage, the first is the remote
+     entity for submessages sent by a reader, the second for those sent by a writer */
+  size_t rdid_offset, wrid_offset;
+  bool from_writer;
+  if (submsg_len < DDSI_RTPS_SUBMESSAGE_HEADER_SIZE)
+    return false;
+  switch (submsg[0])
+  {
+    case DDSI_RTPS_SMID_DATA:
+    case DDSI_RTPS_SMID_DATA_FRAG:
+      rdid_offset = offsetof (ddsi_rtps_data_datafrag_common_t, readerId);
+      wrid_offset = offsetof (ddsi_rtps_data_datafrag_common_t, writerId);
+      from_writer = true;
+      break;
+    case DDSI_RTPS_SMID_HEARTBEAT:
+      rdid_offset = offsetof (ddsi_rtps_heartbeat_t, readerId);
+      wrid_offset = offsetof (ddsi_rtps_heartbeat_t, writerId);
+      from_writer = true;
+      break;
+    case DDSI_RTPS_SMID_HEARTBEAT_FRAG:
+      rdid_offset = offsetof (ddsi_rtps_heartbeatfrag_t, readerId);
+      wrid_offset = offsetof (ddsi_rtps_heartbeatfrag_t, writerId);
+      from_writer = true;
+      break;
+    case DDSI_RTPS_SMID_GAP:
+      rdid_offset = offsetof (ddsi_rtps_gap_t, readerId);
+      wrid_offset = offsetof (ddsi_rtps_gap_t, writerId);
+      from_writer = true;
+      break;
+    case DDSI_RTPS_SMID_ACKNACK:
+      rdid_offset = offsetof (ddsi_rtps_acknack_t, readerId);
+      wrid_offset = offsetof (ddsi_rtps_acknack_t, writerId);
+      from_writer = false;
+      break;
+    case DDSI_RTPS_SMID_NACK_FRAG:
+      rdid_offset = offsetof (ddsi_rtps_nackfrag_t, readerId);
+      wrid_offset = offsetof (ddsi_rtps_nackfrag_t, writerId);
+      from_writer = false;
+      break;
+    default:
+      GVTRACE (" decoded submsg id 0x%x not an endpoint submessage\n", (unsigned) submsg[0]);
+      return false;
+  }
+  if (submsg_len < wrid_offset + sizeof (ddsi_entityid_t))
+    return false;
+
+  ddsi_guid_t guid;
+  guid.prefix = *src_prefix;
+  memcpy (&guid.entityid, submsg + (from_writer ? wrid_offset : rdid_offset), sizeof (guid.entityid));
+  guid.entityid = ddsi_ntoh_entityid (guid.entityid);
+
+  if (from_writer != (cat == DDS_SECURITY_DATAWRITER_SUBMESSAGE))
+  {
+    /* The volatile secure endpoints protect submessages in both directions with
+       the key derived from the shared secret of the two participants, which the
+       crypto plugin associates with the volatile secure writer. */
+    if (!from_writer && cat == DDS_SECURITY_DATAWRITER_SUBMESSAGE &&
+        guid.entityid.u == DDSI_ENTITYID_P2P_BUILTIN_PARTICIPANT_VOLATILE_SECURE_READER)
+    {
+      guid.entityid.u = DDSI_ENTITYID_P2P_BUILTIN_PARTICIPANT_VOLATILE_SECURE_WRITER;
+      from_writer = true;
+    }
+    else
+    {
+      GVTRACE (" decoded submsg id 0x%x not valid for category %d\n", (unsigned) submsg[0], (int) cat);
+      return false;
+    }
+  }
+  if (!(from_writer ? ddsi_is_writer_entityid (guid.entityid) : ddsi_is_reader_entityid (guid.entityid)))
+  {
+    GVTRACE (" decoded submsg id 0x%x from "PGUIDFMT" not from a %s\n", (unsigned) submsg[0], PGUID (guid), from_writer ? "writer" : "reader");
+    return false;
+  }
+
+  bool found = false;
+  if (from_writer)
+  {
+    struct ddsi_proxy_writer *pwr;
+    if ((pwr = ddsi_entidx_lookup_proxy_writer_guid (gv->entity_index, &guid)) != NULL)
+    {
+      ddsrt_avl_iter_t it;
+      ddsrt_mutex_lock (&pwr->e.lock);
+      for (struct ddsi_pwr_rd_match *m = ddsrt_avl_iter_first (&ddsi_pwr_readers_treedef, &pwr->readers, &it); m && !found; m = ddsrt_avl_iter_next (&it))
+        found = (m->crypto_handle == remote_crypto_hdl);
+      ddsrt_mutex_unlock (&pwr->e.lock);
+    }
+  }
+  else
+  {
+    struct ddsi_proxy_reader *prd;
+    if ((prd = ddsi_entidx_lookup_proxy_reader_guid (gv->entity_index, &guid)) != NULL)
+    {
+      ddsrt_avl_iter_t it;
+      ddsrt_mutex_lock (&prd->e.lock);
+      for (struct ddsi_prd_wr_match *m = ddsrt_avl_iter_first (&ddsi_prd_writers_treedef, &prd->writers, &it); m && !found; m = ddsrt_avl_iter_next (&it))
+        found = (m->crypto_handle == remote_crypto_hdl);
+      ddsrt_mutex_unlock (&prd->e.lock);
+    }
+  }
+  if (!found)
+    GVTRACE (" decoded submsg from "PGUIDFMT" not protected with its own keys\n", PGUID (guid));
+  return found;
+}
+
 static bool ddsi_omg_security_decode_submessage (const struct ddsi_domaingv *gv, const ddsi_guid_prefix_t * const src_prefix, const ddsi_guid_prefix_t * const dst_prefix, const unsigned char *src_buf, size_t src_len, unsigned char **dst_buf, size_t *dst_len)
 {
   DDS_Security_SecurityException ex = DDS_SECURITY_EXCEPTION_INIT;
@@ -3140,6 +3255,13 @@ static bool ddsi_omg_security_decode_submessage (const struct ddsi_domaingv *gv,
   default:
     result = false;
     break;
+  }
+
+  if (result && cat != DDS_SECURITY_INFO_SUBMESSAGE &&
+      !decoded_submsg_matches_crypto_handle (gv, src_prefix, cat, (cat == DDS_SECURITY_DATAWRITER_SUBMESSAGE) ? wr_crypto_hdl : rd_crypto_hdl, plain_buffer._buffer, plain_buffer._length))
+  {
+    ddsrt_free (plain_buffer._buffer);
+    result = false;
   }
 
   if (!result)
@@ -3398,6 +3520,7 @@ static bool ddsi_omg_security_decode_rtps_message (struct ddsi_proxy_participant
     }
     *dst_buf = plain_buffer._buffer;
     *dst_len = plain_buffer._length;
+    break;
   }
   ddsrt_mutex_unlock (&proxypp->sec_attr->lock);
   if (*dst_buf == NULL)
@@ -3822,8 +3945,9 @@ else
 
   ddsrt_free (dstbuf);
 
+  // The header is copied from the received message, in which the GUID prefix has
+  // already been converted to host byte order
   *hdr = (ddsi_rtps_header_t *) *buff;
-  (*hdr)->guid_prefix = ddsi_ntoh_guid_prefix ((*hdr)->guid_prefix);
   *sz = dstlen;
   return DDSI_RTPS_MSG_STATE_ENCODED;
 }

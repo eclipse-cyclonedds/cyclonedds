@@ -106,6 +106,7 @@ typedef struct RemoteIdentityInfo
   SecurityObject _parent;
   DDS_Security_GUID_t guid;
   X509 *identityCert;
+  dds_time_t identityExpiry; /* expiry of identityCert, but no later than that of the CA that verified it */
   AuthenticationAlgoKind_t dsignAlgoKind;
   AuthenticationAlgoKind_t kagreeAlgoKind;
   DDS_Security_IdentityToken *remoteIdentityToken;
@@ -327,6 +328,7 @@ static RemoteIdentityInfo *remote_identity_info_new(const DDS_Security_GUID_t *g
   identity->remoteIdentityToken = DDS_Security_DataHolder_alloc();
   DDS_Security_DataHolder_copy(identity->remoteIdentityToken, remote_identity_token);
   identity->identityCert = NULL;
+  identity->identityExpiry = DDS_TIME_INVALID;
   identity->dsignAlgoKind = AUTH_ALGO_KIND_UNKNOWN;
   identity->kagreeAlgoKind = AUTH_ALGO_KIND_UNKNOWN;
   identity->permissionsDocument = ddsrt_strdup("");
@@ -696,6 +698,32 @@ static bool load_pkcs11_provider(void *arg)
 }
 #endif
 
+static dds_time_t min_certificate_expiry(const X509 *cert, const X509 *ca)
+{
+  const dds_time_t cert_exp = get_certificate_expiry(cert);
+  const dds_time_t ca_exp = get_certificate_expiry(ca);
+  if (cert_exp == DDS_TIME_INVALID || ca_exp == DDS_TIME_INVALID)
+    return DDS_TIME_INVALID;
+  return (ca_exp < cert_exp) ? ca_exp : cert_exp;
+}
+
+static bool ca_in_list(const X509Seq *list, X509 *ca)
+{
+  const EVP_MD *digest = EVP_get_digestbyname("sha1");
+  uint32_t size;
+  unsigned char hash_buffer[20], hash_buffer_trusted[20];
+
+  // OpenSSL return value type int: 1 = success, 0 = fail
+  if (!X509_digest(ca, digest, hash_buffer, &size))
+    return false;
+  for (unsigned i = 0; i < list->length; ++i)
+  {
+    if (X509_digest(list->buffer[i], digest, hash_buffer_trusted, &size) && (memcmp(hash_buffer_trusted, hash_buffer, 20) == 0)) // Do not compare potentially uninitialized values
+      return true;
+  }
+  return false;
+}
+
 DDS_Security_ValidationResult_t validate_local_identity(dds_security_authentication *instance, DDS_Security_IdentityHandle *local_identity_handle,
     DDS_Security_GUID_t *adjusted_participant_guid, const DDS_Security_DomainId domain_id, const DDS_Security_Qos *participant_qos,
     const DDS_Security_GUID_t *candidate_participant_guid, DDS_Security_SecurityException *ex)
@@ -737,8 +765,14 @@ DDS_Security_ValidationResult_t validate_local_identity(dds_security_authenticat
   trusted_ca_dir = DDS_Security_Property_get_value(&participant_qos->property.value, DDS_SEC_PROP_ACCESS_TRUSTED_CA_DIR);
   if (trusted_ca_dir && strlen(trusted_ca_dir) > 0)
   {
-    if (get_trusted_ca_list(trusted_ca_dir, &(implementation->trustedCAList), ex) != DDS_SECURITY_VALIDATION_OK)
+    X509Seq trusted_ca_list = { 0, NULL };
+    if (get_trusted_ca_list(trusted_ca_dir, &trusted_ca_list, ex) != DDS_SECURITY_VALIDATION_OK)
       goto err_inv_trusted_ca_dir;
+    // The handshakes of other local participants may be using the list
+    ddsrt_mutex_lock(&implementation->lock);
+    free_ca_list_contents(&implementation->trustedCAList);
+    implementation->trustedCAList = trusted_ca_list;
+    ddsrt_mutex_unlock(&implementation->lock);
   }
 
   crlPEM = DDS_Security_Property_get_value(&participant_qos->property.value, ORG_ECLIPSE_CYCLONEDDS_SEC_AUTH_CRL);
@@ -747,7 +781,11 @@ DDS_Security_ValidationResult_t validate_local_identity(dds_security_authenticat
     goto err_inv_identity_ca;
 
   /* check for CA if listed in trusted CA files */
-  if (implementation->trustedCAList.length > 0)
+  ddsrt_mutex_lock(&implementation->lock);
+  const bool use_trusted_ca_list = implementation->trustedCAList.length > 0;
+  const bool identity_ca_trusted = use_trusted_ca_list && ca_in_list(&implementation->trustedCAList, identityCA);
+  ddsrt_mutex_unlock(&implementation->lock);
+  if (use_trusted_ca_list)
   {
     if (crlPEM && strlen(crlPEM) > 0)
     {
@@ -757,25 +795,7 @@ DDS_Security_ValidationResult_t validate_local_identity(dds_security_authenticat
       DDS_Security_Exception_set(ex, DDS_AUTH_PLUGIN_CONTEXT, DDS_SECURITY_ERR_UNDEFINED_CODE, DDS_SECURITY_VALIDATION_FAILED, "Cannot specify both CRL and trusted_ca_list");
       goto err_identity_ca_not_trusted;
     }
-    const EVP_MD *digest = EVP_get_digestbyname("sha1");
-    uint32_t size;
-    unsigned char hash_buffer[20], hash_buffer_trusted[20];
-    DDS_Security_ValidationResult_t result = DDS_SECURITY_VALIDATION_FAILED;
-
-    // OpenSSL return value type int: 1 = success, 0 = fail
-    int digest_result = X509_digest(identityCA, digest, hash_buffer, &size);
-    if (digest_result) {
-      for (unsigned i = 0; i < implementation->trustedCAList.length; ++i)
-      {
-        digest_result = X509_digest(implementation->trustedCAList.buffer[i], digest, hash_buffer_trusted, &size);
-        if (digest_result && (memcmp(hash_buffer_trusted, hash_buffer, 20) == 0)) // Do not compare potentially uninitialized values
-        {
-          result = DDS_SECURITY_VALIDATION_OK;
-          break;
-        }
-      }
-    }
-    if (result != DDS_SECURITY_VALIDATION_OK)
+    if (!identity_ca_trusted)
     {
       DDS_Security_Exception_set(ex, DDS_AUTH_PLUGIN_CONTEXT, DDS_SECURITY_ERR_CA_NOT_TRUSTED_CODE, DDS_SECURITY_VALIDATION_FAILED, DDS_SECURITY_ERR_CA_NOT_TRUSTED_MESSAGE);
       goto err_identity_ca_not_trusted;
@@ -798,7 +818,8 @@ DDS_Security_ValidationResult_t validate_local_identity(dds_security_authenticat
   if (verify_certificate(identityCert, identityCA, crl, ex) != DDS_SECURITY_VALIDATION_OK)
     goto err_verification_failed;
 
-  if ((certExpiry = get_certificate_expiry(identityCert)) == DDS_TIME_INVALID)
+  // The identity can't remain valid beyond the end of the validity period of the CA
+  if ((certExpiry = min_certificate_expiry(identityCert, identityCA)) == DDS_TIME_INVALID)
   {
     DDS_Security_Exception_set(ex, DDS_AUTH_PLUGIN_CONTEXT, DDS_SECURITY_ERR_UNDEFINED_CODE, DDS_SECURITY_VALIDATION_FAILED, "Expiry date of the certificate is invalid");
     goto err_verification_failed;
@@ -1382,7 +1403,10 @@ static const DDS_Security_BinaryProperty_t *find_required_binprop_exactsize (con
   return prop;
 }
 
-static X509 *load_X509_certificate_from_binprop (const DDS_Security_BinaryProperty_t *prop, X509 *own_ca, X509_CRL *own_crl, const X509Seq *trusted_ca_list, DDS_Security_SecurityException *ex)
+// Also returns the expiry of the identity, which can't remain valid beyond the end of
+// the validity period of the CA that it was verified with.  The caller must hold the
+// lock, as that protects the list of trusted CAs.
+static X509 *load_X509_certificate_from_binprop (const DDS_Security_BinaryProperty_t *prop, X509 *own_ca, X509_CRL *own_crl, const X509Seq *trusted_ca_list, dds_time_t *expiry, DDS_Security_SecurityException *ex)
 {
   X509 *cert;
 
@@ -1401,7 +1425,10 @@ static X509 *load_X509_certificate_from_binprop (const DDS_Security_BinaryProper
 
   DDS_Security_ValidationResult_t result = DDS_SECURITY_VALIDATION_FAILED;
   if (trusted_ca_list->length == 0)
-    result = verify_certificate (cert, own_ca, own_crl, ex);
+  {
+    if ((result = verify_certificate (cert, own_ca, own_crl, ex)) == DDS_SECURITY_VALIDATION_OK)
+      *expiry = min_certificate_expiry (cert, own_ca);
+  }
   else
   {
     DDS_Security_Exception_clean (ex);
@@ -1409,7 +1436,10 @@ static X509 *load_X509_certificate_from_binprop (const DDS_Security_BinaryProper
     {
       DDS_Security_Exception_reset (ex);
       if ((result = verify_certificate (cert, trusted_ca_list->buffer[i], NULL, ex)) == DDS_SECURITY_VALIDATION_OK)
+      {
+        *expiry = min_certificate_expiry (cert, trusted_ca_list->buffer[i]);
         break;
+      }
     }
   }
   if (result != DDS_SECURITY_VALIDATION_OK || check_certificate_expiry (cert, ex) != DDS_SECURITY_VALIDATION_OK)
@@ -1469,13 +1499,15 @@ static DDS_Security_ValidationResult_t validate_handshake_token_impl (const DDS_
 
     if ((c_id = find_required_nonempty_binprop (token, DDS_AUTHTOKEN_PROP_C_ID, ex)) == NULL)
       return DDS_SECURITY_VALIDATION_FAILED;
-    if ((identityCert = load_X509_certificate_from_binprop (c_id, relation->localIdentity->identityCA, relation->localIdentity->crl, trusted_ca_list, ex)) == NULL)
+    dds_time_t identityExpiry;
+    if ((identityCert = load_X509_certificate_from_binprop (c_id, relation->localIdentity->identityCA, relation->localIdentity->crl, trusted_ca_list, &identityExpiry, ex)) == NULL)
       return DDS_SECURITY_VALIDATION_FAILED;
 
     /* TODO: check if an identity certificate was already associated with the remote identity and when that is the case both should be the same */
     if (relation->remoteIdentity->identityCert)
       X509_free (relation->remoteIdentity->identityCert);
     relation->remoteIdentity->identityCert = identityCert;
+    relation->remoteIdentity->identityExpiry = identityExpiry;
 
     if ((c_perm = find_required_binprop (token, DDS_AUTHTOKEN_PROP_C_PERM, ex)) == NULL)
       return DDS_SECURITY_VALIDATION_FAILED;
@@ -2005,7 +2037,7 @@ DDS_Security_ValidationResult_t process_handshake(dds_security_authentication *i
   {
     /* setup expiry listener */
     RemoteIdentityInfo *remoteIdentity = handshake->relation->remoteIdentity;
-    dds_time_t cert_exp = get_certificate_expiry(remoteIdentity->identityCert);
+    dds_time_t cert_exp = remoteIdentity->identityExpiry;
     if (cert_exp == DDS_TIME_INVALID)
     {
       DDS_Security_Exception_set(ex, DDS_AUTH_PLUGIN_CONTEXT, DDS_SECURITY_ERR_UNDEFINED_CODE, DDS_SECURITY_VALIDATION_FAILED, "Expiry date of the certificate is invalid");

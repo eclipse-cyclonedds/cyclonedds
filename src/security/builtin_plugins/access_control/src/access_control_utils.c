@@ -295,6 +295,37 @@ static bool PKCS7_document_from_data(const char *data, size_t len, PKCS7 **p7, B
   return true;
 }
 
+bool ac_X509_certificate_check_validity(const X509 *cert, DDS_Security_SecurityException *ex)
+{
+  if (X509_cmp_current_time (X509_get0_notBefore (cert)) >= 0)
+  {
+    DDS_Security_Exception_set(ex, DDS_ACCESS_CONTROL_PLUGIN_CONTEXT, DDS_SECURITY_ERR_CERT_STARTDATE_IN_FUTURE_CODE, 0, DDS_SECURITY_ERR_CERT_STARTDATE_IN_FUTURE_MESSAGE);
+    return false;
+  }
+  if (X509_cmp_current_time (X509_get0_notAfter (cert)) <= 0)
+  {
+    DDS_Security_Exception_set(ex, DDS_ACCESS_CONTROL_PLUGIN_CONTEXT, DDS_SECURITY_ERR_CERT_EXPIRED_CODE, 0, DDS_SECURITY_ERR_CERT_EXPIRED_MESSAGE);
+    return false;
+  }
+  return true;
+}
+
+dds_time_t ac_X509_certificate_expiry(const X509 *cert)
+{
+  int days, seconds;
+  const ASN1_TIME *asn1 = X509_get0_notAfter (cert);
+  if (asn1 == NULL || ASN1_TIME_diff (&days, &seconds, NULL, asn1) != 1)
+    return DDS_TIME_INVALID;
+  const dds_time_t now = dds_time ();
+  const int64_t secs = (int64_t) days * 86400 + seconds;
+  if (secs <= 0)
+    return now;
+  else if (secs >= (INT64_MAX - now) / DDS_NSECS_IN_SEC)
+    return DDS_NEVER;
+  else
+    return now + secs * DDS_NSECS_IN_SEC;
+}
+
 static bool PKCS7_document_verify(PKCS7 *p7, X509 *cert, BIO *inbio, BIO **outbio, DDS_Security_SecurityException *ex)
 {
   bool result = false;
@@ -304,6 +335,14 @@ static bool PKCS7_document_verify(PKCS7 *p7, X509 *cert, BIO *inbio, BIO **outbi
   assert(cert);
   assert(inbio);
   assert(outbio);
+
+  // The document is signed by the permissions CA itself, which is trusted without
+  // building a chain (PKCS7_NOVERIFY), so its validity period must be checked here
+  if (!ac_X509_certificate_check_validity(cert, ex))
+  {
+    *outbio = NULL;
+    return false;
+  }
 
   if ((*outbio = BIO_new(BIO_s_mem())) == NULL)
     DDS_Security_Exception_set_with_openssl_error(ex, DDS_ACCESS_CONTROL_PLUGIN_CONTEXT, DDS_SECURITY_ERR_ALLOCATION_FAILED_CODE, 0, DDS_SECURITY_ERR_ALLOCATION_FAILED_MESSAGE ": ");
@@ -359,6 +398,19 @@ err_read_data:
   return result;
 }
 
+static bool add_name_value_property(char *tok, DDS_Security_PropertySeq *properties)
+{
+  char *name = ddsrt_strsep (&tok, "=");
+  name = ddsrt_str_trim_ord_space(name);
+  tok = ddsrt_str_trim_ord_space(tok);
+  if (name == NULL || strlen(name) == 0 || tok == NULL || properties->_length >= properties->_maximum)
+    return false;
+  properties->_buffer[properties->_length].name = ddsrt_strdup(name);
+  properties->_buffer[properties->_length].value = ddsrt_strdup(tok);
+  properties->_length++;
+  return true;
+}
+
 static bool string_to_properties(const char *str, DDS_Security_PropertySeq *properties)
 {
   char *copy = ddsrt_strdup (str), *cursor = copy, *tok;
@@ -366,55 +418,84 @@ static bool string_to_properties(const char *str, DDS_Security_PropertySeq *prop
   {
     if (strlen(tok) == 0)
       continue;
-    char *name = ddsrt_strsep (&tok, "=");
-    name = ddsrt_str_trim_ord_space(name);
-    tok = ddsrt_str_trim_ord_space(tok);
-    if (name == NULL || tok == NULL || properties->_length >= properties->_maximum)
+    if (!add_name_value_property(tok, properties))
     {
       ddsrt_free (copy);
       return false;
     }
-    properties->_buffer[properties->_length].name = ddsrt_strdup(name);
-    properties->_buffer[properties->_length].value = ddsrt_strdup(tok);
-    properties->_length++;
   }
   ddsrt_free (copy);
   return true;
 }
 
+// The subject name of a certificate is in the RFC 2253 format, in which only an
+// unescaped comma separates the attributes: other characters, such as "/" and "|",
+// are part of the value and an empty attribute is invalid
+static bool rfc2253_to_properties(const char *str, DDS_Security_PropertySeq *properties)
+{
+  bool result = true;
+  char *copy = ddsrt_strdup (str), *tok = copy;
+  for (char *c = copy; result; c++)
+  {
+    if (*c == '\\' && c[1] != '\0')
+      c++;
+    else if (*c == ',' || *c == '\0')
+    {
+      const bool last = (*c == '\0');
+      *c = '\0';
+      result = add_name_value_property(tok, properties);
+      if (last)
+        break;
+      tok = c + 1;
+    }
+  }
+  ddsrt_free (copy);
+  return result;
+}
+
 bool ac_check_subjects_are_equal(const char *permissions_sn, const char *identity_sn)
 {
+  // Both subject names must consist of the same attributes: every attribute of one
+  // must match a distinct attribute of the other, independent of the order. Checking
+  // only that every attribute of the identity occurs in the permissions grant would
+  // allow a certificate with a subset of the attributes (or with duplicates of some
+  // attribute) to match a grant meant for a different subject.
   bool result = false;
-  char *copy_idsn = ddsrt_strdup (identity_sn), *cursor_idsn = copy_idsn, *tok_idsn;
-  DDS_Security_PropertySeq prop_pmsn;
-  prop_pmsn._length = 0;
-  prop_pmsn._maximum = 20;
+  bool *matched = NULL;
+  DDS_Security_PropertySeq prop_pmsn, prop_idsn;
+  prop_pmsn._length = prop_idsn._length = 0;
+  prop_pmsn._maximum = prop_idsn._maximum = 20;
   prop_pmsn._buffer = ddsrt_malloc(prop_pmsn._maximum * sizeof(DDS_Security_Property_t));
+  prop_idsn._buffer = ddsrt_malloc(prop_idsn._maximum * sizeof(DDS_Security_Property_t));
 
-  if (!string_to_properties(permissions_sn, &prop_pmsn))
+  if (!string_to_properties(permissions_sn, &prop_pmsn) || !rfc2253_to_properties(identity_sn, &prop_idsn))
+    goto check_subj_equal_failed;
+  if (prop_pmsn._length == 0 || prop_pmsn._length != prop_idsn._length)
     goto check_subj_equal_failed;
 
-  while ((tok_idsn = ddsrt_strsep (&cursor_idsn, ",/|")) != NULL)
+  matched = ddsrt_malloc (prop_pmsn._length * sizeof (*matched));
+  for (uint32_t i = 0; i < prop_pmsn._length; i++)
+    matched[i] = false;
+  for (uint32_t i = 0; i < prop_idsn._length; i++)
   {
-    char *value_pmsn;
-    char *name_idsn = ddsrt_strsep (&tok_idsn, "=");
-    name_idsn = ddsrt_str_trim_ord_space(name_idsn);
-    tok_idsn = ddsrt_str_trim_ord_space(tok_idsn);
-    if (name_idsn == NULL || tok_idsn == NULL)
-      goto check_subj_equal_failed;
-    value_pmsn = DDS_Security_Property_get_value(&prop_pmsn, name_idsn);
-    if (value_pmsn == NULL || strcmp(tok_idsn, value_pmsn) != 0)
+    uint32_t j;
+    for (j = 0; j < prop_pmsn._length; j++)
     {
-      ddsrt_free(value_pmsn);
-      goto check_subj_equal_failed;
+      if (!matched[j] &&
+          strcmp (prop_idsn._buffer[i].name, prop_pmsn._buffer[j].name) == 0 &&
+          strcmp (prop_idsn._buffer[i].value, prop_pmsn._buffer[j].value) == 0)
+        break;
     }
-    ddsrt_free(value_pmsn);
+    if (j == prop_pmsn._length)
+      goto check_subj_equal_failed;
+    matched[j] = true;
   }
   result = true;
 
 check_subj_equal_failed:
-  ddsrt_free(copy_idsn);
+  ddsrt_free(matched);
   DDS_Security_PropertySeq_deinit(&prop_pmsn);
+  DDS_Security_PropertySeq_deinit(&prop_idsn);
   return result;
 }
 
@@ -527,5 +608,162 @@ bool ac_fnmatch(const char* pat, const char* str)
       break;
     }
   }
+}
+
+// Partition patterns: a token is a literal character, "?", "*" or (in a permissions
+// document only) a character class
+enum ppat_kind { PPAT_LIT, PPAT_ANY, PPAT_STAR, PPAT_CLASS, PPAT_NONE };
+struct ppat_token {
+  enum ppat_kind kind;
+  char c;               // PPAT_LIT
+  const char *cls;      // PPAT_CLASS: first character after the "["
+};
+
+// Tokenizes a pattern, with "allow_class" set it uses the syntax of ac_fnmatch, else
+// that of the partition matching in DDSI ("*" and "?" are the only special characters).
+// A sequence of "*" and "?" is normalized to all "?" followed by a single "*" (if
+// there is any "*"), which doesn't change the set of matching strings.
+static bool ppat_class_matches (const struct ppat_token *t, char c)
+{
+  char *end;
+  return sequencematch (t->cls, c, &end) == SEQ_MATCH;
+}
+
+static struct ppat_token *ppat_tokenize (const char *pat, bool allow_class, size_t *ntokens)
+{
+  struct ppat_token *ts = ddsrt_malloc ((strlen (pat) + 1) * sizeof (*ts));
+  size_t n = 0;
+  while (*pat)
+  {
+    if (*pat == '*' || *pat == '?')
+    {
+      bool star = false;
+      for (; *pat == '*' || *pat == '?'; pat++)
+      {
+        if (*pat == '*')
+          star = true;
+        else
+          ts[n++] = (struct ppat_token) { .kind = PPAT_ANY };
+      }
+      if (star)
+        ts[n++] = (struct ppat_token) { .kind = PPAT_STAR };
+    }
+    else if (*pat == '[' && allow_class)
+    {
+      char *end;
+      if (sequencematch (pat + 1, 0, &end) == SEQ_ERR)
+      {
+        // ac_fnmatch fails on reaching an invalid class, i.e., it matches no character
+        ts[n++] = (struct ppat_token) { .kind = PPAT_NONE };
+        break;
+      }
+      ts[n] = (struct ppat_token) { .kind = PPAT_CLASS, .cls = pat + 1 };
+      // a class that matches no character at all can't match anything
+      bool empty = true;
+      for (int c = 1; c < 256 && empty; c++)
+        if (ppat_class_matches (&ts[n], (char) c))
+          empty = false;
+      if (empty)
+        ts[n].kind = PPAT_NONE;
+      n++;
+      pat = end;
+    }
+    else
+    {
+      ts[n++] = (struct ppat_token) { .kind = PPAT_LIT, .c = *pat++ };
+    }
+  }
+  *ntokens = n;
+  return ts;
+}
+
+// Whether there is a single character matching both rule token r and partition token p
+// (neither of which is "*"), errs on the side of "true" for a character class and "?"
+static bool ppat_char_intersects (const struct ppat_token *r, const struct ppat_token *p)
+{
+  if (r->kind == PPAT_NONE)
+    return false;
+  if (r->kind == PPAT_ANY || p->kind == PPAT_ANY)
+    return true;
+  assert (p->kind == PPAT_LIT);
+  return (r->kind == PPAT_LIT) ? (r->c == p->c) : ppat_class_matches (r, p->c);
+}
+
+// Whether all characters matching partition token p also match rule token r (neither
+// of which is "*"), errs on the side of "false" for a character class and "?"
+static bool ppat_char_covers (const struct ppat_token *r, const struct ppat_token *p)
+{
+  switch (r->kind)
+  {
+    case PPAT_ANY: return true;
+    case PPAT_LIT: return p->kind == PPAT_LIT && r->c == p->c;
+    case PPAT_CLASS: return p->kind == PPAT_LIT && ppat_class_matches (r, p->c);
+    default: return false;
+  }
+}
+
+enum ppat_op { PPAT_INTERSECTS, PPAT_CONTAINS };
+
+// Dynamic programming over the suffixes of the tokenized rule and partition patterns,
+// cur[j] (next[j]) is the result for rule suffix i (i+1) and partition suffix j.
+static bool ppat_eval (const char *rule_pat, const char *partition, enum ppat_op op)
+{
+  size_t n, m;
+  struct ppat_token *r = ppat_tokenize (rule_pat, true, &n);
+  struct ppat_token *p = ppat_tokenize (partition, false, &m);
+  bool *next = ddsrt_malloc ((m + 1) * sizeof (*next));
+  bool *cur = ddsrt_malloc ((m + 1) * sizeof (*cur));
+  for (size_t i = n + 1; i-- > 0; )
+  {
+    for (size_t j = m + 1; j-- > 0; )
+    {
+      const bool rstar = (i < n && r[i].kind == PPAT_STAR);
+      const bool pstar = (j < m && p[j].kind == PPAT_STAR);
+      bool res;
+      if (op == PPAT_INTERSECTS)
+      {
+        // some string matches both
+        res = (i == n && j == m);
+        if (rstar) // "*" matching nothing, or a character matched by p[j] and possibly more
+          res = res || next[j] || (j < m && !pstar && cur[j + 1]);
+        if (pstar) // "*" matching nothing, or a character matched by r[i] and possibly more
+          res = res || cur[j + 1] || (i < n && !rstar && r[i].kind != PPAT_NONE && next[j]);
+        if (i < n && j < m && !rstar && !pstar)
+          res = res || (ppat_char_intersects (&r[i], &p[j]) && next[j + 1]);
+      }
+      else
+      {
+        // all strings matching the partition match the rule
+        if (i == n)
+          res = (j == m);
+        else if (rstar) // "*" covering nothing, or p[j] and possibly more
+          res = next[j] || (j < m && cur[j + 1]);
+        else if (j == m)
+          res = false;
+        else if (pstar) // "*" matching nothing, or a first character that r[i] must cover whatever it is
+          res = r[i].kind == PPAT_ANY && cur[j + 1] && next[j];
+        else
+          res = ppat_char_covers (&r[i], &p[j]) && next[j + 1];
+      }
+      cur[j] = res;
+    }
+    bool *tmp = next; next = cur; cur = tmp;
+  }
+  const bool result = next[0];
+  ddsrt_free (cur);
+  ddsrt_free (next);
+  ddsrt_free (p);
+  ddsrt_free (r);
+  return result;
+}
+
+bool ac_partition_pattern_intersects (const char *rule_pat, const char *partition)
+{
+  return ppat_eval (rule_pat, partition, PPAT_INTERSECTS);
+}
+
+bool ac_partition_pattern_contains (const char *rule_pat, const char *partition)
+{
+  return ppat_eval (rule_pat, partition, PPAT_CONTAINS);
 }
 
