@@ -729,3 +729,112 @@ CU_Test (ddsi_plist, data_representation_dedup, .init = ddsi_plist_init_tables)
 
   teardown (&gv);
 }
+
+static void decode_participant_plist (ddsi_plist_t *plist, struct ddsi_domaingv *gv, ddsi_vendorid_t vendor, const unsigned char *data, size_t size)
+{
+  const ddsi_plist_src_t src = {
+    .protocol_version = { 2, 1 },
+    .vendorid = vendor,
+    .encoding = DDSI_RTPS_PL_CDR_BE,
+    .buf = data,
+    .bufsz = size,
+    .strict = false
+  };
+  const dds_return_t rc = ddsi_plist_init_frommsg (plist, NULL, ~(uint64_t)0, ~(uint64_t)0, &src, gv, DDSI_PLIST_CONTEXT_PARTICIPANT);
+  CU_ASSERT_EQ_FATAL (rc, DDS_RETCODE_OK);
+}
+
+static void check_version_string (ddsi_vendorid_t vendor, const ddsi_plist_t *plist, const char *exp)
+{
+  char *str = ddsi_plist_version_string (vendor, plist);
+  if (exp == NULL)
+    CU_ASSERT (str == NULL);
+  else
+  {
+    CU_ASSERT_FATAL (str != NULL);
+    CU_ASSERT_STREQ (str, exp);
+  }
+  ddsrt_free (str);
+}
+
+// Cyclone and OpenSplice send the participant version info (0x8007) with
+// version 0 and the version as text, which is returned as-is; other vendors
+// may use the same parameter id for something else
+CU_Test (ddsi_plist, participant_version_string, .init = ddsi_plist_init_tables)
+{
+  // as sent by OpenSplice 6.9.210323OSS (from a capture), with the "unused" words not 0
+  static const char text[] = "e84f5ab9c2b7/6.9.210323OSS///\"x86_64.linux-gcc7-glibc2.27\"/x86_64.linux-gcc7-glibc2.27";
+  DDSRT_STATIC_ASSERT (sizeof (text) == 87);
+  unsigned char data[4 + 20 + 4 + 88 + 4] = {
+    HDR (DDSI_PID_ADLINK_PARTICIPANT_VERSION_INFO, 112),
+    SER32BE (0), SER32BE (0x3f), SER32BE (0x94cb2864), SER32BE (0x40000000), SER32BE (0x71cf2864),
+    SER32BE (87)
+  };
+  memcpy (data + 28, text, sizeof (text));
+  data[sizeof (data) - 4] = 0; data[sizeof (data) - 3] = 1; // sentinel
+  struct ddsi_domaingv gv;
+  setup (&gv, 0);
+  static const struct { ddsi_vendorid_t vendor; const char *version; } cases[] = {
+    { DDSI_VENDORID_INIT (ADLINK_OSPL), text },
+    { DDSI_VENDORID_INIT (ADLINK_LITE), text },
+    { DDSI_VENDORID_INIT (ECLIPSE), text },
+    { DDSI_VENDORID_INIT (RTI), NULL },
+    { DDSI_VENDORID_INIT (EPROSIMA), NULL },
+    { DDSI_VENDORID_INIT (OCI), NULL }
+  };
+  for (size_t i = 0; i < sizeof (cases) / sizeof (cases[0]); i++)
+  {
+    ddsi_plist_t plist;
+    decode_participant_plist (&plist, &gv, cases[i].vendor, data, sizeof (data));
+    check_version_string (cases[i].vendor, &plist, cases[i].version);
+    ddsi_plist_fini (&plist);
+  }
+  teardown (&gv);
+
+  // Cyclone; nothing known
+  ddsi_plist_t plist;
+  ddsi_plist_init_empty (&plist);
+  plist.present = PP_ADLINK_PARTICIPANT_VERSION_INFO;
+  memset (&plist.adlink_participant_version_info, 0, sizeof (plist.adlink_participant_version_info));
+  char cyclone[] = "host/11.1.0/Linux/Linux";
+  plist.adlink_participant_version_info.internals = cyclone;
+  check_version_string (DDSI_VENDORID (ECLIPSE), &plist, cyclone);
+  plist.adlink_participant_version_info.internals = NULL;
+  check_version_string (DDSI_VENDORID (ECLIPSE), &plist, NULL);
+  plist.present = 0;
+  check_version_string (DDSI_VENDORID (ECLIPSE), &plist, NULL);
+}
+
+// RTI, eProsima and Twin Oaks send a 4-octet product version in 0x8000, any
+// other vendor is ignored; the bytes are as captured from the shape demos
+// (Connext 7.7.0, Fast DDS 3.6.1, CoreDX 6.15.3) or as Wireshark decodes them
+CU_Test (ddsi_plist, product_version, .init = ddsi_plist_init_tables)
+{
+  static const struct { ddsi_vendorid_t vendor; unsigned char v[4]; const char *version; } cases[] = {
+    { DDSI_VENDORID_INIT (RTI), { 7, 7, 0, 0 }, "7.7.0.0" },
+    { DDSI_VENDORID_INIT (RTI), { 4, 5, 'f', 0 }, "4.5f" },
+    { DDSI_VENDORID_INIT (RTI), { 4, 5, 'f', 2 }, "4.5f rev2" },
+    { DDSI_VENDORID_INIT (RTI_MICRO), { 4, 1, 0, 0 }, "4.1.0.0" },
+    { DDSI_VENDORID_INIT (RTI_MICRO), { 2, 4, 9, 1 }, "2.4.1.9" },
+    { DDSI_VENDORID_INIT (EPROSIMA), { 3, 6, 1, 1 }, "3.6.1.1" },
+    { DDSI_VENDORID_INIT (TWINOAKS), { 6, 15, 3, 0 }, "6.15.3.0" },
+    { DDSI_VENDORID_INIT (ECLIPSE), { 7, 7, 0, 0 }, NULL },
+    { DDSI_VENDORID_INIT (ADLINK_OSPL), { 7, 7, 0, 0 }, NULL },
+    { DDSI_VENDORID_INIT (OCI), { 7, 7, 0, 0 }, NULL }
+  };
+  struct ddsi_domaingv gv;
+  setup (&gv, 0);
+  for (size_t i = 0; i < sizeof (cases) / sizeof (cases[0]); i++)
+  {
+    const unsigned char data[] = {
+      HDR (DDSI_PID_PRODUCT_VERSION, 4), cases[i].v[0], cases[i].v[1], cases[i].v[2], cases[i].v[3],
+      HDR (DDSI_PID_SENTINEL, 0)
+    };
+    ddsi_plist_t plist;
+    decode_participant_plist (&plist, &gv, cases[i].vendor, data, sizeof (data));
+    CU_ASSERT_EQ (!!(plist.present & PP_PRODUCT_VERSION), cases[i].version != NULL);
+    check_version_string (cases[i].vendor, &plist, cases[i].version);
+    ddsi_plist_fini (&plist);
+  }
+  teardown (&gv);
+}

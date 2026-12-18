@@ -344,6 +344,35 @@ typedef struct dds_builtintopic_participant
 dds_builtintopic_participant_t;
 
 /**
+ * @brief DDSI-RTPS vendor id
+ * @ingroup builtintopic
+ */
+typedef struct dds_vendorid {
+  unsigned char id[2]; /**< Vendor id as in the RTPS header */
+} dds_vendorid_t;
+
+/**
+ * @brief DDSI-RTPS protocol version
+ * @ingroup builtintopic
+ */
+typedef struct dds_protocol_version {
+  unsigned char major; /**< Major version */
+  unsigned char minor; /**< Minor version */
+} dds_protocol_version_t;
+
+/**
+ * @brief Vendor and version information of a participant
+ * @ingroup builtintopic
+ *
+ * Free with @ref dds_free_participant_version_info.
+ */
+typedef struct dds_participant_version_info {
+  dds_vendorid_t vendor_id; /**< Vendor id of the participant */
+  dds_protocol_version_t protocol_version; /**< RTPS protocol version the participant advertises in discovery, 0.0 if it sends none */
+  char *version; /**< Version information as sent by the participant, NULL if it sends none */
+} dds_participant_version_info_t;
+
+/**
  * @brief Structure of a key in the Builtin topic DcpsTopic.
  * @ingroup builtintopic
  */
@@ -545,6 +574,42 @@ dds_get_instance_handle(dds_entity_t entity, dds_instance_handle_t *ihdl);
  */
 DDS_EXPORT dds_return_t
 dds_get_guid (dds_entity_t entity, dds_guid_t *guid);
+
+/**
+ * @brief Get the vendor and version information of a participant in the domain.
+ * @ingroup builtintopic
+ * @component participant
+ *
+ * The participant can be a local one or one discovered on the network, as
+ * given by the key of a DCPSParticipant sample.  The version information is
+ * returned in full, as the participant sent it during discovery, or NULL if
+ * it sends none.
+ *
+ * @param[in]  entity  Any entity in the domain of the participant
+ * @param[in]  guid    GUID of the participant
+ * @param[out] info    Where to store the vendor id and version, free with
+ *                     @ref dds_free_participant_version_info
+ *
+ * @retval DDS_RETCODE_OK The vendor id and version were returned.
+ * @retval DDS_RETCODE_BAD_PARAMETER The @p guid or @p info pointer is NULL.
+ * @retval DDS_RETCODE_ILLEGAL_OPERATION The entity is not in a domain.
+ * @retval DDS_RETCODE_NOT_FOUND The participant is not (or no longer) known.
+ * @see @ref entity_handle_errors
+ */
+DDS_EXPORT dds_return_t
+dds_get_participant_version_info (dds_entity_t entity, const dds_guid_t *guid, dds_participant_version_info_t *info);
+
+/**
+ * @brief Free the contents of a @ref dds_participant_version_info_t.
+ * @ingroup builtintopic
+ * @component participant
+ *
+ * Frees the version text, not the structure itself, which belongs to the caller.
+ *
+ * @param[in,out] info  Information returned by @ref dds_get_participant_version_info
+ */
+DDS_EXPORT void
+dds_free_participant_version_info (dds_participant_version_info_t *info);
 
 /**
  * @brief Read the selected status flags without clearing them.

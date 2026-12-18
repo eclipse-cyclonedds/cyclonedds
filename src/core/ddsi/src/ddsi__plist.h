@@ -53,7 +53,7 @@ struct ddsi_xmsg;
 #define PP_ENDPOINT_GUID                        ((uint64_t)1 << 24)
 #define PP_ADLINK_PARTICIPANT_VERSION_INFO      ((uint64_t)1 << 26)
 #define PP_ADLINK_TYPE_DESCRIPTION              ((uint64_t)1 << 27)
-// ((uint64_t)1 << 28) is available
+#define PP_PRODUCT_VERSION                      ((uint64_t)1 << 28)
 #ifdef DDSRT_HAVE_SSM
 #define PP_READER_FAVOURS_SSM                   ((uint64_t)1 << 29)
 #endif
@@ -396,6 +396,23 @@ unsigned char *ddsi_plist_quickscan (struct ddsi_rsample_info *dest, const ddsi_
  * @retval DDS_RETCODE_OK             valid input, `needle` is present
 */
 dds_return_t ddsi_plist_findparam_checking (const void *buf, size_t bufsz, uint16_t encoding, ddsi_parameterid_t needle, void **needlep, size_t *needlesz);
+
+/**
+ * @brief The version information a participant sent in its discovery data, as text
+ * @component parameter_list
+ *
+ * The information is returned in full, as each vendor sends it:
+ * - Cyclone DDS and OpenSplice (ADLINK vendor ids): the text of the
+ *   participant version info, each with its own layout
+ * - RTI Connext, RTI Connext Micro, eProsima Fast DDS and Twin Oaks CoreDX:
+ *   the four numbers of the product version, as each of them defines them
+ *
+ * @param[in]  vendor     vendor id of the participant
+ * @param[in]  plist      discovery data of the participant
+ * @returns The version information (to be freed with ddsrt_free), or NULL if
+ *   the participant sent none
+ */
+char *ddsi_plist_version_string (ddsi_vendorid_t vendor, const ddsi_plist_t *plist);
 
 #if defined (__cplusplus)
 }
