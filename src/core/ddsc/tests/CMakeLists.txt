@@ -70,6 +70,7 @@ set(ddsc_test_sources
     "entity_status.c"
     "err_check.c"
     "filter.c"
+    "hb_ack_latency.c"
     "instance_get_key.c"
     "instance_handle.c"
     "listener.c"
