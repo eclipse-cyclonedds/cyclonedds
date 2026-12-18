@@ -95,10 +95,14 @@ static void cpf (struct st *st, const char *fmt, ...)
   }
   else
   {
+    const size_t avail = sizeof (st->chunkbuf) - st->pos;
     va_list ap;
     va_start (ap, fmt);
-    const int cnt = vsnprintf (st->chunkbuf + st->pos, sizeof (st->chunkbuf) - st->pos, fmt, ap);
-    if (cnt < 0 || cnt > UINT16_MAX - st->pos)
+    const int cnt = vsnprintf (st->chunkbuf + st->pos, avail, fmt, ap);
+    // vsnprintf returns what it would have written, but pos doubles as the
+    // length of the data cpemitchunk hands to ddsi_conn_write, so it may only
+    // ever advance by what ended up in chunkbuf
+    if (cnt < 0 || (size_t) cnt >= avail)
       st->error = true;
     else
       st->pos = (uint16_t) (st->pos + cnt);
