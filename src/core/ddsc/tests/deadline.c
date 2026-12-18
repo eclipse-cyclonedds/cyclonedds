@@ -587,6 +587,58 @@ CU_Test (ddsc_deadline, per_instance_notifications, .init = ddsi_deadline_init, 
   ddsrt_mutex_destroy (&notifications.lock);
 }
 
+CU_Test(ddsc_deadline, exclusive_ownership_failover, .timeout = 20)
+{
+  const dds_entity_t pp = dds_create_participant (DDS_DOMAIN_DEFAULT, NULL, NULL);
+  CU_ASSERT_GT_FATAL (pp, 0);
+  char name[100];
+  const dds_entity_t tp = dds_create_topic (pp, &Space_Type1_desc, create_unique_topic_name ("ddsc_deadline_ownership", name, sizeof (name)), NULL, NULL);
+  CU_ASSERT_GT_FATAL (tp, 0);
+
+  dds_qos_t *qos = dds_create_qos ();
+  dds_qset_reliability (qos, DDS_RELIABILITY_RELIABLE, DDS_INFINITY);
+  dds_qset_ownership (qos, DDS_OWNERSHIP_EXCLUSIVE);
+  dds_qset_deadline (qos, WRITER_DEADLINE);
+  const dds_entity_t rd = dds_create_reader (pp, tp, qos, NULL);
+  CU_ASSERT_GT_FATAL (rd, 0);
+  const int32_t strength[] = { 20, 10 };
+  dds_entity_t wr[2];
+  for (size_t i = 0; i < sizeof (wr) / sizeof (wr[0]); i++)
+  {
+    dds_qset_ownership_strength (qos, strength[i]);
+    wr[i] = dds_create_writer (pp, tp, qos, NULL);
+    CU_ASSERT_GT_FATAL (wr[i], 0);
+    sync_reader_writer (pp, rd, pp, wr[i]);
+  }
+  dds_delete_qos (qos);
+
+  /* The strong writer owns the instance and then goes quiet, while the weak one
+     keeps writing well within the deadline. Its rejected samples must not renew
+     the deadline, or ownership never moves to the weak writer. */
+  CU_ASSERT_EQ_FATAL (dds_write (wr[0], &(Space_Type1){ 1, strength[0], 0 }), DDS_RETCODE_OK);
+  const dds_time_t tquiet = dds_time ();
+  dds_time_t tfailover = 0;
+  for (int32_t i = 0; i < 80 && tfailover == 0; i++)
+  {
+    CU_ASSERT_EQ_FATAL (dds_write (wr[1], &(Space_Type1){ 1, strength[1], i }), DDS_RETCODE_OK);
+    dds_sleepfor (WRITER_DEADLINE / 4);
+    Space_Type1 rd_sample;
+    void *raw = &rd_sample;
+    dds_sample_info_t si;
+    while (dds_take (rd, &raw, &si, 1, 1) == 1)
+      if (si.valid_data && rd_sample.long_2 == strength[1])
+        tfailover = dds_time ();
+  }
+  tprintf ("weak writer took over after %"PRId64" ns\n", tfailover ? tfailover - tquiet : -1);
+  CU_ASSERT_NEQ (tfailover, 0);
+
+  dds_requested_deadline_missed_status_t requested;
+  CU_ASSERT_EQ_FATAL (dds_get_requested_deadline_missed_status (rd, &requested), DDS_RETCODE_OK);
+  CU_ASSERT_GT (requested.total_count, 0);
+
+  CU_ASSERT_EQ (dds_delete (pp), DDS_RETCODE_OK);
+}
+
 CU_Test(ddsc_deadline, insanely_short)
 {
   // The "*"s in the odm,rdm checks causes it to print the actual values
