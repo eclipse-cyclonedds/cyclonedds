@@ -4017,7 +4017,11 @@ static void cur_file(
         if (sharp_file) {                       /* Main input file  */
             name = file->filename;
         } else if (str_eq( file->filename, file->real_fname)) {
-            sprintf( work_buf, "%s%s", *(file->dirp), cur_fname);
+            /* A file found relative to the directory of its includer is   */
+            /* at dirp + src_dir + fname: leaving out src_dir yields a     */
+            /* path that does not exist for nested "" includes.            */
+            sprintf( work_buf, "%s%s%s", *(file->dirp)
+                    , file->src_dir ? file->src_dir : null, cur_fname);
             name = work_buf;
         } else {            /* Changed by '#line fname' directive   */
             name = file->filename;
