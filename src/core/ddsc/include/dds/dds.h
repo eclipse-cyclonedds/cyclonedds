@@ -344,6 +344,29 @@ typedef struct dds_builtintopic_participant
 dds_builtintopic_participant_t;
 
 /**
+ * @brief DDSI-RTPS vendor id, e.g. {1, 0x10} for Eclipse Cyclone DDS
+ * @ingroup builtintopic
+ */
+typedef struct dds_vendorid {
+  unsigned char id[2]; /**< Vendor id as in the RTPS header */
+} dds_vendorid_t;
+
+/**
+ * @brief Size of the version text in @ref dds_participant_version_info_t
+ * @ingroup builtintopic
+ */
+#define DDS_PARTICIPANT_VERSION_SIZE 64
+
+/**
+ * @brief Vendor and product version of a participant
+ * @ingroup builtintopic
+ */
+typedef struct dds_participant_version_info {
+  dds_vendorid_t vendor_id; /**< Vendor id of the participant, see also @ref dds_vendor_name */
+  char version[DDS_PARTICIPANT_VERSION_SIZE]; /**< Product version as text, empty if the participant does not send it */
+} dds_participant_version_info_t;
+
+/**
  * @brief Structure of a key in the Builtin topic DcpsTopic.
  * @ingroup builtintopic
  */
@@ -545,6 +568,45 @@ dds_get_instance_handle(dds_entity_t entity, dds_instance_handle_t *ihdl);
  */
 DDS_EXPORT dds_return_t
 dds_get_guid (dds_entity_t entity, dds_guid_t *guid);
+
+/**
+ * @brief Get the vendor and product version of a participant in the domain.
+ * @ingroup builtintopic
+ * @component participant
+ *
+ * The participant can be a local one or one discovered on the network, e.g.
+ * from the key of a DCPSParticipant sample.  The version is formatted by Cyclone
+ * DDS from what the participant sent during discovery:
+ * - Eclipse Cyclone DDS: "major.minor.patch+commit", e.g. "11.1.0+b16040f033e3ce8dcfd7cd7c";
+ *   versions before 11.2 send no commit (e.g. "0.10.5")
+ * - RTI Connext DDS and eProsima Fast DDS: "major.minor.patch", e.g. "7.3.0"
+ * - in all cases a non-zero fourth number is added as ".revision"
+ * - other vendors: an empty string
+ *
+ * @param[in]  entity  Any entity in the domain of the participant
+ * @param[in]  guid    GUID of the participant
+ * @param[out] info    Where to store the vendor id and version
+ *
+ * @retval DDS_RETCODE_OK The vendor id and version were returned.
+ * @retval DDS_RETCODE_BAD_PARAMETER The @p guid or @p info pointer is NULL.
+ * @retval DDS_RETCODE_ILLEGAL_OPERATION The entity is not in a domain.
+ * @retval DDS_RETCODE_NOT_FOUND The participant is not (or no longer) known.
+ * @see @ref entity_handle_errors
+ */
+DDS_EXPORT dds_return_t
+dds_get_participant_version_info (dds_entity_t entity, const dds_guid_t *guid, dds_participant_version_info_t *info);
+
+/**
+ * @brief Get the name of a DDS implementation from its vendor id.
+ * @ingroup builtintopic
+ * @component participant
+ *
+ * @param[in]  vendor_id  Vendor id, e.g. from @ref dds_get_participant_version_info
+ *
+ * @returns The name, e.g. "Eclipse Cyclone DDS", or NULL if the vendor id is unknown
+ */
+DDS_EXPORT const char *
+dds_vendor_name (dds_vendorid_t vendor_id);
 
 /**
  * @brief Read the selected status flags without clearing them.

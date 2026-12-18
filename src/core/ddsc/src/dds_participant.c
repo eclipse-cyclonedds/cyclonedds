@@ -13,6 +13,7 @@
 
 #include "dds/ddsrt/cdtors.h"
 #include "dds/ddsrt/environ.h"
+#include "dds/ddsrt/static_assert.h"
 #include "dds/ddsi/ddsi_entity.h"
 #include "dds/ddsi/ddsi_participant.h"
 #include "dds/ddsi/ddsi_proxy_endpoint.h"
@@ -227,4 +228,61 @@ dds_return_t dds_lookup_participant (dds_domainid_t domain_id, dds_entity_t *par
   ddsrt_mutex_unlock (&dds_global.m_mutex);
   dds_entity_unpin_and_drop_ref (&dds_global.m_entity);
   return ret;
+}
+
+dds_return_t dds_get_participant_version_info (dds_entity_t entity, const dds_guid_t *guid, dds_participant_version_info_t *info)
+{
+  dds_entity *e;
+  dds_return_t ret;
+  if (guid == NULL || info == NULL)
+    return DDS_RETCODE_BAD_PARAMETER;
+  if ((ret = dds_entity_pin (entity, &e)) != DDS_RETCODE_OK)
+    return ret;
+  if (e->m_domain == NULL)
+    ret = DDS_RETCODE_ILLEGAL_OPERATION;
+  else
+  {
+    struct ddsi_domaingv * const gv = &e->m_domain->gv;
+    const ddsi_guid_t ppguid = dds_guid_to_ddsi_guid (*guid);
+    ddsi_vendorid_t vendor = { { 0, 0 } };
+    memset (info, 0, sizeof (*info));
+    ddsi_thread_state_awake (ddsi_lookup_thread_state (), gv);
+    ret = ddsi_participant_version_info (gv, &ppguid, &vendor, info->version, sizeof (info->version));
+    ddsi_thread_state_asleep (ddsi_lookup_thread_state ());
+    DDSRT_STATIC_ASSERT (sizeof (info->vendor_id.id) == sizeof (vendor.id));
+    memcpy (info->vendor_id.id, vendor.id, sizeof (info->vendor_id.id));
+  }
+  dds_entity_unpin (e);
+  return ret;
+}
+
+const char *dds_vendor_name (dds_vendorid_t vendor_id)
+{
+  /* Vendor ids as assigned by the OMG; all have 1 as first octet */
+  static const char *names[] = {
+    [0x01] = "RTI Connext DDS",
+    [0x02] = "ADLINK OpenSplice DDS",
+    [0x03] = "OCI OpenDDS",
+    [0x04] = "MilSoft DDS",
+    [0x05] = "Kongsberg InterCOM DDS",
+    [0x06] = "Twin Oaks CoreDX DDS",
+    [0x07] = "Lakota Technical Solutions",
+    [0x08] = "ICOUP Consulting",
+    [0x09] = "ETRI Diamond DDS",
+    [0x0a] = "RTI Connext DDS Micro",
+    [0x0b] = "ADLINK Vortex Cafe",
+    [0x0c] = "PrismTech",
+    [0x0d] = "ADLINK Vortex Lite",
+    [0x0e] = "Technicolor Qeo",
+    [0x0f] = "eProsima Fast DDS",
+    [0x10] = "Eclipse Cyclone DDS",
+    [0x11] = "GurumNetworks GurumDDS",
+    [0x12] = "Atostek RustDDS",
+    [0x13] = "Nanjing Zhenrong ZRDDS",
+    [0x14] = "S2E Software Systems Dust DDS",
+    [0x1c] = "Hanwha Systems SmartDDS"
+  };
+  if (vendor_id.id[0] != 1 || vendor_id.id[1] >= sizeof (names) / sizeof (names[0]))
+    return NULL;
+  return names[vendor_id.id[1]];
 }

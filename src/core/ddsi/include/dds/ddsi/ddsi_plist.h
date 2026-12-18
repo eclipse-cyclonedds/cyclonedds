@@ -110,6 +110,17 @@ typedef struct ddsi_cyclone_version_info
   char *internals;
 } ddsi_cyclone_version_info_t;
 
+/* Product version as sent by RTI Connext and eProsima Fast DDS; the meaning of
+   the four numbers is up to the vendor (e.g. release/revision for RTI, patch/tweak
+   for Fast DDS) */
+typedef struct ddsi_product_version
+{
+  uint8_t major;
+  uint8_t minor;
+  uint8_t patch;
+  uint8_t revision;
+} ddsi_product_version_t;
+
 typedef struct ddsi_plist {
   uint64_t present;
   uint64_t aliased;
@@ -142,6 +153,7 @@ typedef struct ddsi_plist {
   ddsi_keyhash_t keyhash;
   uint32_t statusinfo;
   ddsi_cyclone_version_info_t cyclone_version_info;
+  ddsi_product_version_t product_version;
 #ifdef DDS_HAS_SECURITY
   ddsi_token_t identity_token;
   ddsi_token_t permissions_token;

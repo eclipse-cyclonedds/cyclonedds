@@ -10,6 +10,9 @@
 
 #include <stdint.h>
 #include <stdlib.h>
+#include <stdio.h>
+#include <string.h>
+#include <ctype.h>
 
 #include "dds/dds.h"
 #include "CUnit/Test.h"
@@ -472,4 +475,120 @@ CU_Test(ddsc_participant_lookup, deleted) {
   CU_ASSERT_EQ_FATAL (participants[0], participant);
 
   dds_delete (participant);
+}
+
+static void expected_version (char *buf, size_t size)
+{
+  // DDS_VERSION followed by the leading 12 bytes of the commit if known
+  const char *hash = DDS_GIT_HASH;
+  bool hash_ok = strlen (hash) >= 24;
+  for (size_t i = 0; hash_ok && i < 24; i++)
+    hash_ok = isxdigit ((unsigned char) hash[i]);
+  if (!hash_ok)
+    (void) snprintf (buf, size, "%s", DDS_VERSION);
+  else
+  {
+    (void) snprintf (buf, size, "%s+%.24s", DDS_VERSION, hash);
+    for (char *p = buf; *p; p++)
+      *p = (char) tolower ((unsigned char) *p);
+  }
+}
+
+CU_Test(ddsc_participant_version_info, local)
+{
+  const dds_entity_t pp = dds_create_participant (DDS_DOMAIN_DEFAULT, NULL, NULL);
+  CU_ASSERT_GT_FATAL (pp, 0);
+  dds_guid_t guid;
+  dds_return_t rc = dds_get_guid (pp, &guid);
+  CU_ASSERT_EQ_FATAL (rc, DDS_RETCODE_OK);
+  dds_participant_version_info_t info;
+  rc = dds_get_participant_version_info (pp, &guid, &info);
+  CU_ASSERT_EQ_FATAL (rc, DDS_RETCODE_OK);
+  CU_ASSERT_EQ (info.vendor_id.id[0], 1);
+  CU_ASSERT_EQ (info.vendor_id.id[1], 0x10);
+  char exp[DDS_PARTICIPANT_VERSION_SIZE];
+  expected_version (exp, sizeof (exp));
+  CU_ASSERT_STREQ (info.version, exp);
+  dds_delete (pp);
+}
+
+CU_Test(ddsc_participant_version_info, remote)
+{
+  // Two domains with the same external domain id discover each other
+  const char *config = "${CYCLONEDDS_URI}${CYCLONEDDS_URI:+,}<Discovery><ExternalDomainId>0</ExternalDomainId></Discovery>";
+  char *conf0 = ddsrt_expand_envvars (config, 0);
+  char *conf1 = ddsrt_expand_envvars (config, 1);
+  const dds_entity_t dom0 = dds_create_domain (0, conf0);
+  CU_ASSERT_GT_FATAL (dom0, 0);
+  const dds_entity_t dom1 = dds_create_domain (1, conf1);
+  CU_ASSERT_GT_FATAL (dom1, 0);
+  ddsrt_free (conf0);
+  ddsrt_free (conf1);
+  const dds_entity_t pp0 = dds_create_participant (0, NULL, NULL);
+  CU_ASSERT_GT_FATAL (pp0, 0);
+  const dds_entity_t pp1 = dds_create_participant (1, NULL, NULL);
+  CU_ASSERT_GT_FATAL (pp1, 0);
+  dds_guid_t guid1;
+  dds_return_t rc = dds_get_guid (pp1, &guid1);
+  CU_ASSERT_EQ_FATAL (rc, DDS_RETCODE_OK);
+
+  // Look up pp1 from domain 0 until it has been discovered
+  dds_participant_version_info_t info;
+  const dds_time_t tend = dds_time () + DDS_SECS (5);
+  while ((rc = dds_get_participant_version_info (pp0, &guid1, &info)) == DDS_RETCODE_NOT_FOUND && dds_time () < tend)
+    dds_sleepfor (DDS_MSECS (10));
+  CU_ASSERT_EQ_FATAL (rc, DDS_RETCODE_OK);
+  CU_ASSERT_EQ (info.vendor_id.id[0], 1);
+  CU_ASSERT_EQ (info.vendor_id.id[1], 0x10);
+  char exp[DDS_PARTICIPANT_VERSION_SIZE];
+  expected_version (exp, sizeof (exp));
+  CU_ASSERT_STREQ (info.version, exp);
+
+  // Any entity in the domain will do
+  const dds_entity_t sub = dds_create_subscriber (pp0, NULL, NULL);
+  CU_ASSERT_GT_FATAL (sub, 0);
+  rc = dds_get_participant_version_info (sub, &guid1, &info);
+  CU_ASSERT_EQ (rc, DDS_RETCODE_OK);
+  rc = dds_get_participant_version_info (dom0, &guid1, &info);
+  CU_ASSERT_EQ (rc, DDS_RETCODE_OK);
+
+  // Gone once deleted
+  dds_delete (pp1);
+  while ((rc = dds_get_participant_version_info (pp0, &guid1, &info)) == DDS_RETCODE_OK && dds_time () < tend + DDS_SECS (5))
+    dds_sleepfor (DDS_MSECS (10));
+  CU_ASSERT_EQ (rc, DDS_RETCODE_NOT_FOUND);
+  CU_ASSERT_STREQ (info.version, "");
+
+  dds_delete (dom0);
+  dds_delete (dom1);
+}
+
+CU_Test(ddsc_participant_version_info, errors)
+{
+  const dds_entity_t pp = dds_create_participant (DDS_DOMAIN_DEFAULT, NULL, NULL);
+  CU_ASSERT_GT_FATAL (pp, 0);
+  dds_guid_t guid;
+  dds_return_t rc = dds_get_guid (pp, &guid);
+  CU_ASSERT_EQ_FATAL (rc, DDS_RETCODE_OK);
+  dds_participant_version_info_t info;
+  CU_ASSERT_EQ (dds_get_participant_version_info (pp, NULL, &info), DDS_RETCODE_BAD_PARAMETER);
+  CU_ASSERT_EQ (dds_get_participant_version_info (pp, &guid, NULL), DDS_RETCODE_BAD_PARAMETER);
+  CU_ASSERT_LT (dds_get_participant_version_info (0, &guid, &info), 0);
+  CU_ASSERT_EQ (dds_get_participant_version_info (DDS_CYCLONEDDS_HANDLE, &guid, &info), DDS_RETCODE_ILLEGAL_OPERATION);
+  dds_guid_t unknown = guid;
+  unknown.v[11] ^= 0xff;
+  CU_ASSERT_EQ (dds_get_participant_version_info (pp, &unknown, &info), DDS_RETCODE_NOT_FOUND);
+  dds_delete (pp);
+}
+
+CU_Test(ddsc_participant_version_info, vendor_name)
+{
+  CU_ASSERT_STREQ (dds_vendor_name ((dds_vendorid_t) { { 1, 0x10 } }), "Eclipse Cyclone DDS");
+  CU_ASSERT_STREQ (dds_vendor_name ((dds_vendorid_t) { { 1, 0x01 } }), "RTI Connext DDS");
+  CU_ASSERT_STREQ (dds_vendor_name ((dds_vendorid_t) { { 1, 0x0f } }), "eProsima Fast DDS");
+  CU_ASSERT_STREQ (dds_vendor_name ((dds_vendorid_t) { { 1, 0x1c } }), "Hanwha Systems SmartDDS");
+  CU_ASSERT (dds_vendor_name ((dds_vendorid_t) { { 0, 0 } }) == NULL);
+  CU_ASSERT (dds_vendor_name ((dds_vendorid_t) { { 1, 0x15 } }) == NULL);
+  CU_ASSERT (dds_vendor_name ((dds_vendorid_t) { { 1, 0xff } }) == NULL);
+  CU_ASSERT (dds_vendor_name ((dds_vendorid_t) { { 2, 0x10 } }) == NULL);
 }

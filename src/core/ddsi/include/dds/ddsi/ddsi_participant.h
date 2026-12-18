@@ -136,6 +136,23 @@ dds_return_t ddsi_delete_participant (struct ddsi_domaingv *gv, const struct dds
  */
 void ddsi_update_participant_plist (struct ddsi_participant *pp, const struct ddsi_plist *plist);
 
+/**
+ * @brief Looks up the vendor and product version of a local or remote participant
+ * @component ddsi_participant
+ *
+ * The caller must be awake.
+ *
+ * @param[in] gv            Domain
+ * @param[in] ppguid        GUID of the participant
+ * @param[out] vendor       Vendor id of the participant
+ * @param[out] version      Product version as text, empty if unknown
+ * @param[in] version_size  Size of version, must be > 0
+ *
+ * @retval DDS_RETCODE_OK         Participant found
+ * @retval DDS_RETCODE_NOT_FOUND  No such participant
+ */
+dds_return_t ddsi_participant_version_info (const struct ddsi_domaingv *gv, const struct ddsi_guid *ppguid, ddsi_vendorid_t *vendor, char *version, size_t version_size);
+
 #if defined (__cplusplus)
 }
 #endif

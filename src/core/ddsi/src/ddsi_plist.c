@@ -2154,6 +2154,12 @@ static const struct piddesc piddesc_adlink[] = {
   { DDSI_PID_SENTINEL, 0, 0, NULL, 0, 0, { .desc = { XSTOP } }, 0 }
 };
 
+/* Understood parameters for RTI and eProsima vendor codes */
+static const struct piddesc piddesc_product_version[] = {
+  PP  (PRODUCT_VERSION,                  product_version, Xox2, Xox2),
+  { DDSI_PID_SENTINEL, 0, 0, NULL, 0, 0, { .desc = { XSTOP } }, 0 }
+};
+
 #undef PPM
 #undef PP
 #undef QP
@@ -2175,7 +2181,8 @@ static const struct piddesc *piddesc_tables_output[] = {
    and that require fini/unalias processing */
 static const struct piddesc *piddesc_tables_all[] = {
   piddesc_omg,
-  piddesc_eclipse
+  piddesc_eclipse,
+  piddesc_product_version
 };
 
 struct piddesc_index {
@@ -2215,6 +2222,7 @@ struct piddesc_index {
 static const struct piddesc *piddesc_omg_index[DEFAULT_OMG_PIDS_ARRAY_SIZE + SECURITY_OMG_PIDS_ARRAY_SIZE];
 static const struct piddesc *piddesc_eclipse_index[30];
 static const struct piddesc *piddesc_adlink_index[17];
+static const struct piddesc *piddesc_product_version_index[1];
 
 #define INDEX_ANY(vendorid_, tab_) [vendorid_] = { \
     .index_max = sizeof (piddesc_##tab_##_index) / sizeof (piddesc_##tab_##_index[0]) - 1, \
@@ -2229,7 +2237,10 @@ static const struct piddesc_index piddesc_vendor_index[] = {
   INDEX (ADLINK_JAVA, adlink),
   INDEX (ADLINK_LITE, adlink),
   INDEX (ADLINK_GATEWAY, adlink),
-  INDEX (ADLINK_CLOUD, adlink)
+  INDEX (ADLINK_CLOUD, adlink),
+  INDEX (RTI, product_version),
+  INDEX (RTI_MICRO, product_version),
+  INDEX (EPROSIMA, product_version)
 };
 
 #undef INDEX
@@ -4021,4 +4032,55 @@ void ddsi_cyclone_version_info_set_version (ddsi_cyclone_version_info_t *vi, uns
     commit[i] = (uint8_t) (16 * hi + lo);
   }
   memcpy (vi->commit, commit, sizeof (vi->commit));
+}
+
+static void append_version_numbers (char *buf, size_t bufsize, unsigned major, unsigned minor, unsigned patch, unsigned revision)
+{
+  if (revision != 0)
+    (void) snprintf (buf, bufsize, "%u.%u.%u.%u", major, minor, patch, revision);
+  else
+    (void) snprintf (buf, bufsize, "%u.%u.%u", major, minor, patch);
+}
+
+void ddsi_plist_version_string (char *buf, size_t bufsize, ddsi_vendorid_t vendor, const ddsi_plist_t *plist)
+{
+  assert (bufsize > 0);
+  buf[0] = 0;
+  if (ddsi_vendor_is_eclipse (vendor) && (plist->present & PP_CYCLONE_VERSION_INFO))
+  {
+    const ddsi_cyclone_version_info_t *vi = &plist->cyclone_version_info;
+    if (vi->major != 0 || vi->minor != 0 || vi->patch != 0 || vi->revision != 0)
+    {
+      append_version_numbers (buf, bufsize, vi->major, vi->minor, vi->patch, vi->revision);
+      const uint8_t zero[DDSI_CYCLONE_VERSION_INFO_COMMIT_SIZE] = { 0 };
+      if (memcmp (vi->commit, zero, sizeof (zero)) != 0)
+      {
+        char commit[2 * DDSI_CYCLONE_VERSION_INFO_COMMIT_SIZE + 1];
+        for (size_t i = 0; i < sizeof (vi->commit); i++)
+          (void) snprintf (commit + 2 * i, 3, "%02x", vi->commit[i]);
+        const size_t pos = strlen (buf);
+        (void) snprintf (buf + pos, bufsize - pos, "+%s", commit);
+      }
+    }
+    else if (vi->internals != NULL)
+    {
+      /* Older versions only send "node/version/host/target" */
+      const char *v = strchr (vi->internals, '/');
+      if (v != NULL)
+      {
+        v++;
+        const char *e = strchr (v, '/');
+        size_t n = (e != NULL) ? (size_t) (e - v) : strlen (v);
+        if (n >= bufsize)
+          n = bufsize - 1;
+        memcpy (buf, v, n);
+        buf[n] = 0;
+      }
+    }
+  }
+  else if (plist->present & PP_PRODUCT_VERSION)
+  {
+    const ddsi_product_version_t *pv = &plist->product_version;
+    append_version_numbers (buf, bufsize, pv->major, pv->minor, pv->patch, pv->revision);
+  }
 }

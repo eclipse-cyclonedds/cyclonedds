@@ -38,6 +38,8 @@
 #include "ddsi__xqos.h"
 #include "ddsi__inverse_uint32_set.h"
 #include "ddsi__spdp_schedule.h"
+#include "ddsi__proxy_participant.h"
+#include "dds/version.h"
 #include "dds__whc.h"
 
 int compare_ldur (const void *va, const void *vb);
@@ -1144,4 +1146,31 @@ dds_duration_t ddsi_participant_get_pmd_interval (struct ddsi_participant *pp)
     intv = pp->plist->qos.liveliness.lease_duration;
   ddsrt_mutex_unlock (&pp->e.lock);
   return intv;
+}
+
+dds_return_t ddsi_participant_version_info (const struct ddsi_domaingv *gv, const struct ddsi_guid *ppguid, ddsi_vendorid_t *vendor, char *version, size_t version_size)
+{
+  struct ddsi_proxy_participant *proxypp;
+  if (ddsi_entidx_lookup_participant_guid (gv->entity_index, ppguid) != NULL)
+  {
+    ddsi_plist_t plist;
+    ddsi_plist_init_empty (&plist);
+    plist.present |= PP_CYCLONE_VERSION_INFO;
+    ddsi_cyclone_version_info_set_version (&plist.cyclone_version_info, DDS_VERSION_MAJOR, DDS_VERSION_MINOR, DDS_VERSION_PATCH, DDS_GIT_HASH);
+    *vendor = (ddsi_vendorid_t) DDSI_VENDORID_ECLIPSE;
+    ddsi_plist_version_string (version, version_size, *vendor, &plist);
+    return DDS_RETCODE_OK;
+  }
+  else if ((proxypp = ddsi_entidx_lookup_proxy_participant_guid (gv->entity_index, ppguid)) != NULL)
+  {
+    /* vendor and the discovery data other than the QoS never change */
+    *vendor = proxypp->vendor;
+    ddsi_plist_version_string (version, version_size, proxypp->vendor, proxypp->plist);
+    return DDS_RETCODE_OK;
+  }
+  else
+  {
+    version[0] = 0;
+    return DDS_RETCODE_NOT_FOUND;
+  }
 }

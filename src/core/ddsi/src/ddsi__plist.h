@@ -53,7 +53,7 @@ struct ddsi_xmsg;
 #define PP_ENDPOINT_GUID                        ((uint64_t)1 << 24)
 #define PP_CYCLONE_VERSION_INFO                 ((uint64_t)1 << 26)
 #define PP_ADLINK_TYPE_DESCRIPTION              ((uint64_t)1 << 27)
-// ((uint64_t)1 << 28) is available
+#define PP_PRODUCT_VERSION                      ((uint64_t)1 << 28)
 #ifdef DDSRT_HAVE_SSM
 #define PP_READER_FAVOURS_SSM                   ((uint64_t)1 << 29)
 #endif
@@ -403,6 +403,24 @@ dds_return_t ddsi_plist_findparam_checking (const void *buf, size_t bufsz, uint1
  *                        the commit is left all-zero if it is not a hex string
  */
 void ddsi_cyclone_version_info_set_version (ddsi_cyclone_version_info_t *vi, unsigned major, unsigned minor, unsigned patch, const char *git_hash);
+
+/**
+ * @brief Format the product version a participant sent in its discovery data
+ * @component parameter_list
+ *
+ * Cyclone DDS gives "major.minor.patch" followed by "+" and the hex commit if
+ * known, other vendors that send a product version (RTI, eProsima) give
+ * "major.minor.patch"; in either case a non-zero fourth number is appended
+ * as ".revision".  Older Cyclone DDS versions only send the version as part
+ * of a text, from which it is taken.  The result is an empty string if no
+ * version is known.
+ *
+ * @param[out] buf        buffer for the result, always 0-terminated
+ * @param[in]  bufsize    size of buf, must be > 0
+ * @param[in]  vendor     vendor id of the participant
+ * @param[in]  plist      discovery data of the participant
+ */
+void ddsi_plist_version_string (char *buf, size_t bufsize, ddsi_vendorid_t vendor, const ddsi_plist_t *plist);
 
 #if defined (__cplusplus)
 }

@@ -852,3 +852,109 @@ CU_Test (ddsi_plist, cyclone_version_info_set_version)
     CU_ASSERT_EQ (memcmp (vi.commit, zero, sizeof (zero)), 0);
   }
 }
+
+static void decode_participant_plist (ddsi_plist_t *plist, struct ddsi_domaingv *gv, ddsi_vendorid_t vendor, const unsigned char *data, size_t size)
+{
+  const ddsi_plist_src_t src = {
+    .protocol_version = { 2, 1 },
+    .vendorid = vendor,
+    .encoding = DDSI_RTPS_PL_CDR_BE,
+    .buf = data,
+    .bufsz = size,
+    .strict = false
+  };
+  const dds_return_t rc = ddsi_plist_init_frommsg (plist, NULL, ~(uint64_t)0, ~(uint64_t)0, &src, gv, DDSI_PLIST_CONTEXT_PARTICIPANT);
+  CU_ASSERT_EQ_FATAL (rc, DDS_RETCODE_OK);
+}
+
+// RTI and eProsima send a 4-octet product version in 0x8000, any other vendor
+// is ignored
+CU_Test (ddsi_plist, product_version, .init = ddsi_plist_init_tables)
+{
+  const unsigned char data[] = {
+    HDR (DDSI_PID_PRODUCT_VERSION, 4), 7, 3, 0, 1,
+    HDR (DDSI_PID_SENTINEL, 0)
+  };
+  static const struct { ddsi_vendorid_t vendor; bool present; const char *version; } cases[] = {
+    { DDSI_VENDORID (RTI), true, "7.3.0.1" },
+    { DDSI_VENDORID (RTI_MICRO), true, "7.3.0.1" },
+    { DDSI_VENDORID (EPROSIMA), true, "7.3.0.1" },
+    { DDSI_VENDORID (ECLIPSE), false, "" },
+    { DDSI_VENDORID (ADLINK_OSPL), false, "" },
+    { DDSI_VENDORID (OCI), false, "" }
+  };
+  struct ddsi_domaingv gv;
+  setup (&gv, 0);
+  for (size_t i = 0; i < sizeof (cases) / sizeof (cases[0]); i++)
+  {
+    ddsi_plist_t plist;
+    decode_participant_plist (&plist, &gv, cases[i].vendor, data, sizeof (data));
+    CU_ASSERT_EQ (!!(plist.present & PP_PRODUCT_VERSION), cases[i].present);
+    if (cases[i].present)
+    {
+      CU_ASSERT_EQ (plist.product_version.major, 7);
+      CU_ASSERT_EQ (plist.product_version.minor, 3);
+      CU_ASSERT_EQ (plist.product_version.patch, 0);
+      CU_ASSERT_EQ (plist.product_version.revision, 1);
+    }
+    char buf[64];
+    ddsi_plist_version_string (buf, sizeof (buf), cases[i].vendor, &plist);
+    CU_ASSERT_STREQ (buf, cases[i].version);
+    ddsi_plist_fini (&plist);
+  }
+  teardown (&gv);
+}
+
+CU_Test (ddsi_plist, version_string)
+{
+  ddsi_plist_t plist;
+  char buf[64];
+
+  // Cyclone with version and commit, revision only if non-zero
+  ddsi_plist_init_empty (&plist);
+  plist.present = PP_CYCLONE_VERSION_INFO;
+  ddsi_cyclone_version_info_set_version (&plist.cyclone_version_info, 11, 2, 0, "b16040f033e3ce8dcfd7cd7c553b6015452e6301");
+  ddsi_plist_version_string (buf, sizeof (buf), DDSI_VENDORID (ECLIPSE), &plist);
+  CU_ASSERT_STREQ (buf, "11.2.0+b16040f033e3ce8dcfd7cd7c");
+  plist.cyclone_version_info.revision = 4;
+  ddsi_plist_version_string (buf, sizeof (buf), DDSI_VENDORID (ECLIPSE), &plist);
+  CU_ASSERT_STREQ (buf, "11.2.0.4+b16040f033e3ce8dcfd7cd7c");
+
+  // without a commit
+  ddsi_cyclone_version_info_set_version (&plist.cyclone_version_info, 11, 2, 0, "unknown");
+  ddsi_plist_version_string (buf, sizeof (buf), DDSI_VENDORID (ECLIPSE), &plist);
+  CU_ASSERT_STREQ (buf, "11.2.0");
+
+  // a buffer that is too small truncates
+  ddsi_cyclone_version_info_set_version (&plist.cyclone_version_info, 11, 2, 0, "b16040f033e3ce8dcfd7cd7c553b6015452e6301");
+  ddsi_plist_version_string (buf, 10, DDSI_VENDORID (ECLIPSE), &plist);
+  CU_ASSERT_STREQ (buf, "11.2.0+b1");
+
+  // older versions: all-zero version, take it from the text
+  memset (&plist.cyclone_version_info, 0, sizeof (plist.cyclone_version_info));
+  char internals[] = "host/0.10.5/Linux/Linux";
+  plist.cyclone_version_info.internals = internals;
+  ddsi_plist_version_string (buf, sizeof (buf), DDSI_VENDORID (ECLIPSE), &plist);
+  CU_ASSERT_STREQ (buf, "0.10.5");
+  char internals_short[] = "host/0.10.5";
+  plist.cyclone_version_info.internals = internals_short;
+  ddsi_plist_version_string (buf, sizeof (buf), DDSI_VENDORID (ECLIPSE), &plist);
+  CU_ASSERT_STREQ (buf, "0.10.5");
+  char internals_none[] = "host";
+  plist.cyclone_version_info.internals = internals_none;
+  ddsi_plist_version_string (buf, sizeof (buf), DDSI_VENDORID (ECLIPSE), &plist);
+  CU_ASSERT_STREQ (buf, "");
+  plist.cyclone_version_info.internals = NULL;
+  ddsi_plist_version_string (buf, sizeof (buf), DDSI_VENDORID (ECLIPSE), &plist);
+  CU_ASSERT_STREQ (buf, "");
+
+  // Cyclone version info only counts for Cyclone
+  ddsi_cyclone_version_info_set_version (&plist.cyclone_version_info, 11, 2, 0, "unknown");
+  ddsi_plist_version_string (buf, sizeof (buf), DDSI_VENDORID (RTI), &plist);
+  CU_ASSERT_STREQ (buf, "");
+
+  // nothing known
+  plist.present = 0;
+  ddsi_plist_version_string (buf, sizeof (buf), DDSI_VENDORID (ECLIPSE), &plist);
+  CU_ASSERT_STREQ (buf, "");
+}
