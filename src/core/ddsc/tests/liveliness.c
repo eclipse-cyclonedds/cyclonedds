@@ -629,6 +629,7 @@ static void test_status_counts(bool remote_reader)
   dds_entity_t reader;
   dds_entity_t writer;
   dds_entity_t waitset;
+  dds_entity_t wr_waitset;
   dds_qos_t *rqos;
   dds_qos_t *wqos;
   dds_attach_t triggered;
@@ -662,6 +663,8 @@ static void test_status_counts(bool remote_reader)
   CU_ASSERT_NEQ_FATAL ((writer = dds_create_writer(g_pub_participant, pub_topic, wqos, NULL)) > 0, 0);
   dds_delete_qos(wqos);
   CU_ASSERT_EQ_FATAL (dds_set_status_mask(writer, DDS_LIVELINESS_LOST_STATUS), DDS_RETCODE_OK);
+  CU_ASSERT_NEQ_FATAL ((wr_waitset = dds_create_waitset(g_pub_participant)) > 0, 0);
+  CU_ASSERT_EQ_FATAL (dds_waitset_attach(wr_waitset, writer, writer), DDS_RETCODE_OK);
 
   /* wait for writer to be alive */
   CU_ASSERT_EQ_FATAL (dds_waitset_wait(waitset, &triggered, 1, DDS_SECS(5)), 1);
@@ -677,6 +680,9 @@ static void test_status_counts(bool remote_reader)
   /* sleep for more than lease duration, writer should be set not-alive but subscription still matched */
   dds_sleepfor(ldur + DDS_MSECS(100));
   CU_ASSERT_EQ_FATAL (dds_waitset_wait(waitset, &triggered, 1, DDS_SECS(5)), 1);
+  /* the writer's liveliness lost status is set by its own lease expiry,
+     independent of the reader noticing it, so wait for that too */
+  CU_ASSERT_EQ_FATAL (dds_waitset_wait(wr_waitset, &triggered, 1, DDS_SECS(5)), 1);
 
   dds_get_liveliness_changed_status(reader, &lcstatus);
   CU_ASSERT_EQ_FATAL (lcstatus.alive_count, 0);
@@ -700,6 +706,8 @@ static void test_status_counts(bool remote_reader)
   /* cleanup */
   CU_ASSERT_EQ_FATAL (dds_waitset_detach(waitset, reader), DDS_RETCODE_OK);
   CU_ASSERT_EQ_FATAL (dds_delete(waitset), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_waitset_detach(wr_waitset, writer), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_delete(wr_waitset), DDS_RETCODE_OK);
   CU_ASSERT_EQ_FATAL (dds_delete(reader), DDS_RETCODE_OK);
   CU_ASSERT_EQ_FATAL (dds_delete(writer), DDS_RETCODE_OK);
   if (remote_reader)
