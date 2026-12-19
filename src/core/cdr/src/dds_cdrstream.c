@@ -1591,10 +1591,11 @@ static void wstring_from_utf16 (wchar_t * restrict dst, size_t dstlen, const uin
   if (sizeof (wchar_t) == 2)
   {
     // Oversize bounded string is possible if try-construct is TRIM / USE_DEFAULT
-    // string contents have already been patched to have terminating '\0' at the reduced length
-    // I don't mind copying the extra bytes
-    memcpy (dst, src, 2 * (dstlen < srclen ? dstlen : srclen));
-    dst[dstlen - 1] = L'\0';
+    // Terminate right after the copied characters: dst may still hold a longer
+    // previous value, so terminating only at the end of the buffer is not enough
+    const size_t count = srclen < dstlen - 1 ? srclen : dstlen - 1;
+    memcpy (dst, src, sizeof (*src) * count);
+    dst[count] = L'\0';
   }
   else
   {
