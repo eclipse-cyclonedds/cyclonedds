@@ -247,11 +247,11 @@ CU_Test (ddsc_tcp, inject_oversize_length)
 
 CU_Test (ddsc_tcp, connect_refused_then_retry)
 {
-#ifdef DDS_HAS_TCP
   const dds_entity_t dom = dds_create_domain (0,
     "<General><Interfaces><NetworkInterface address=\"127.0.0.1\"/></Interfaces>"
     "<Transport>tcp</Transport></General>"
     "<TCP><Port>-1</Port><WriteTimeout>100 ms</WriteTimeout></TCP>");
+#ifdef DDS_HAS_TCP
   CU_ASSERT_GT_FATAL (dom, 0);
   struct ddsi_domaingv * const gv = get_domaingv (dom);
   CU_ASSERT_NEQ_FATAL (gv, NULL);
@@ -290,5 +290,7 @@ CU_Test (ddsc_tcp, connect_refused_then_retry)
   CU_ASSERT_EQ (dds_delete (dom), DDS_RETCODE_OK);
   ddsrt_close (accepted);
   ddsrt_close (listener);
+#else
+  CU_ASSERT_LT_FATAL (dom, 0);
 #endif
 }
