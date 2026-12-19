@@ -1,0 +1,24 @@
+# multi-byte tokens traceable to source constructs; no single-character tokens
+# RTPS header: magic + protocol version 2.x (ddsi_xmsg.c check_rtps_msg checks "RTPS" magic)
+RTPS\x02\x01\x01\x0f
+RTPS\x02\x03\x01\x19
+# submessage kinds (ddsi_protocol.h ddsi_rtps_submessage_kind_t) as kind+octets-to-next-header pairs
+\x15\x00\x00\x00
+\x16\x00\x00\x00
+\x12\x00\x00\x00
+\x13\x00\x00\x00
+\x07\x00\x00\x00
+\x08\x00\x00\x00
+\x1c\x00\x00\x00
+\x1e\x00\x00\x00
+\x1d\x00\x00\x00
+# secure submessage wrappers (ddsi_security_omg.c dispatch)
+\x85\x00\x00\x00
+\x86\x00\x00\x00
+\x83\x00\x00\x00
+# participant/endpoint entity kinds (ddsi_protocol.h entityid kind bytes)
+\x01\x00\x00\x01
+\x02\x00\x00\x01
+\x03\x00\x00\x01
+\x04\x00\x00\x01
+\x00\x01\x00\xc2
