@@ -1513,7 +1513,7 @@ static rhc_store_result_t rhc_store_new_instance (struct rhc_instance **out_inst
   return RHC_STORED;
 }
 
-static void postprocess_instance_update (struct dds_rhc_default *rhc, struct rhc_instance **instptr, const struct trigger_info_pre *pre, const struct trigger_info_post *post, struct trigger_info_qcond *trig_qc)
+static void postprocess_instance_update (struct dds_rhc_default *rhc, struct rhc_instance **instptr, const struct trigger_info_pre *pre, const struct trigger_info_post *post, struct trigger_info_qcond *trig_qc, bool renew_deadline)
 {
   {
     struct rhc_instance *inst = *instptr;
@@ -1530,13 +1530,18 @@ static void postprocess_instance_update (struct dds_rhc_default *rhc, struct rhc
     else
     {
       if (inst->deadline_reg)
-        ddsi_deadline_renew_instance_locked (&rhc->deadline, &inst->deadline);
+      {
+        if (renew_deadline)
+          ddsi_deadline_renew_instance_locked (&rhc->deadline, &inst->deadline);
+      }
       else
       {
         ddsi_deadline_register_instance_locked (&rhc->deadline, &inst->deadline, ddsrt_time_monotonic ());
         inst->deadline_reg = 1;
       }
     }
+#else
+    (void) renew_deadline;
 #endif
 
     if (inst_is_empty (inst) && inst->wrcount == 0)
@@ -1608,6 +1613,7 @@ static bool dds_rhc_default_store (struct ddsi_rhc *rhc_common, const struct dds
   rhc_store_result_t stored;
   ddsi_status_cb_data_t cb_data;   /* Callback data for reader status callback */
   bool notify_data_available;
+  bool renew_deadline = true;
 
   TRACE ("rhc_store %"PRIx64",%"PRIx64" si %"PRIx32" has_data %d:", tk->m_iid, wr_iid, statusinfo, has_data);
   if (!has_data && statusinfo == 0)
@@ -1658,6 +1664,12 @@ static bool dds_rhc_default_store (struct ddsi_rhc *rhc_common, const struct dds
        kill itself.)  Not letting instances go to ALIVE or NEW based on
        a rejected sample - (no one knows, it seemed) */
     TRACE (" instance rejects sample\n");
+
+    /* With exclusive ownership, a sample from a writer other than the owner
+       says nothing about the owner meeting its deadline, and renewing it
+       would prevent ownership from ever moving to another writer. */
+    if (rhc->exclusive_ownership && inst->wr_iid_islive && inst->wr_iid != wr_iid)
+      renew_deadline = false;
 
     get_trigger_info_pre (&pre, inst);
     if (has_data || is_dispose)
@@ -1779,7 +1791,7 @@ static bool dds_rhc_default_store (struct ddsi_rhc *rhc_common, const struct dds
     get_trigger_info_cmn (&post.c, inst);
   }
 
-  postprocess_instance_update (rhc, &inst, &pre, &post, &trig_qc);
+  postprocess_instance_update (rhc, &inst, &pre, &post, &trig_qc, renew_deadline);
 
 error_or_nochange:
   ddsrt_mutex_unlock (&rhc->lock);
@@ -1831,7 +1843,7 @@ static void dds_rhc_default_unregister_wr (struct ddsi_rhc *rhc_common, const st
       init_trigger_info_qcond (&trig_qc);
       TRACE ("  %"PRIx64":", inst->iid);
       dds_rhc_unregister (rhc, inst, wrinfo, inst->tstamp, &post, &trig_qc, &notify_data_available);
-      postprocess_instance_update (rhc, &inst, &pre, &post, &trig_qc);
+      postprocess_instance_update (rhc, &inst, &pre, &post, &trig_qc, true);
       TRACE ("\n");
     }
   }
