@@ -1580,6 +1580,37 @@ CU_Test (ddsc_cdrstream, skip_default)
 }
 #undef D
 
+CU_Test (ddsc_cdrstream, bounded_wstring_reuse)
+{
+  // Reading a short bounded wstring into storage that holds a longer value must
+  // terminate the string right after the new characters, on every wchar_t size.
+  struct dds_cdrstream_desc desc;
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&desc, &CdrStreamWstring_t2_desc), DDS_RETCODE_OK);
+  for (uint32_t version = XCDR1; version <= XCDR2; version++)
+  {
+    CdrStreamWstring_t2 sample_rd = { .ws1 = L"x", .ws2 = L"xy", .k = 0 };
+    static const wchar_t *values[] = { L"ab", L"a", L"" };
+    for (size_t i = 0; i < sizeof (values) / sizeof (values[0]); i++)
+    {
+      CdrStreamWstring_t2 sample = { .k = 1 };
+      wcscpy (sample.ws1, values[i][0] ? L"b" : L"");
+      wcscpy (sample.ws2, values[i]);
+      dds_ostream_t os;
+      dds_ostream_init (&os, &dds_cdrstream_default_allocator, 0, version);
+      CU_ASSERT_FATAL (dds_stream_write_sample (&os, &dds_cdrstream_default_allocator, &sample, &desc));
+      uint32_t actual_size = 0;
+      CU_ASSERT_EQ_FATAL (dds_stream_normalize (os.m_buffer, os.m_index, false, version, &desc, false, &actual_size), DDS_STREAM_NORMALIZE_SUCCESS);
+      dds_istream_t is;
+      dds_istream_init_well_formed (&is, actual_size, os.m_buffer, version);
+      dds_stream_read_sample (&is, &sample_rd, &dds_cdrstream_default_allocator, &desc);
+      CU_ASSERT_EQ_FATAL (wcscmp (sample_rd.ws1, sample.ws1), 0);
+      CU_ASSERT_EQ_FATAL (wcscmp (sample_rd.ws2, sample.ws2), 0);
+      dds_ostream_fini (&os, &dds_cdrstream_default_allocator);
+    }
+  }
+  dds_cdrstream_desc_fini (&desc, &dds_cdrstream_default_allocator);
+}
+
 CU_Test (ddsc_cdrstream, wide_default_storage)
 {
   struct dds_cdrstream_desc desc, desc_short;
