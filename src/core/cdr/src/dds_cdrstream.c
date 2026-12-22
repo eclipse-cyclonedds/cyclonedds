@@ -3595,7 +3595,7 @@ static const uint32_t *dds_stream_read_mutable_uni_xcdr2 (dds_istream_t *is, cha
 
 static const uint32_t *dds_stream_read_mutable_uni_xcdr1 (dds_istream_t *is, char * restrict discaddr, char * restrict baseaddr, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc_mid_table *mid_table, const uint32_t *ops, uint32_t insn, enum cdr_data_kind cdr_kind, enum sample_data_state sample_state)
 {
-  uint32_t param_mid, param_len;
+  uint32_t param_mid, param_len = 0;
   const bool have_disc = stream_read_xcdr1_paramheader (is, &param_mid, &param_len);
   assert (have_disc);
   assert (param_mid == 0);
@@ -7060,6 +7060,8 @@ static void dds_stream_extract_key_from_data_skip_subtype (dds_istream_t *is, ui
       break;
     }
     case DDS_SOP_VAL_SEQ: case DDS_SOP_VAL_BSQ: case DDS_SOP_VAL_ARR: case DDS_SOP_VAL_UNI: case DDS_SOP_VAL_STU: {
+      if (subops == NULL)
+        abort ();
       uint32_t remain = UINT32_MAX;
       for (uint32_t i = 0; i < num; i++)
         dds_stream_extract_key_from_data1 (is, NULL, &dds_cdrstream_default_allocator, &static_empty_mid_table, subops, false, remain, &remain);
@@ -7807,7 +7809,7 @@ static const uint32_t *prtf_mutable_uni_xcdr2 (char **buf, size_t *bufsize, dds_
 ddsrt_attribute_warn_unused_result
 static const uint32_t *prtf_mutable_uni_xcdr1 (char **buf, size_t *bufsize, dds_istream_t *is, const uint32_t *ops, uint32_t insn, enum cdr_data_kind cdr_kind)
 {
-  uint32_t param_mid, param_len;
+  uint32_t param_mid, param_len = 0;
   const bool have_disc = stream_read_xcdr1_paramheader (is, &param_mid, &param_len);
   assert (have_disc);
   assert (param_mid == 0);
@@ -8625,6 +8627,8 @@ static void dds_stream_key_size_prim_op (const uint32_t *ops, uint16_t key_offse
       break;
     case DDS_SOP_VAL_EXT: {
       assert (key_offset_count > 0);
+      if (key_offset_insn == NULL)
+        abort ();
       const uint32_t *jsr_ops = ops + DDS_OP_ADR_JSR (ops[2]) + *key_offset_insn;
       dds_stream_key_size_prim_op (jsr_ops, --key_offset_count, ++key_offset_insn, k);
       break;
