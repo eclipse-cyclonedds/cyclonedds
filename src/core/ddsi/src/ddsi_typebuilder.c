@@ -1965,10 +1965,12 @@ dds_return_t ddsi_topic_descriptor_from_type (struct ddsi_domaingv *gv, dds_topi
   if (!(tbd = typebuilder_data_new (gv, type)))
     return DDS_RETCODE_OUT_OF_RESOURCES;
 
-  /* Because the top-level type and all its dependencies are resolved, and the caller
-     of this function should have a reference to the top-level ddsi_type, we can access
-     the type and its dependencies without taking the typelib lock */
-  if (!ddsi_type_resolved_locked (tbd->gv, type, DDSI_TYPE_INCLUDE_DEPS)
+  /* Checking whether the dependencies are resolved searches the type library and the
+     type dependency administration, so that needs the typelib lock. Once the top-level
+     type and all its dependencies are known to be resolved, and because the caller of
+     this function should have a reference to the top-level ddsi_type, we can access the
+     type and its dependencies without taking the typelib lock */
+  if (!ddsi_type_resolved (tbd->gv, type, DDSI_TYPE_INCLUDE_DEPS)
       || type->xt.kind != DDSI_TYPEID_KIND_COMPLETE)
   {
     ret = DDS_RETCODE_BAD_PARAMETER;
