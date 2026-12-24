@@ -250,14 +250,17 @@ static enum validation_result validate_InfoTS (const struct ddsi_receiver_state 
       msg->time.seconds = ddsrt_bswap4u (msg->time.seconds);
       msg->time.fraction = ddsrt_bswap4u (msg->time.fraction);
     }
+    // Accept RTPS TIME_INFINITE sentinel (differs in 2.2 vs 2.3+) so handle_InfoTS maps it to invalid.
     if (rst->gv->config.protocol_version.minor >= 0x3 && rst->protocol_version.major * 256 + rst->protocol_version.minor >= 0x203)
-      return ddsi_is_valid_timestamp (msg->time) ? VR_ACCEPT : VR_MALFORMED;
+      return (ddsi_is_valid_timestamp (msg->time) ||
+              (msg->time.seconds == DDSI_TIME_INFINITE_SECONDS && msg->time.fraction == DDSI_TIME_INFINITE_FRACTION)) ? VR_ACCEPT : VR_MALFORMED;
     else
     {
       DDSRT_STATIC_ASSERT (sizeof (ddsi_time_t) == sizeof (ddsi_time22_t));
       ddsi_time22_t time22;
       memcpy (&time22, &msg->time, sizeof (time22));
-      return ddsi_is_valid_timestamp22 (time22) ? VR_ACCEPT : VR_MALFORMED;
+      return (ddsi_is_valid_timestamp22 (time22) ||
+              (time22.seconds == DDSI_TIME22_INFINITE_SECONDS && time22.fraction == DDSI_TIME22_INFINITE_FRACTION)) ? VR_ACCEPT : VR_MALFORMED;
     }
   }
 }
@@ -1784,6 +1787,9 @@ static int handle_InfoTS (const struct ddsi_receiver_state *rst, const ddsi_rtps
       memcpy (&time22, &msg->time, sizeof (time22));
       *timestamp = ddsi_wctime_from_ddsi_time22 (time22);
     }
+
+    if (timestamp->v == DDS_NEVER)
+      *timestamp = DDSRT_WCTIME_INVALID;
 
     if (rst->gv->logconfig.c.mask & DDS_LC_TRACE)
     {
