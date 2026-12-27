@@ -5912,12 +5912,10 @@ static enum dds_stream_normalize_result normalize_mutable_uni_xcdr1 (struct norm
       *ops = jeq_next_ops;
       return normalize_success ();
     case NPHR1_ERROR:
-      return normalize_error ();
     case NPHR1_NOT_FOUND:
-      if (must_understand)
-        return normalize_error ();
-      *off += param_length;
-      break;
+      // the reader takes whatever parameter follows the discriminator as the selected
+      // member, so a reserved parameter id can't be skipped as an unknown member here
+      return normalize_error ();
     case NPHR1_PRESENT:
     case NPHR1_NOT_PRESENT:
       if (phdr_mid == 0)

@@ -4884,6 +4884,46 @@ CU_Test (ddsc_cdrstream, check_xcdr1_mutable_zero_length_member_normalize)
   dds_cdrstream_desc_fini (&desc, &dds_cdrstream_default_allocator);
 }
 
+CU_Test (ddsc_cdrstream, check_xcdr1_mutable_union_reserved_pid_normalize)
+{
+  // The reader takes the parameter that follows the discriminator as the selected
+  // union member whatever its parameter id, so a reserved id must not be accepted
+  // and skipped unchecked: the 4 bytes below are a string length, not a string.
+  const struct {
+    const char *name;
+    enum dds_stream_normalize_result result;
+    uint32_t cdrsize;
+    const uint8_t *cdr;
+  } tests[] = {
+    { "member", DDS_STREAM_NORMALIZE_SUCCESS, CDR(PHDR(0, 4), 32,1, PHDR(1, 8), STR('a','b','c'), PHDR(DDS_XCDR1_PL_SHORT_PID_LIST_END, 0)) },
+    { "reserved-pid", DDS_STREAM_NORMALIZE_ERROR, CDR(PHDR(0, 4), 32,1, PHDR(0x3f04, 4), 32,0x10000000, PHDR(DDS_XCDR1_PL_SHORT_PID_LIST_END, 0)) }
+  };
+  struct dds_cdrstream_desc desc;
+  dds_cdrstream_desc_from_topic_desc (&desc, &CdrStreamMutable_reserved_choice_desc);
+
+  for (uint32_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
+  {
+    tprintf ("running test %s\n", tests[i].name);
+    uint32_t actual_size = 0;
+    void *cdr = ddsrt_memdup (tests[i].cdr, tests[i].cdrsize);
+    const enum dds_stream_normalize_result norm_res = dds_stream_normalize (cdr, tests[i].cdrsize, false, DDSI_RTPS_CDR_ENC_VERSION_1, &desc, false, &actual_size);
+    CU_ASSERT_EQ_FATAL (norm_res, tests[i].result);
+    if (norm_res == DDS_STREAM_NORMALIZE_SUCCESS)
+    {
+      CdrStreamMutable_reserved_choice sample = { 0 };
+      dds_istream_t is;
+      dds_istream_init_well_formed (&is, actual_size, cdr, DDSI_RTPS_CDR_ENC_VERSION_1);
+      dds_stream_read_sample (&is, &sample, &dds_cdrstream_default_allocator, &desc);
+      CU_ASSERT_EQ_FATAL (sample._d, 1);
+      CU_ASSERT_STREQ_FATAL (sample._u.text, "abc");
+      dds_stream_free_sample (&sample, &dds_cdrstream_default_allocator, desc.ops.ops);
+    }
+    ddsrt_free (cdr);
+  }
+
+  dds_cdrstream_desc_fini (&desc, &dds_cdrstream_default_allocator);
+}
+
 CU_Test (ddsc_cdrstream, check_mutable_required_members_normalize)
 {
   const struct {
