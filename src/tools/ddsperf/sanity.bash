@@ -13,6 +13,11 @@ if expr "${SANITIZER}" : '.*address' ; then
     qrss=""
 fi
 
+# Checking the entire WHC on every operation makes the publisher so slow in debug
+# builds that pings are starved, so leave that check out of this throughput test.
+# Settings in CYCLONEDDS_URI accumulate, so it has to be removed, not overridden.
+export CYCLONEDDS_URI="${CYCLONEDDS_URI//rhc,whc/rhc}"
+
 #CYCLONEDDS_URI="$CYCLONEDDS_URI,<Int><Test><Xmit>10</>"
 #MallocStackLogging=1 ...
 $d/ddsperf -L -D$dur -n10 -Qminmatch:2 -Qlivemem:1 $qrss -Qsamples:100000 -Qroundtrips:3000 sub ping & \
