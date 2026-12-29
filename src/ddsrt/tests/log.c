@@ -474,7 +474,7 @@ CU_Theory((bool local, int mode, bool expect_in_trace), dds_log, fatal_aborts)
   sigemptyset (&action.sa_mask);
   action.sa_handler = abort_handler;
 
-  if (sigsetjmp (abort_jmpbuf, 0) != 0)
+  if (sigsetjmp (abort_jmpbuf, 1) != 0)
   {
     sigaction (SIGABRT, &oldaction, NULL);
     CU_ASSERT_STREQ (abort_message, "oops\n");
