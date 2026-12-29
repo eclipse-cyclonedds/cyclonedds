@@ -1698,3 +1698,34 @@ CU_Test(idl_annotation, scoped_name)
     idl_delete_pstate(pstate);
   }
 }
+
+CU_Test(idl_annotation, scoped_name_prefix_without_scope)
+{
+  static const char * const tests[] = {
+    "const long c = 1; @c::Tag struct s { long x; };",
+    "typedef long T; @T::Tag struct s { long x; };",
+    "enum e { e0 }; @e0::Tag struct s { long x; };",
+    "module m { const long c = 1; }; @m::c::Tag struct s { long x; };"
+  };
+  for (size_t i = 0; i < sizeof(tests)/sizeof(tests[0]); i++) {
+    idl_pstate_t *pstate = NULL;
+    /* an unknown annotation, which is ignored */
+    CU_ASSERT_EQ (parse_string(IDL_FLAG_ANNOTATIONS, tests[i], &pstate), IDL_RETCODE_OK);
+    idl_delete_pstate(pstate);
+  }
+}
+
+CU_Test(idl_annotation, name_through_a_name_without_scope)
+{
+  static const char * const tests[] = {
+    "const long c = 1; const long d = c::nope;",
+    "typedef long T; struct s { T::bogus x; };",
+    "module m { const long c = 1; }; const long d = m::c::nope;",
+    "typedef long T; struct s { ::T::bogus x; };"
+  };
+  for (size_t i = 0; i < sizeof(tests)/sizeof(tests[0]); i++) {
+    idl_pstate_t *pstate = NULL;
+    CU_ASSERT_EQ (parse_string(IDL_FLAG_ANNOTATIONS, tests[i], &pstate), IDL_RETCODE_SEMANTIC_ERROR);
+    idl_delete_pstate(pstate);
+  }
+}

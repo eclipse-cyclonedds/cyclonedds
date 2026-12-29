@@ -436,7 +436,8 @@ idl_find_scoped_name(
     scope = pstate->scope;
   cmp = (flags & IDL_FIND_IGNORE_CASE) ? &namecasecmp : &namecmp;
 
-  for (size_t i=0; i < scoped_name->length && scope;) {
+  size_t i = 0;
+  while (i < scoped_name->length && scope) {
     const idl_name_t *name = scoped_name->names[i];
     assert(name->is_annotation == ((i == scoped_name->length - 1) && flags & IDL_FIND_ANNOTATION));
     entry = idl_find(pstate, scope, name, (flags|IDL_FIND_IGNORE_CASE|IDL_FIND_SCOPE_DECLARATION));
@@ -457,6 +458,9 @@ idl_find_scoped_name(
     }
   }
 
+  /* a part of the name without a scope of its own cannot contain the rest */
+  if (i < scoped_name->length)
+    return NULL;
   return entry;
 }
 
@@ -521,7 +525,8 @@ idl_resolve(
     scope = pstate->scope;
   assert(scope);
 
-  for (size_t i=0; i < scoped_name->length && scope;) {
+  size_t i = 0;
+  while (i < scoped_name->length && scope) {
     const idl_name_t *name = scoped_name->names[i];
     entry = idl_find(pstate, scope, name, flags|ignore_case|IDL_FIND_SCOPE_DECLARATION);
     if (entry && entry->kind != IDL_USE_DECLARATION) {
@@ -552,7 +557,8 @@ idl_resolve(
     }
   }
 
-  if (!entry) {
+  /* a part of the name without a scope of its own cannot contain the rest */
+  if (!entry || i < scoped_name->length) {
     if (kind != IDL_ANNOTATION_DECLARATION)
       idl_error(pstate, idl_location(scoped_name),
         "Scoped name '%s' cannot be resolved", scoped_name->identifier);
