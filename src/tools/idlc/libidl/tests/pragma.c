@@ -251,3 +251,25 @@ CU_Test(idl_pragma, unknown)
   CU_ASSERT_FATAL (idl_is_struct(s1));
   idl_delete_pstate(pstate);
 }
+
+CU_Test(idl_pragma, keylist_case_sensitive)
+{
+  static const char *str[] = {
+    /* a name differing only in case is declared first */
+    "struct S { long y; };\n"
+    "struct s { long x; };\n"
+    "#pragma keylist s x\n",
+    "module M { const long d = 1; };\n"
+    "module m { struct s { long x; }; };\n"
+    "#pragma keylist m::s x\n",
+    "module m { struct S { long y; }; struct s { long x; }; };\n"
+    "#pragma keylist m::s x\n"
+  };
+
+  for (size_t i = 0; i < sizeof(str)/sizeof(str[0]); i++) {
+    idl_pstate_t *pstate = NULL;
+    CU_ASSERT_EQ_FATAL (idl_create_pstate(IDL_FLAG_CASE_SENSITIVE, NULL, &pstate), IDL_RETCODE_OK);
+    CU_ASSERT_EQ (idl_parse_string(pstate, str[i]), IDL_RETCODE_OK);
+    idl_delete_pstate(pstate);
+  }
+}

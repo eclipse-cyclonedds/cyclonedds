@@ -435,11 +435,15 @@ idl_find_scoped_name(
   else if (!scope)
     scope = pstate->scope;
   cmp = (flags & IDL_FIND_IGNORE_CASE) ? &namecasecmp : &namecmp;
+  /* a name differing in case is found to reject it, unless case matters, in
+     which case it is another name that may hide the one looked for */
+  const uint32_t ignore_case =
+    (pstate->config.flags & IDL_FLAG_CASE_SENSITIVE) ? 0u : (uint32_t)IDL_FIND_IGNORE_CASE;
 
   for (size_t i=0; i < scoped_name->length && scope;) {
     const idl_name_t *name = scoped_name->names[i];
     assert(name->is_annotation == ((i == scoped_name->length - 1) && flags & IDL_FIND_ANNOTATION));
-    entry = idl_find(pstate, scope, name, (flags|IDL_FIND_IGNORE_CASE|IDL_FIND_SCOPE_DECLARATION));
+    entry = idl_find(pstate, scope, name, (flags|ignore_case|IDL_FIND_SCOPE_DECLARATION));
     if (entry && entry->kind != IDL_USE_DECLARATION) {
       if (cmp(name, entry->name) != 0)
         return NULL;
