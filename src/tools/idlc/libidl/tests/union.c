@@ -538,6 +538,7 @@ CU_Test(idl_union, wchar_case_labels)
   idl_pstate_t *pstate = NULL;
   idl_retcode_t ret = parse_string("union u switch(wchar) { case 'a': char x; case 'b': char y; default: char z; };", &pstate);
   CU_ASSERT_EQ_FATAL (ret, IDL_RETCODE_OK);
+  CU_ASSERT_NEQ_FATAL (pstate, NULL);
   const idl_union_t *u = (const idl_union_t *)pstate->root;
   const idl_case_t *c = u->cases;
   CU_ASSERT_EQ (idl_case_label_intvalue (c->labels), 97);
