@@ -443,7 +443,7 @@ annotate_default(
   }
 
   /*check whether type of literal matches and falls inside spec of member*/
-  idl_type_t mem_type = idl_type(mem_spec);
+  idl_type_t mem_type = idl_type(idl_strip(mem_spec, IDL_STRIP_ALIASES));
   if (mem_type != idl_type(value)) {
     idl_retcode_t ret = IDL_RETCODE_OK;
     idl_literal_t *literal = NULL;
@@ -1371,7 +1371,7 @@ eval(idl_pstate_t *pstate, void *node, idl_annotation_appl_t *appls)
       idl_literal_t *literal = NULL;
       assert(ap->member);
       assert(ap->member->type_spec);
-      type = idl_type(ap->member->type_spec);
+      type = idl_type(idl_strip(ap->member->type_spec, IDL_STRIP_ALIASES));
       if ((ret = idl_evaluate(pstate, ap->const_expr, type, &literal)))
         return ret;
       assert(literal);

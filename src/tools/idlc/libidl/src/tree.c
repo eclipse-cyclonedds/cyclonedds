@@ -3499,19 +3499,19 @@ idl_create_annotation_member(
   if (idl_is_enumerator(const_expr)) {
     assert(((idl_node_t *)const_expr)->references > 1);
     /* verify type specifier is an enum */
-    if (!idl_is_enum(type_spec)) {
+    if (!idl_is_enum(idl_strip(type_spec, IDL_STRIP_ALIASES))) {
       idl_error(pstate, idl_location(const_expr),
         "Invalid default %s for %s", idl_identifier(const_expr), idl_identifier(declarator));
       goto err_enum;
     /* verify enumerator is defined within enum */
-    } else if (((const idl_node_t *)const_expr)->parent != (const idl_node_t *)type_spec) {
+    } else if (((const idl_node_t *)const_expr)->parent != (const idl_node_t *)idl_strip(type_spec, IDL_STRIP_ALIASES)) {
       idl_error(pstate, idl_location(const_expr),
         "Invalid default %s for %s", idl_identifier(const_expr), idl_identifier(declarator));
       goto err_enum;
     }
     node->const_expr = const_expr;
   } else if (const_expr) {
-    idl_type_t type = idl_type(type_spec);
+    idl_type_t type = idl_type(idl_strip(type_spec, IDL_STRIP_ALIASES));
     idl_literal_t *literal = NULL;
     assert(idl_mask(const_expr) & (IDL_CONST|IDL_LITERAL));
     if ((ret = idl_evaluate(pstate, const_expr, type, &literal)))
