@@ -1016,6 +1016,8 @@ static bool supported_key_type (const struct typebuilder_type *tb_type)
     return true;
   if (tb_type->type_code <= DDS_OP_VAL_8BY || tb_type->type_code == DDS_OP_VAL_BLN || tb_type->type_code == DDS_OP_VAL_ENU || tb_type->type_code == DDS_OP_VAL_BMK)
     return true;
+  if (tb_type->type_code == DDS_OP_VAL_WCHAR || tb_type->type_code == DDS_OP_VAL_WSTR || tb_type->type_code == DDS_OP_VAL_BWSTR)
+    return true;
   if (tb_type->type_code == DDS_OP_VAL_ARR || tb_type->type_code == DDS_OP_VAL_SEQ || tb_type->type_code == DDS_OP_VAL_BSQ)
      return supported_key_type (tb_type->args.collection_args.element_type.type);
   return false;

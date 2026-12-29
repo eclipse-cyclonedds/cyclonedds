@@ -1173,6 +1173,33 @@ module TypeBuilderTypes {
     wchar last;
   };
 
+  typedef wstring<5> t92_name;
+  @nested @final struct t92_nested {
+    wchar c;
+    wstring s;
+  };
+  @nested @final union t92_union switch (long) {
+    case 1: wchar x;
+    default: wstring y;
+  };
+  @final struct t92 {
+    @key wchar c;
+    @key wstring s;
+    @key wstring<5> bs;
+    @key t92_name name;
+    @key wchar ca[3];
+    @key wstring sa[2];
+    @key wstring<3> bsa[2][2];
+    @key sequence<wchar> cs;
+    @key sequence<wstring, 4> ss;
+    @key sequence<wstring<3> > bss;
+    @key sequence<sequence<wstring> > nss;
+    @key t92_nested nested;
+    @key sequence<t92_nested> nesteds;
+    @key t92_union u;
+    wstring other;
+  };
+
   @nested @final struct EmptyPointee {};
   typedef EmptyPointee EmptyAlias;
   @nested @final struct EmptyRef { @key @external EmptyAlias value; };
