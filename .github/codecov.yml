@@ -1,0 +1,40 @@
+#
+# Copyright(c) 2026 Sven Trittler
+#
+# This program and the accompanying materials are made available under the
+# terms of the Eclipse Public License v. 2.0 which is available at
+# http://www.eclipse.org/legal/epl-2.0, or the Eclipse Distribution License
+# v. 1.0 which is available at
+# http://www.eclipse.org/org/documents/edl-v10.php.
+#
+# SPDX-License-Identifier: EPL-2.0 OR BSD-3-Clause
+#
+
+# Coverage is reported on every pull request but never fails it.
+coverage:
+  status:
+    project:
+      default:
+        informational: true
+    patch:
+      default:
+        informational: true
+
+# Count a line as covered once it has been executed, also if not all of its
+# branches were taken. Azure Pipelines counted lines the same way.
+parsers:
+  cobertura:
+    partials_as_hits: true
+
+comment:
+  layout: "condensed_header, diff, files"
+  require_changes: false
+
+ignore:
+  - src/core/ddsc/tests/*.c
+  - src/core/ddsi/tests/*.c
+  - src/security/core/tests/*.c
+  - src/security/core/tests/**/*.c
+  - src/security/builtin_plugins/tests/*.c
+  - src/security/builtin_plugins/tests/**/*.c
+  - src/ddsrt/tests/*.c

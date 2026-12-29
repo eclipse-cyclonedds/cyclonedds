@@ -103,14 +103,15 @@ Check [Eclipse Developer Process](https://www.eclipse.org/projects/dev_process/)
 ### Continuous Integration [2.iv]
 
 Pull requests are required to pass all tests in the CI system prior to merging, unless Committers consider there is sufficient evidence that a failure is the result of a mishap unrelated to the change.
-Cyclone DDS CI results are [public](https://dev.azure.com/eclipse-cyclonedds/cyclonedds/_build) and cover x64 and x86 platforms running Linux, macOS and Windows:
+Cyclone DDS CI results are [public](https://github.com/eclipse-cyclonedds/cyclonedds/actions/workflows/build-test.yml) and cover Linux and Windows on x64 and macOS on ARM64:
 
-- Ubuntu 20.04 with gcc 10
-- Ubuntu 18.04 with gcc 7
-- Ubuntu 20.04 with clang 10
-- macOS 10.15 with clang 12
-- macOS 10.15 with clang 12 while targeting macOS 10.12
-- Windows Server 2019 with Visual Studio 2019
+- Ubuntu 22.04 with gcc 11
+- Ubuntu 24.04 with gcc 12, 13 and 14
+- Ubuntu 24.04 with clang 18
+- macOS 15 with Apple clang 17
+- macOS 15 with gcc 14
+- Windows Server 2022 with Visual Studio 2022
+- Windows Server 2025 with the Visual Studio 2022 toolset
 
 These are run with a mixture of debug, debug-with-address sanitizer and release builds.
 

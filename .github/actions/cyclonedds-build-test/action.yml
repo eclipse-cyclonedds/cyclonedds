@@ -1,0 +1,257 @@
+#
+# Copyright(c) 2021 to 2026 ZettaScale Technology and others
+#
+# This program and the accompanying materials are made available under the
+# terms of the Eclipse Public License v. 2.0 which is available at
+# http://www.eclipse.org/legal/epl-2.0, or the Eclipse Distribution License
+# v. 1.0 which is available at
+# http://www.eclipse.org/org/documents/edl-v10.php.
+#
+# SPDX-License-Identifier: EPL-2.0 OR BSD-3-Clause
+#
+
+#
+# Basic build and test instructions shared by the workflows. The build is
+# configured through environment variables set by the calling job:
+#
+#   JOB_NAME         unique name, used for the names of artifacts (required)
+#   BUILD_TYPE       CMake build type (required)
+#   CC, CXX          compilers
+#   GENERATOR, PLATFORM, TOOLSET
+#                    CMake generator, and its platform and toolset
+#   SCAN_BUILD       command to prefix the build with
+#   SANITIZER, ANALYZER, COVERAGE, SHAREDLIBS, SSL, SECURITY, LIFESPAN,
+#   DEADLINE_MISSED, TYPELIB, TYPE_DISCOVERY, TOPIC_DISCOVERY, ICEORYX,
+#   ICEORYX2, TESTING, IDLC_XTESTS
+#                    build options, see the defaults in the "Build" step
+#
+name: Build and test
+description: Build Cyclone DDS, run the tests and the sanity checks
+
+runs:
+  using: composite
+  steps:
+    - name: Install Python
+      uses: actions/setup-python@v6
+      with:
+        python-version: '3.13'
+
+    - name: Set up Linux
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        # Asan in llvm 14 provided in ubuntu 22.04 is incompatible with
+        # high-entropy ASLR in much newer kernels that GitHub runners are
+        # using leading to random crashes: https://reviews.llvm.org/D148280
+        sudo sysctl vm.mmap_rnd_bits=28
+        echo "BUILD_TOOL_OPTIONS=-j 4" >> "$GITHUB_ENV"
+        sudo apt-get update
+        sudo apt-get install -y clang clang-tools clang-tidy
+
+    - name: Set up macOS
+      if: runner.os == 'macOS'
+      shell: bash
+      run: |
+        set -e -x
+        sudo /usr/libexec/ApplicationFirewall/socketfilterfw --setglobalstate off
+        echo "BUILD_TOOL_OPTIONS=-j 4" >> "$GITHUB_ENV"
+        # If preferred compiler version is not available, try updating homebrew and installing it
+        if which "$CC" ; then
+          echo "$CC is already available"
+        else
+          brew update
+          brew install "${CC/-/@}"
+        fi
+
+    - name: Set up Windows
+      if: runner.os == 'Windows'
+      shell: bash
+      run: |
+        if [[ "${GENERATOR}" == "Visual Studio"* ]] ; then
+          echo "BUILD_TOOL_OPTIONS=-nologo -verbosity:minimal -maxcpucount:4 -p:CL_MPCount=4" >> "$GITHUB_ENV"
+        else
+          echo "BUILD_TOOL_OPTIONS=-j 4" >> "$GITHUB_ENV"
+        fi
+
+    - name: Run pre-commit
+      shell: bash
+      run: |
+        set -e -x
+        python -m pip install --upgrade pip wheel setuptools
+        python -m pip install --upgrade pre-commit
+        pre-commit run --all-files
+
+    - name: Install gcovr
+      if: env.COVERAGE == 'on'
+      shell: bash
+      run: python -m pip install --upgrade gcovr
+
+    - name: Install Iceoryx
+      if: env.ICEORYX == 'on'
+      shell: bash
+      run: |
+        set -e -x
+        sudo apt-get install -y libacl1-dev libncurses5-dev pkg-config
+        git clone --depth 1 --branch release_2.0 https://github.com/eclipse-iceoryx/iceoryx.git
+        mkdir iceoryx/build
+        cd iceoryx/build
+        cmake -DCMAKE_BUILD_TYPE=${BUILD_TYPE} \
+              -DCMAKE_BUILD_SHARED_LIBS=${SHAREDLIBS:-on} \
+              -DCMAKE_INSTALL_PREFIX=install \
+              ../iceoryx_meta
+        cmake --build . --parallel --config ${BUILD_TYPE} --target install -- ${BUILD_TOOL_OPTIONS}
+
+    - name: Install Iceoryx2
+      if: env.ICEORYX2 == 'on'
+      shell: bash
+      run: |
+        set -e -x
+        sudo apt-get install -y libacl1-dev libncurses5-dev pkg-config
+        git clone --depth 1 https://github.com/eclipse-iceoryx/iceoryx2.git
+        cd iceoryx2
+        cargo build --release --package iceoryx2-ffi-c
+        cmake -S . -B target/ffi/build \
+              -DCMAKE_INSTALL_PREFIX=target/ffi/install \
+              -DBUILD_CXX_BINDING=OFF \
+              -DRUST_BUILD_ARTIFACT_PATH="$(pwd)/target/release"
+        cmake --build target/ffi/build --parallel
+        cmake --install target/ffi/build
+
+    # A static build does not include idlc, it uses the one from this build
+    - name: Build shared libraries for static build
+      if: env.SHAREDLIBS == 'off'
+      shell: bash
+      run: |
+        set -e -x
+        mkdir build-sharedlibs
+        cd build-sharedlibs
+        cmake -DCMAKE_INSTALL_PREFIX=install \
+              -DWERROR=on \
+              ${GENERATOR:+-G "${GENERATOR}"} ${PLATFORM:+-A "${PLATFORM}"} ${TOOLSET:+-T "${TOOLSET}"} ..
+        ${SCAN_BUILD} cmake --build . --parallel --config ${BUILD_TYPE} --target install -- ${BUILD_TOOL_OPTIONS}
+        cmake --build . --parallel --config ${BUILD_TYPE} --target package -- ${BUILD_TOOL_OPTIONS}
+
+    - name: Build
+      shell: bash
+      run: |
+        set -e -x
+        mkdir build
+        cd build
+        prefix_path="${GITHUB_WORKSPACE}/iceoryx/build/install;${GITHUB_WORKSPACE}/iceoryx2/target/ffi/install"
+        if [[ "${RUNNER_OS}" == 'macOS' ]] ; then
+          prefix_path="${prefix_path};$(brew --prefix openssl)"
+        fi
+        crosscompiling=
+        if [[ "${SHAREDLIBS:-on}" == "off" ]] ; then
+          prefix_path="${GITHUB_WORKSPACE}/build-sharedlibs/install;${prefix_path}"
+          crosscompiling="-DCMAKE_CROSSCOMPILING=1 -DCMAKE_SYSTEM_NAME=${RUNNER_OS}"
+        fi
+        cmake -DCMAKE_BUILD_TYPE=${BUILD_TYPE} \
+              -DCMAKE_INSTALL_PREFIX=install \
+              -DCMAKE_PREFIX_PATH="${prefix_path}" \
+              -DBUILD_SHARED_LIBS=${SHAREDLIBS:-on} \
+              ${crosscompiling} \
+              -DANALYZER=${ANALYZER:-off} \
+              -DSANITIZER=${SANITIZER:-none} \
+              -DENABLE_SSL=${SSL:-on} \
+              -DENABLE_SECURITY=${SECURITY:-on} \
+              -DENABLE_LIFESPAN=${LIFESPAN:-on} \
+              -DENABLE_DEADLINE_MISSED=${DEADLINE_MISSED:-on} \
+              -DENABLE_TYPELIB=${TYPELIB:-on} \
+              -DENABLE_TYPE_DISCOVERY=${TYPE_DISCOVERY:-on} \
+              -DENABLE_TOPIC_DISCOVERY=${TOPIC_DISCOVERY:-on} \
+              -DENABLE_COVERAGE=${COVERAGE:-off} \
+              -DENABLE_ICEORYX=${ICEORYX:-off} \
+              -DENABLE_ICEORYX2=${ICEORYX2:-off} \
+              -DBUILD_DDSPERF=on \
+              -DBUILD_TESTING=${TESTING:-on} \
+              -DBUILD_IDLC_XTESTS=${IDLC_XTESTS:-on} \
+              -DBUILD_EXAMPLES=on \
+              -DWERROR=on \
+              ${GENERATOR:+-G "${GENERATOR}"} ${PLATFORM:+-A "${PLATFORM}"} ${TOOLSET:+-T "${TOOLSET}"} ..
+        ${SCAN_BUILD} cmake --build . --parallel --config ${BUILD_TYPE} --target install -- ${BUILD_TOOL_OPTIONS}
+        cmake --build . --parallel --config ${BUILD_TYPE} --target package -- ${BUILD_TOOL_OPTIONS}
+
+    - name: Check generated sources
+      shell: bash
+      run: |
+        set -e -x
+        cd build
+        cmake --build . --parallel --config ${BUILD_TYPE} --target check_generated_sources
+
+    - name: Test
+      if: env.TESTING != 'off'
+      shell: bash
+      run: |
+        set -e -x
+        cd build
+        UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
+          ctest --repeat after-timeout:3 -j --output-on-failure -T test -E '^ddsrt_random_default_random$' -C ${BUILD_TYPE}
+
+    - name: Sanity check ddsperf
+      shell: bash
+      run: |
+        set -e -x
+        cd build
+        bash ../src/tools/ddsperf/sanity.bash
+
+    - name: Sanity check Hello World
+      if: env.SHAREDLIBS != 'off'
+      shell: bash
+      run: |
+        set -e -x
+        cd build
+        [[ "${SANITIZER:-none}" == 'none' ]] || \
+          export CFLAGS="-fsanitize=${SANITIZER}" LDFLAGS="-fsanitize=${SANITIZER}"
+        INSTALLPREFIX="$(pwd)/install"
+        mkdir helloworld
+        cd helloworld
+        cmake -DCMAKE_PREFIX_PATH="${INSTALLPREFIX}" \
+              -DCMAKE_BUILD_TYPE=${BUILD_TYPE} \
+              ${GENERATOR:+-G "${GENERATOR}"} ${PLATFORM:+-A "${PLATFORM}"} ${TOOLSET:+-T "${TOOLSET}"} \
+              "${INSTALLPREFIX}/share/CycloneDDS/examples/helloworld"
+        cmake --build . --parallel --config ${BUILD_TYPE} -- ${BUILD_TOOL_OPTIONS}
+        bash ../../scripts/sanity_helloworld.bash
+
+    - name: Sanity check export symbols
+      if: env.TESTING == 'off'
+      shell: bash
+      run: |
+        set -e -x
+        cd build
+        d=bin
+        [ -d bin/${BUILD_TYPE} ] && d=bin/${BUILD_TYPE}
+        test -e $d/symbol_export_test
+        [[ "${BUILD_TYPE}" == 'Release' ]] || [[ "${RUNNER_OS}" == 'Windows' ]] || \
+          bash ../scripts/check_symbol_export.bash $d/symbol_export_test
+
+    # Collected even when tests fail, so the report still shows what ran.
+    - name: Generate coverage
+      if: ${{ !cancelled() && env.COVERAGE == 'on' }}
+      shell: bash
+      run: |
+        set -e -x
+        cd build
+        cmake --build . --parallel --config ${BUILD_TYPE} --target gcov -- ${BUILD_TOOL_OPTIONS}
+        gcovr --gcov-ignore-parse-errors=negative_hits.warn_once_per_file \
+              --exclude '.*/tests/.*' \
+              --root "${GITHUB_WORKSPACE}" \
+              --json "${GITHUB_WORKSPACE}/coverage-${JOB_NAME}.json"
+
+    - name: Store coverage
+      if: ${{ !cancelled() && env.COVERAGE == 'on' }}
+      uses: actions/upload-artifact@v6
+      with:
+        name: coverage-${{ env.JOB_NAME }}
+        path: coverage-${{ env.JOB_NAME }}.json
+        if-no-files-found: error
+        overwrite: true
+
+    - name: Store test results
+      if: ${{ !cancelled() && env.TESTING != 'off' }}
+      uses: actions/upload-artifact@v6
+      with:
+        name: test-results-${{ env.JOB_NAME }}
+        path: build/Testing/**/Test.xml
+        if-no-files-found: ignore
+        overwrite: true
