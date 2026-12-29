@@ -459,6 +459,9 @@ annotate_default(
   idl_retcode_t bound = idl_check_string_bound(pstate, idl_location(annotation_appl), mem_spec, annotation_appl->parameters->const_expr);
   if (bound)
     return bound;
+  idl_retcode_t bits = idl_check_bitmask_value(pstate, idl_location(annotation_appl), mem_spec, annotation_appl->parameters->const_expr);
+  if (bits)
+    return bits;
 
   ((idl_member_t *)node)->value.annotation = annotation_appl;
   ((idl_member_t *)node)->value.value = annotation_appl->parameters->const_expr;
@@ -1377,6 +1380,11 @@ eval(idl_pstate_t *pstate, void *node, idl_annotation_appl_t *appls)
       assert(ap->member);
       assert(ap->member->type_spec);
       type = idl_type(idl_strip(ap->member->type_spec, IDL_STRIP_ALIASES));
+      const void *target = ap->member->type_spec;
+      if (type == IDL_ANY && idl_is_member(node) && strcmp(idl_identifier(a->annotation), "default") == 0)
+        target = ((const idl_member_t *)node)->type_spec;
+      if ((ret = idl_check_bitmask_flags(pstate, idl_location(a), target, ap->const_expr)))
+        return ret;
       if ((ret = idl_evaluate(pstate, ap->const_expr, type, &literal)))
         return ret;
       assert(literal);

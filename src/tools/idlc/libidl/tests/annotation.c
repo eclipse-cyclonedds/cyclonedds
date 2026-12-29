@@ -1887,3 +1887,54 @@ CU_Test(idl_annotation, bitmask_default_value)
 
   idl_delete_pstate(pstate);
 }
+
+CU_Test(idl_annotation, bitmask_value_of_other_bitmask)
+{
+#define BM "bitmask m { f0, f1 }; bitmask n { g0, g1, g2 }; "
+  static const struct {
+    const char *str;
+    idl_retcode_t ret;
+  } tests[] = {
+    {BM "const m c = f0 | f1; const m d = c; const m e = 3; const m z = 0;", IDL_RETCODE_OK},
+    {BM "const m c = g0;", IDL_RETCODE_SEMANTIC_ERROR},
+    {BM "const m c = f0 | g1;", IDL_RETCODE_SEMANTIC_ERROR},
+    {BM "const n c = g0; const m d = c;", IDL_RETCODE_SEMANTIC_ERROR},
+    {BM "struct s { @default(g0) m x; };", IDL_RETCODE_SEMANTIC_ERROR},
+    {BM "typedef m T; struct s { @default(g2) T x; };", IDL_RETCODE_SEMANTIC_ERROR},
+    {BM "@annotation a { m v default g0; };", IDL_RETCODE_SEMANTIC_ERROR},
+    {BM "@annotation a { m v; }; @a(g0) struct s { long x; };", IDL_RETCODE_SEMANTIC_ERROR},
+    /* bits without a flag are kept, as @data_representation relies on that */
+    {BM "const m c = 4; struct s { @default(8) m x; };", IDL_RETCODE_OK},
+    {BM "const m c = ~f0; const m d = -1; struct s { @default(-1) m x; };", IDL_RETCODE_OK},
+    {BM "struct s { @default(f0 | TRUE) m x; };", IDL_RETCODE_ILLEGAL_EXPRESSION},
+    {BM "const m c = f0 | \"s\";", IDL_RETCODE_ILLEGAL_EXPRESSION},
+    {"@bit_bound(8) bitmask b { b0 }; const b c = 255;", IDL_RETCODE_OK},
+    {"@bit_bound(8) bitmask b { b0 }; const b c = 256;", IDL_RETCODE_OUT_OF_RANGE},
+    {"@bit_bound(8) bitmask b { b0 }; struct s { @default(256) b x; };", IDL_RETCODE_OUT_OF_RANGE},
+    {"@bit_bound(8) bitmask b { b0 }; @annotation a { b v default 256; };", IDL_RETCODE_OUT_OF_RANGE},
+    {"@bit_bound(8) bitmask b { b0 }; @annotation a { b v; }; @a(256) struct s { long x; };", IDL_RETCODE_OK},
+    {"@bit_bound(64) bitmask b { b0 }; const b c = ~b0;", IDL_RETCODE_OK},
+    {BM "typedef m T; @annotation a { T v default f0 | f1; }; @a(f1) struct s { long x; };", IDL_RETCODE_OK},
+    {BM "struct s { @default(f0 | 1) long x; };", IDL_RETCODE_OK},
+    {BM "struct s { @default(1 | f0) long x; };", IDL_RETCODE_OK}
+  };
+  for (size_t i = 0; i < sizeof(tests)/sizeof(tests[0]); i++) {
+    idl_pstate_t *pstate = NULL;
+    CU_ASSERT_EQ (parse_string(IDL_FLAG_ANNOTATIONS, tests[i].str, &pstate), tests[i].ret);
+    idl_delete_pstate(pstate);
+  }
+#undef BM
+}
+
+CU_Test(idl_annotation, bitmask_complement)
+{
+  idl_pstate_t *pstate = NULL;
+  CU_ASSERT_EQ_FATAL (parse_string(IDL_FLAG_ANNOTATIONS, "@bit_bound(8) bitmask m { f0, f1 }; const m c = ~f0;", &pstate), IDL_RETCODE_OK);
+  CU_ASSERT_NEQ_FATAL (pstate, NULL);
+
+  const idl_const_t *constant = (const idl_const_t *)((const idl_node_t *)pstate->root)->next;
+  CU_ASSERT_FATAL (idl_is_const(constant));
+  CU_ASSERT_EQ (((const idl_literal_t *)constant->const_expr)->value.uint64, 0xfe);
+
+  idl_delete_pstate(pstate);
+}
