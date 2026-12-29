@@ -478,6 +478,9 @@ stash_case_label32(
       case IDL_CHAR:
         cnt = idl_asprintf(strp, "%" PRIu8, (uint8_t) literal->value.chr);
         break;
+      case IDL_WCHAR:
+        cnt = idl_asprintf(strp, "%" PRIu16, literal->value.uint16);
+        break;
       case IDL_BOOL:
         cnt = idl_asprintf(strp, "%s", literal->value.bln ? "true" : "false");
         break;

@@ -1758,6 +1758,7 @@ static uint64_t read_union_discriminant (dds_istream_t *is, uint32_t insn)
     case DDS_SOP_VAL_1BY:
       return dds_is_get1 (is);
     case DDS_SOP_VAL_2BY:
+    case DDS_SOP_VAL_WCHAR:
       return dds_is_get2 (is);
     case DDS_SOP_VAL_4BY:
       return dds_is_get4 (is);
@@ -1784,6 +1785,7 @@ static uint32_t get_union_discriminant_size (uint32_t insn)
     case DDS_SOP_VAL_2BY:
     case DDS_SOP_VAL_4BY:
     case DDS_SOP_VAL_8BY:
+    case DDS_SOP_VAL_WCHAR:
       return get_primitive_size (type);
     case DDS_SOP_VAL_ENU:
     case DDS_SOP_VAL_BMK:
@@ -1955,6 +1957,7 @@ static uint64_t load_union_discriminant (const char *discaddr, uint32_t insn)
     case DDS_SOP_VAL_2BY: return *((const uint16_t *) discaddr);
     case DDS_SOP_VAL_4BY: return *((const uint32_t *) discaddr);
     case DDS_SOP_VAL_8BY: return *((const uint64_t *) discaddr);
+    case DDS_SOP_VAL_WCHAR: return (uint64_t) *((const wchar_t *) discaddr);
     case DDS_SOP_VAL_ENU: return dds_stream_enum_value_image (&insn, *((const uint32_t *) discaddr));
     case DDS_SOP_VAL_BMK:
       switch (DDS_OP_TYPE_SZ (insn))
@@ -1990,6 +1993,9 @@ static inline uint32_t const * stream_union_switch_case (uint32_t insn, uint64_t
       break;
     case DDS_SOP_VAL_2BY:
       *((uint16_t *) discaddr) = (uint16_t) disc;
+      break;
+    case DDS_SOP_VAL_WCHAR:
+      *((wchar_t *) discaddr) = (wchar_t) disc;
       break;
     case DDS_SOP_VAL_4BY:
       *((uint32_t *) discaddr) = (uint32_t) disc;
@@ -2706,6 +2712,10 @@ static bool dds_stream_getsize_union_discriminant (struct getsize_state *st, uin
       break;
     case DDS_SOP_VAL_2BY:
       *disc = *((const uint16_t *) addr);
+      getsize_reserve (st, 2);
+      break;
+    case DDS_SOP_VAL_WCHAR:
+      *disc = (uint64_t) *((const wchar_t *) addr);
       getsize_reserve (st, 2);
       break;
     case DDS_SOP_VAL_4BY:
@@ -5480,6 +5490,12 @@ static enum dds_stream_normalize_result read_normalize_uni_disc (struct normaliz
       if (!read_and_normalize_uint16 (st, off, &val16))
         return normalize_error ();
       *val = val16;
+      return normalize_success ();
+    }
+    case DDS_SOP_VAL_WCHAR: {
+      if (!normalize_wchar (st, off))
+        return normalize_error ();
+      *val = *((const uint16_t *) (st->data + *off - 2));
       return normalize_success ();
     }
     case DDS_SOP_VAL_4BY: {

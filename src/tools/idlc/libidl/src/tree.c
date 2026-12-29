@@ -764,6 +764,8 @@ static const char *describe_literal(const void *ptr)
   type = idl_type(ptr);
   if (type == IDL_CHAR)
     return "character literal";
+  if (type == IDL_WCHAR)
+    return "wide character literal";
   if (type == IDL_BOOL)
     return "boolean literal";
   if (type == IDL_OCTET)
@@ -2268,6 +2270,9 @@ static void increment_union_label(idl_literal_t *literal, uint64_t allowed_bits)
     case IDL_CHAR:
       literal->value.chr = (literal->value.chr == CHAR_MAX) ? CHAR_MIN : (char)(literal->value.chr + 1);
       break;
+    case IDL_WCHAR:
+      literal->value.uint16++;
+      break;
     case IDL_INT8:
       literal->value.int8 = (literal->value.int8 == INT8_MAX) ? INT8_MIN : (int8_t)(literal->value.int8 + 1);
       break;
@@ -2769,17 +2774,14 @@ err_node:
 
 bool idl_is_case_label(const void *ptr)
 {
-#if !defined(NDEBUG)
-  static const idl_mask_t mask = IDL_LITERAL | IDL_ENUMERATOR;
-#endif
   const idl_case_label_t *node = ptr;
 
   if (!(idl_mask(node) & IDL_CASE_LABEL))
     return false;
   /* a case label must have a case parent */
   assert(!node->node.parent || (idl_mask(node->node.parent) & IDL_CASE));
-  /* a case labels may have an expression (default case does not) */
-  assert(!node->const_expr || (idl_mask(node->const_expr) & mask));
+  /* a case label may have an expression (default case does not), which is not
+     yet evaluated when the union is deleted because it could not be created */
   return true;
 }
 
@@ -2858,6 +2860,9 @@ int64_t idl_case_label_intvalue(const void *ptr)
   } else if (type == IDL_CHAR) {
     idl_literal_t *literal = node->const_expr;
     return (uint8_t)literal->value.chr;
+  } else if (type == IDL_WCHAR) {
+    idl_literal_t *literal = node->const_expr;
+    return literal->value.uint16;
   } else if (type == IDL_BOOL) {
     idl_literal_t *literal = node->const_expr;
     return literal->value.bln;

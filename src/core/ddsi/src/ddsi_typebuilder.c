@@ -1122,9 +1122,7 @@ static dds_return_t typebuilder_add_union (struct typebuilder_data *tbd, struct 
     goto err;
   tb_aggrtype->detail._union.disc_size = tb_aggrtype->detail._union.disc_type.size;
   tb_aggrtype->detail._union.disc_is_key = type->xt._u.union_type.disc_flags & DDS_XTypes_IS_KEY;
-  // a wide character is a valid key, but the CDR stream functions don't handle it as discriminator
-  if (tb_aggrtype->detail._union.disc_is_key &&
-      (tb_aggrtype->detail._union.disc_type.type_code == DDS_OP_VAL_WCHAR || !supported_key_type (&tb_aggrtype->detail._union.disc_type)))
+  if (tb_aggrtype->detail._union.disc_is_key && !supported_key_type (&tb_aggrtype->detail._union.disc_type))
   {
     ret = DDS_RETCODE_UNSUPPORTED;
     goto err;
