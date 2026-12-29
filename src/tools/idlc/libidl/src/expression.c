@@ -804,8 +804,9 @@ idl_evaluate(
       idl_error(pstate, idl_location(const_expr), fmt, constr, "boolean");
       return IDL_RETCODE_ILLEGAL_EXPRESSION;
     }
-  } else if (implicit == IDL_STRING) {
-    if (idl_type(literal) == IDL_STRING) {
+  } else if (implicit == IDL_STRING || implicit == IDL_WSTRING) {
+    /* there are no wide string literals yet, so a string literal is used */
+    if (idl_type(literal) == IDL_STRING || idl_type(literal) == implicit) {
       if (!(temporary.value.str = idl_strdup(literal->value.str)))
         return IDL_RETCODE_NO_MEMORY;
     } else {

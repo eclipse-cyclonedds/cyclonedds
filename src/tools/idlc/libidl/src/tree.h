@@ -265,6 +265,14 @@ idl_create_annotation(
   idl_name_t *name,
   void *nodep);
 
+/* A string value must not exceed the bound of the string type that takes it. */
+idl_retcode_t
+idl_check_string_bound(
+  idl_pstate_t *pstate,
+  const idl_location_t *location,
+  const void *type_spec,
+  const idl_literal_t *literal);
+
 idl_retcode_t
 idl_finalize_annotation_appl(
   idl_pstate_t *pstate,

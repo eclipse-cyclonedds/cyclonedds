@@ -443,7 +443,7 @@ annotate_default(
   }
 
   /*check whether type of literal matches and falls inside spec of member*/
-  idl_type_t mem_type = idl_type(mem_spec);
+  idl_type_t mem_type = idl_type(idl_strip(mem_spec, IDL_STRIP_ALIASES));
   if (mem_type != idl_type(value)) {
     idl_retcode_t ret = IDL_RETCODE_OK;
     idl_literal_t *literal = NULL;
@@ -454,6 +454,10 @@ annotate_default(
     annotation_appl->parameters->const_expr = literal;
     literal->node.parent = (idl_node_t*)annotation_appl->parameters;
   }
+
+  idl_retcode_t bound = idl_check_string_bound(pstate, idl_location(annotation_appl), mem_spec, annotation_appl->parameters->const_expr);
+  if (bound)
+    return bound;
 
   ((idl_member_t *)node)->value.annotation = annotation_appl;
   ((idl_member_t *)node)->value.value = annotation_appl->parameters->const_expr;
@@ -1385,6 +1389,8 @@ eval(idl_pstate_t *pstate, void *node, idl_annotation_appl_t *appls)
           idl_identifier(a->annotation), idl_identifier(ap->member->declarator));
         return IDL_RETCODE_SEMANTIC_ERROR;
       }
+      if ((ret = idl_check_string_bound(pstate, idl_location(a), ap->member->type_spec, literal)))
+        return ret;
     }
   }
 

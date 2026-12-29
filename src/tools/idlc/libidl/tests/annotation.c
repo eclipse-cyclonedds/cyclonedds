@@ -1795,3 +1795,54 @@ CU_Test(idl_annotation, parameter_types)
     idl_delete_pstate(pstate);
   }
 }
+
+CU_Test(idl_annotation, string_value_bound)
+{
+  static const struct {
+    const char *str;
+    idl_retcode_t ret;
+  } tests[] = {
+    {"struct s { @default(\"abc\") string<3> m; };", IDL_RETCODE_OK},
+    {"struct s { @default(\"abcd\") string<3> m; };", IDL_RETCODE_OUT_OF_RANGE},
+    {"struct s { @default(\"abcd\") string m; };", IDL_RETCODE_OK},
+    {"const string<3> c = \"abc\";", IDL_RETCODE_OK},
+    {"const string<3> c = \"abcd\";", IDL_RETCODE_OUT_OF_RANGE},
+    {"typedef string<3> T; const T c = \"abcd\";", IDL_RETCODE_OUT_OF_RANGE},
+    {"@annotation a { string<3> v default \"abcd\"; }; struct s { long x; };", IDL_RETCODE_OUT_OF_RANGE},
+    {"@annotation a { string<3> v; }; @a(\"abcd\") struct s { long x; };", IDL_RETCODE_OUT_OF_RANGE},
+    {"const string a = \"abcd\"; const string<3> b = a;", IDL_RETCODE_OUT_OF_RANGE},
+    {"const string a = \"abcd\"; struct s { @default(a) string<3> m; };", IDL_RETCODE_OUT_OF_RANGE},
+    {"const string a = \"abcd\"; @annotation n { string<3> v default a; };", IDL_RETCODE_OUT_OF_RANGE},
+    /* a wstring bound counts UTF-16 code units, not bytes */
+    {"struct s { @default(\"éé\") wstring<2> m; };", IDL_RETCODE_OK},
+    {"struct s { @default(\"abc\") wstring<2> m; };", IDL_RETCODE_OUT_OF_RANGE},
+    {"struct s { @default(\"😀\") wstring<1> m; };", IDL_RETCODE_OUT_OF_RANGE},
+    {"typedef string<3> T; struct s { @default(\"abcd\") T m; };", IDL_RETCODE_OUT_OF_RANGE},
+    {"typedef string<3> T; @annotation a { T v default \"abcd\"; };", IDL_RETCODE_OUT_OF_RANGE},
+    {"typedef string<3> T; @annotation a { T v; }; @a(\"abcd\") struct s { long x; };", IDL_RETCODE_OUT_OF_RANGE},
+    {"typedef wstring<2> W; struct s { @default(\"abc\") W m; };", IDL_RETCODE_OUT_OF_RANGE}
+  };
+  for (size_t i = 0; i < sizeof(tests)/sizeof(tests[0]); i++) {
+    idl_pstate_t *pstate = NULL;
+    CU_ASSERT_EQ (parse_string(IDL_FLAG_ANNOTATIONS, tests[i].str, &pstate), tests[i].ret);
+    idl_delete_pstate(pstate);
+  }
+}
+
+CU_Test(idl_annotation, wide_string_value)
+{
+  idl_pstate_t *pstate = NULL;
+  CU_ASSERT_EQ_FATAL (parse_string(IDL_FLAG_ANNOTATIONS, "struct s { @default(\"abc\") wstring m; };", &pstate), IDL_RETCODE_OK);
+  CU_ASSERT_NEQ_FATAL (pstate, NULL);
+
+  const idl_struct_t *_struct = (const idl_struct_t*)pstate->root;
+  CU_ASSERT_FATAL (idl_is_struct(_struct));
+  const idl_member_t *_member = _struct->members;
+  CU_ASSERT_NEQ_FATAL (_member->value.value, NULL);
+  const idl_literal_t *literal = (const idl_literal_t *)_member->value.value;
+  CU_ASSERT_EQ_FATAL (idl_type(literal), IDL_WSTRING);
+  CU_ASSERT_NEQ_FATAL (literal->value.str, NULL);
+  CU_ASSERT_STREQ (literal->value.str, "abc");
+
+  idl_delete_pstate(pstate);
+}
