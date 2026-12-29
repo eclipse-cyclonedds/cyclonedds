@@ -1371,14 +1371,15 @@ eval(idl_pstate_t *pstate, void *node, idl_annotation_appl_t *appls)
       idl_literal_t *literal = NULL;
       assert(ap->member);
       assert(ap->member->type_spec);
-      type = idl_type(ap->member->type_spec);
+      type = idl_type(idl_strip(ap->member->type_spec, IDL_STRIP_ALIASES));
       if ((ret = idl_evaluate(pstate, ap->const_expr, type, &literal)))
         return ret;
       assert(literal);
       if (!idl_scope(literal))
         ((idl_node_t *)literal)->parent = (idl_node_t *)ap;
       ap->const_expr = literal;
-      if (idl_is_enumerator(literal) && idl_parent(literal) != idl_strip(ap->member->type_spec, IDL_STRIP_ALIASES | IDL_STRIP_FORWARD)) {
+      const void *member_type = idl_strip(ap->member->type_spec, IDL_STRIP_ALIASES | IDL_STRIP_FORWARD);
+      if (idl_is_enumerator(literal) && idl_is_enum(member_type) && idl_parent(literal) != member_type) {
         idl_error(pstate, idl_location(a),
           "@%s uses an enumerator of a different enumeration for '%s'",
           idl_identifier(a->annotation), idl_identifier(ap->member->declarator));

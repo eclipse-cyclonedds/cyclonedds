@@ -2404,7 +2404,7 @@ parse_annotation_member(
 
   location = location_span(first, last);
   ret = idl_create_annotation_member(
-    pstate, &location, type_spec, declarator, default_value, &member);
+    pstate, &location, type_spec, declarator, &default_value, &member);
   if (ret != IDL_RETCODE_OK)
     goto err;
 

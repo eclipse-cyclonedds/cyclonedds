@@ -248,7 +248,7 @@ idl_create_annotation_member(
   const idl_location_t *location,
   idl_type_spec_t *type_spec,
   idl_declarator_t *declarator,
-  idl_const_expr_t *default_value,
+  idl_const_expr_t **default_valuep,
   void *nodep);
 
 idl_retcode_t

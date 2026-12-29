@@ -781,7 +781,11 @@ idl_evaluate(
     literal = ((idl_const_t *)const_expr)->const_expr;
   else if (idl_is_literal(const_expr))
     literal = const_expr;
-  assert(literal);
+  if (!literal) {
+    // an operator expression or enumerator where a literal is required
+    idl_error(pstate, idl_location(const_expr), fmt, idl_construct(const_expr), "literal");
+    return IDL_RETCODE_ILLEGAL_EXPRESSION;
+  }
 
   memset(&temporary, 0, sizeof(temporary));
   if (implicit == IDL_CHAR) {

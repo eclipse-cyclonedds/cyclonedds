@@ -3483,7 +3483,7 @@ idl_create_annotation_member(
   const idl_location_t *location,
   idl_type_spec_t *type_spec,
   idl_declarator_t *declarator,
-  idl_const_expr_t *const_expr,
+  idl_const_expr_t **const_exprp,
   void *nodep)
 {
   idl_retcode_t ret;
@@ -3503,29 +3503,36 @@ idl_create_annotation_member(
     ((idl_node_t *)type_spec)->parent = (idl_node_t *)node;
   node->declarator = declarator;
   ((idl_node_t *)declarator)->parent = (idl_node_t *)node;
+  idl_const_expr_t *const_expr = *const_exprp;
   if (idl_is_enumerator(const_expr)) {
     assert(((idl_node_t *)const_expr)->references > 1);
     /* verify type specifier is an enum */
-    if (!idl_is_enum(type_spec)) {
-      idl_error(pstate, idl_location(const_expr),
-        "Invalid default %s for %s", idl_identifier(const_expr), idl_identifier(declarator));
-      goto err_enum;
-    /* verify enumerator is defined within enum */
-    } else if (((const idl_node_t *)const_expr)->parent != (const idl_node_t *)type_spec) {
+    if (!idl_is_enum(idl_strip(type_spec, IDL_STRIP_ALIASES | IDL_STRIP_FORWARD))) {
       idl_error(pstate, idl_location(const_expr),
         "Invalid default %s for %s", idl_identifier(const_expr), idl_identifier(declarator));
       goto err_enum;
     }
     node->const_expr = const_expr;
   } else if (const_expr) {
-    idl_type_t type = idl_type(type_spec);
+    idl_type_t type = idl_type(idl_strip(type_spec, IDL_STRIP_ALIASES | IDL_STRIP_FORWARD));
     idl_literal_t *literal = NULL;
-    assert(idl_mask(const_expr) & (IDL_CONST|IDL_LITERAL));
+    assert(idl_mask(const_expr) & (IDL_CONST|IDL_LITERAL|IDL_UNARY_OPERATOR|IDL_BINARY_OPERATOR));
     if ((ret = idl_evaluate(pstate, const_expr, type, &literal)))
       goto err_evaluate;
     assert(literal);
+    /* evaluation consumed the expression, the caller releases the result on failure */
+    *const_exprp = literal;
     node->const_expr = literal;
-    ((idl_node_t *)literal)->parent = (idl_node_t *)node;
+    /* a constant can give an enumerator, which stays a child of its enum */
+    if (!idl_scope(literal))
+      ((idl_node_t *)literal)->parent = (idl_node_t *)node;
+  }
+  /* verify enumerator is defined within enum */
+  if (node->const_expr && idl_is_enumerator(node->const_expr) &&
+      idl_parent(node->const_expr) != idl_strip(type_spec, IDL_STRIP_ALIASES | IDL_STRIP_FORWARD)) {
+    idl_error(pstate, location,
+      "Invalid default %s for %s", idl_identifier(node->const_expr), idl_identifier(declarator));
+    goto err_enum;
   }
 
   *((idl_annotation_member_t **)nodep) = node;
