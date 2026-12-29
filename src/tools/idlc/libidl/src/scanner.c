@@ -516,12 +516,13 @@ scan_scope(idl_pstate_t *pstate, const char *cur, const char **lim)
       if ((cnt = have_alpha(pstate, cur)) == 0 &&
           (cnt = have(pstate, cur, "_")) == 0)
       {
-        pstate->scanner.state = IDL_SCAN_ANNOTATION_APPL_SCOPED_NAME;
-        return IDL_TOKEN_SCOPE_NO_SPACE;
+        pstate->scanner.state = IDL_SCAN_GRAMMAR;
       } else if (cnt < 0) {
         return IDL_RETCODE_NEED_REFILL;
       } else {
-        pstate->scanner.state = IDL_SCAN_GRAMMAR;
+        /* an identifier follows without space, it is part of the name */
+        pstate->scanner.state = IDL_SCAN_ANNOTATION_APPL_SCOPED_NAME;
+        return IDL_TOKEN_SCOPE_NO_SPACE;
       }
       /* fall through */
     default:
@@ -773,6 +774,9 @@ tokenize(
         goto identifier;
       if (pstate->scanner.state == IDL_SCAN_ANNOTATION_NAME)
         goto identifier;
+      /* more of an annotation name follows, keep the state for the "::" */
+      if (pstate->scanner.state == IDL_SCAN_ANNOTATION_APPL_SCOPE)
+        break;
       if ((code = idl_iskeyword(pstate, str, !(pstate->config.flags & IDL_FLAG_CASE_SENSITIVE))))
         break;
 identifier:
