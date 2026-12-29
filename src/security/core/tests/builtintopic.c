@@ -85,8 +85,9 @@ CU_Test(ddssec_builtintopic, participant_iid)
 
   // Should be able to find it by GUID; instance id must match
   {
+    const dds_builtintopic_participant_t key = { .key = guid, .qos = NULL };
     dds_instance_handle_t iid1;
-    iid1 = dds_lookup_instance (rd, &guid);
+    iid1 = dds_lookup_instance (rd, &key);
     CU_ASSERT_EQ_FATAL (iid1, iid);
   }
 
