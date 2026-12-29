@@ -721,6 +721,11 @@ idl_create_const(
     goto err_evaluate;
   /* evaluation consumed the expression, the caller releases the result on failure */
   *const_exprp = literal;
+  if (idl_is_enumerator(literal) && idl_parent(literal) != type_spec) {
+    idl_error(pstate, location, "Constant uses an enumerator of a different enumeration");
+    ret = IDL_RETCODE_SEMANTIC_ERROR;
+    goto err_evaluate;
+  }
   node->const_expr = literal;
   if (!idl_scope(literal))
     ((idl_node_t *)literal)->parent = (idl_node_t*)node;

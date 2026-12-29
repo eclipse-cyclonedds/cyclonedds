@@ -1022,18 +1022,20 @@ CU_Test(idl_annotation, parameter_scope)
 {
   static const struct {
     const char *str;
+    idl_retcode_t ret;
   } tests[] = {
-    { TA("@a1(v = 1)") },
-    { TA("@a1(v = m2::m2v)") },
-    { TA("@a1(v = m1::m2::m2v)") },
-    { TA("@a1(v = m1::m1v)") },
-    { TA("@a1(v = ::gv)") },
+    { TA("@a1(v = 1)"), IDL_RETCODE_OK },
+    { TA("@a1(v = m2::m2v)"), IDL_RETCODE_OK },
+    { TA("@a1(v = m1::m2::m2v)"), IDL_RETCODE_OK },
+    { TA("@a1(v = m1::m1v)"), IDL_RETCODE_OK },
+    { TA("@a1(v = ::gv)"), IDL_RETCODE_OK },
 
-    { TA("@a2(v = KIND1)") },
-    { TA("@a2(v = m2::M2KIND1)") },
-    { TA("@a2(v = m1::m2::M2KIND1)") },
-    { TA("@a2(v = m1::M1KIND1)") },
-    { TA("@a2(v = ::GKIND1)") },
+    { TA("@a2(v = KIND1)"), IDL_RETCODE_OK },
+    /* the name resolves, but to an enumerator of another enum */
+    { TA("@a2(v = m2::M2KIND1)"), IDL_RETCODE_SEMANTIC_ERROR },
+    { TA("@a2(v = m1::m2::M2KIND1)"), IDL_RETCODE_SEMANTIC_ERROR },
+    { TA("@a2(v = m1::M1KIND1)"), IDL_RETCODE_SEMANTIC_ERROR },
+    { TA("@a2(v = ::GKIND1)"), IDL_RETCODE_SEMANTIC_ERROR },
   };
   static const size_t n = sizeof(tests)/sizeof(tests[0]);
 
@@ -1043,8 +1045,7 @@ CU_Test(idl_annotation, parameter_scope)
   for (size_t i = 0; i < n; i++) {
     pstate = NULL;
     ret = parse_string(IDL_FLAG_ANNOTATIONS, tests[i].str, &pstate);
-    CU_ASSERT_EQ_FATAL (ret, IDL_RETCODE_OK);
-    CU_ASSERT_NEQ_FATAL (pstate, NULL);
+    CU_ASSERT_EQ_FATAL (ret, tests[i].ret);
     idl_delete_pstate(pstate);
   }
 }
@@ -1704,6 +1705,44 @@ CU_Test(idl_annotation, range_typedef)
     {"typedef long T; struct s { @max(1.5) T m; };", IDL_RETCODE_SEMANTIC_ERROR},
     {"typedef string T; struct s { @max(5) T m; };", IDL_RETCODE_SEMANTIC_ERROR},
     {"typedef long T[2]; struct s { @max(5) T m; };", IDL_RETCODE_SEMANTIC_ERROR}
+  };
+  for (size_t i = 0; i < sizeof(tests)/sizeof(tests[0]); i++) {
+    idl_pstate_t *pstate = NULL;
+    CU_ASSERT_EQ (parse_string(IDL_FLAG_ANNOTATIONS, tests[i].str, &pstate), tests[i].ret);
+    idl_delete_pstate(pstate);
+  }
+}
+
+CU_Test(idl_annotation, enumerator_of_other_enum)
+{
+  static const struct {
+    const char *str;
+    idl_retcode_t ret;
+  } tests[] = {
+    {"enum e { e0, e1 }; @annotation a { e v; }; @a(e1) struct s { long x; };", IDL_RETCODE_OK},
+    {"enum e { e0, e1 }; enum f { f0, f1 }; @annotation a { e v; }; @a(f1) struct s { long x; };", IDL_RETCODE_SEMANTIC_ERROR},
+    {"enum e { e0, e1 }; enum f { f0, f1 }; @annotation a { e v; }; @a(v=f1) struct s { long x; };", IDL_RETCODE_SEMANTIC_ERROR},
+    {"enum e { e0 }; enum f { f0 }; @annotation a { e v; }; struct s { @a(f0) long x; };", IDL_RETCODE_SEMANTIC_ERROR},
+    {"enum e { e0 }; enum f { f0 }; const f c = f0; @annotation a { e v; }; @a(c) struct s { long x; };", IDL_RETCODE_SEMANTIC_ERROR}
+  };
+  for (size_t i = 0; i < sizeof(tests)/sizeof(tests[0]); i++) {
+    idl_pstate_t *pstate = NULL;
+    CU_ASSERT_EQ (parse_string(IDL_FLAG_ANNOTATIONS, tests[i].str, &pstate), tests[i].ret);
+    idl_delete_pstate(pstate);
+  }
+}
+
+CU_Test(idl_annotation, constant_of_other_enum)
+{
+  static const struct {
+    const char *str;
+    idl_retcode_t ret;
+  } tests[] = {
+    {"enum e { e0, e1 }; const e c = e1;", IDL_RETCODE_OK},
+    {"enum e { e0, e1 }; typedef e T; const T c = e1; const e d = c;", IDL_RETCODE_OK},
+    {"enum e { e0 }; enum f { f0 }; const e c = f0;", IDL_RETCODE_SEMANTIC_ERROR},
+    {"enum e { e0 }; enum f { f0 }; typedef e T; const T c = f0;", IDL_RETCODE_SEMANTIC_ERROR},
+    {"enum e { e0 }; enum f { f0 }; const f c = f0; const e d = c;", IDL_RETCODE_SEMANTIC_ERROR}
   };
   for (size_t i = 0; i < sizeof(tests)/sizeof(tests[0]); i++) {
     idl_pstate_t *pstate = NULL;
