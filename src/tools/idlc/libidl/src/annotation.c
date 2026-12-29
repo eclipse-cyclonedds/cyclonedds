@@ -436,8 +436,11 @@ annotate_default(
     idl_error(pstate, idl_location(annotation_appl),
       "@default cannot be set on optional members");
     return IDL_RETCODE_SEMANTIC_ERROR;
-  } else if (!(idl_mask(value) & IDL_BASE_TYPE) && !(idl_mask(value) & IDL_STRING) &&
-             !(idl_type(value) == IDL_BITMASK && idl_type(idl_strip(mem_spec, IDL_STRIP_ALIASES)) == IDL_BITMASK)) {
+  } else if (idl_type(value) == IDL_BITMASK && idl_type(idl_strip(mem_spec, IDL_STRIP_ALIASES)) != IDL_BITMASK) {
+    idl_error(pstate, idl_location(annotation_appl),
+      "@default can only give a bitmask flag to a member of a bitmask type");
+    return IDL_RETCODE_SEMANTIC_ERROR;
+  } else if (!(idl_mask(value) & IDL_BASE_TYPE) && !(idl_mask(value) & IDL_STRING) && idl_type(value) != IDL_BITMASK) {
     idl_error(pstate, idl_location(annotation_appl),
       "@default can only set primitive types");
     return IDL_RETCODE_SEMANTIC_ERROR;
@@ -1383,6 +1386,10 @@ eval(idl_pstate_t *pstate, void *node, idl_annotation_appl_t *appls)
       const void *target = ap->member->type_spec;
       if (type == IDL_ANY && idl_is_member(node) && strcmp(idl_identifier(a->annotation), "default") == 0)
         target = ((const idl_member_t *)node)->type_spec;
+      /* evaluate the default of a bitmask member as one, as flags mixed with
+         numbers would otherwise be a signed number that may not hold them */
+      if (type == IDL_ANY && idl_is_bitmask(idl_strip(target, IDL_STRIP_ALIASES | IDL_STRIP_FORWARD)))
+        type = IDL_BITMASK;
       if ((ret = idl_check_bitmask_flags(pstate, idl_location(a), target, ap->const_expr)))
         return ret;
       if ((ret = idl_evaluate(pstate, ap->const_expr, type, &literal)))

@@ -1860,7 +1860,11 @@ CU_Test(idl_annotation, bitmask_default)
     {"bitmask m { f0, f1 }; struct s { @default(f0 | f1) m x; };", IDL_RETCODE_OK},
     {"bitmask m { f0, f1 }; typedef m T; struct s { @default(f1) T x; };", IDL_RETCODE_OK},
     {"bitmask m { f0, f1 }; @annotation a { any v; }; @a(f0 | f1) struct s { long x; };", IDL_RETCODE_OK},
-    {"bitmask m { f0, f1 }; struct s { @default(f0) long x; };", IDL_RETCODE_SEMANTIC_ERROR}
+    {"bitmask m { f0, f1 }; struct s { @default(f0) long x; };", IDL_RETCODE_SEMANTIC_ERROR},
+    {"bitmask m { f0, f1 }; struct s { @default(f0 | 0x80000000) m x; };", IDL_RETCODE_OK},
+    {"bitmask m { f0, f1 }; typedef m T; struct s { @default(0x80000000 | f1) T x; };", IDL_RETCODE_OK},
+    {"bitmask m { f0, f1 }; const m c = f0; struct s { @default(c) long x; };", IDL_RETCODE_SEMANTIC_ERROR},
+    {"bitmask m { f0, f1 }; struct s { @default(\"s\") m x; };", IDL_RETCODE_ILLEGAL_EXPRESSION}
   };
   for (size_t i = 0; i < sizeof(tests)/sizeof(tests[0]); i++) {
     idl_pstate_t *pstate = NULL;
