@@ -84,7 +84,7 @@ idl_create_const(
   const idl_location_t *location,
   void *type_spec,
   idl_name_t *name,
-  void *const_expr,
+  idl_const_expr_t **const_exprp,
   void *nodep);
 
 idl_retcode_t

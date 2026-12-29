@@ -693,7 +693,7 @@ idl_create_const(
   const idl_location_t *location,
   idl_type_spec_t *type_spec,
   idl_name_t *name,
-  idl_const_expr_t *const_expr,
+  idl_const_expr_t **const_exprp,
   void *nodep)
 {
   idl_retcode_t ret;
@@ -717,8 +717,10 @@ idl_create_const(
   if (!idl_scope(alias))
     ((idl_node_t *)alias)->parent = (idl_node_t*)node;
   /* evaluate constant expression */
-  if ((ret = idl_evaluate(pstate, const_expr, idl_type(type_spec), &literal)))
+  if ((ret = idl_evaluate(pstate, *const_exprp, idl_type(type_spec), &literal)))
     goto err_evaluate;
+  /* evaluation consumed the expression, the caller releases the result on failure */
+  *const_exprp = literal;
   node->const_expr = literal;
   if (!idl_scope(literal))
     ((idl_node_t *)literal)->parent = (idl_node_t*)node;
