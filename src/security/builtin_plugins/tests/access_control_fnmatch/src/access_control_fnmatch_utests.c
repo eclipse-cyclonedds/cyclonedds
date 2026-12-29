@@ -280,8 +280,15 @@ CU_Test(ddssec_builtin_access_control_partition, contains_combined_exhaustive)
   static bool match[NPAT][NSTR];
   unsigned nstr = 1;
   for (unsigned i = 0; nstr < NSTR; i++)
+  {
+    const size_t len = strlen (strs[i]);
     for (unsigned c = 0; c < 4; c++, nstr++)
-      (void) snprintf (strs[nstr], sizeof (strs[nstr]), "%s%c", strs[i], "abc]"[c]);
+    {
+      // strs is zero-initialized, so the result is always terminated
+      memcpy (strs[nstr], strs[i], len);
+      strs[nstr][len] = "abc]"[c];
+    }
+  }
   for (unsigned i = 0; i < NPAT; i++)
   {
     (void) snprintf (pats[i], sizeof (pats[i]), "%s%s", toks[i / NTOK], toks[i % NTOK]);
