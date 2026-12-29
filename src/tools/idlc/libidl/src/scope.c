@@ -499,6 +499,67 @@ idl_find_field_name(
   return entry;
 }
 
+/* Whether "scope" is, or is around, "inner". Scopes are compared by name, as a
+   reopened module has a scope of its own. */
+static bool
+encloses(const idl_scope_t *scope, const idl_scope_t *inner)
+{
+  for (; inner; inner = (const idl_scope_t *)inner->parent) {
+    const idl_scope_t *a = scope, *b = inner;
+    while (a && b && (a == b || strcmp(a->name->identifier, b->name->identifier) == 0)) {
+      a = (const idl_scope_t *)a->parent;
+      b = (const idl_scope_t *)b->parent;
+    }
+    if (!a && !b)
+      return true;
+  }
+  return false;
+}
+
+/* An argument of an annotation can name something declared in the annotation
+   itself or around it. A constant visible where the annotation is applied
+   hides a constant further out, but not an enumerator or a flag, so that
+   "@data_representation(XML)" still means the flag. Anything else visible
+   there is used when nothing further out has the name. Names of members and
+   typedefs are not values and are passed over. */
+static idl_scope_t *
+annotation_argument_scope(
+  const idl_pstate_t *pstate,
+  const idl_name_t *name,
+  uint32_t flags)
+{
+  idl_scope_t *around = pstate->annotation_scope;
+  const idl_declaration_t *entry, *outer = NULL;
+  const idl_scope_t *outer_scope = NULL;
+
+  if ((entry = idl_find(pstate, around, name, flags))) {
+    if (!(idl_mask(entry->node) & IDL_DECLARATOR))
+      return around;
+    around = (idl_scope_t *)around->parent;
+  }
+  for (const idl_scope_t *scope = around; scope && !outer; scope = (const idl_scope_t *)scope->parent) {
+    if ((entry = idl_find(pstate, scope, name, flags)) && !(idl_mask(entry->node) & IDL_DECLARATOR)) {
+      outer = entry;
+      outer_scope = scope;
+    }
+  }
+  if (outer && !(idl_mask(outer->node) & IDL_CONST))
+    return around;
+
+  /* a name differing in case must not take over one found further out */
+  const uint32_t exact = flags & ~(uint32_t)IDL_FIND_IGNORE_CASE;
+  for (idl_scope_t *scope = pstate->scope; scope; scope = (idl_scope_t *)scope->parent) {
+    /* from here on the constant found further out is the nearer one */
+    if (outer && encloses(scope, outer_scope))
+      break;
+    if (!(entry = idl_find(pstate, scope, name, exact)))
+      continue;
+    if ((idl_mask(entry->node) & IDL_CONST) || (!outer && !(idl_mask(entry->node) & IDL_DECLARATOR)))
+      return scope;
+  }
+  return around;
+}
+
 idl_retcode_t
 idl_resolve(
   idl_pstate_t *pstate,
@@ -520,7 +581,7 @@ idl_resolve(
   if (scoped_name->absolute)
     scope = pstate->global_scope;
   else if (pstate->parser.state == IDL_PARSE_ANNOTATION_APPL_PARAMS)
-    scope = pstate->annotation_scope;
+    scope = annotation_argument_scope(pstate, scoped_name->names[0], flags|ignore_case|IDL_FIND_SCOPE_DECLARATION);
   else
     scope = pstate->scope;
   assert(scope);
