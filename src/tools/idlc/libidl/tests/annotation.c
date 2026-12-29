@@ -1754,6 +1754,28 @@ CU_Test(idl_annotation, argument_scope)
     {"typedef long c; module q { const long c = 1; struct s { @default(c) long x; }; };", IDL_RETCODE_OK},
     /* a constant found where the annotation is declared is not replaced by one further out */
     {"module p { const long c = 1; @annotation an { long v; }; }; const string c = \"x\"; module p { module r { struct s { @an(v=c) long x; }; }; };", IDL_RETCODE_OK},
+    /* a scoped name is taken from the nearest scope holding all of it */
+    {"module m { const string c = \"x\"; }; module a { module m { const long c = 1; }; struct s { @default(m::c) long x; }; };", IDL_RETCODE_OK},
+    {"module m { const long c = 1; }; module a { module m { const string d = \"x\"; }; struct s { @default(m::c) long x; }; };", IDL_RETCODE_OK},
+    {"module a { module m { module n { const long c = 1; }; }; struct s { @default(m::n::c) long x; }; };", IDL_RETCODE_OK},
+    {"module m { const string c = \"x\"; }; module p { module m { const long c = 2; }; @annotation an { long v; }; }; module q { struct s { @p::an(v=m::c) long x; }; };", IDL_RETCODE_OK},
+    {"module m { const long c = 1; }; module a { module m { typedef long c; }; struct s { @default(m::c) long x; }; };", IDL_RETCODE_OK},
+    {"module m { const long c = 1; }; module a { struct m { long c; }; struct s { @default(m::c) long x; }; };", IDL_RETCODE_OK},
+    {"module m { const string c = \"x\"; struct S { long a; }; }; module p { module m { const long c = 2; }; @annotation an { long v; }; }; module q { struct s { m::S a; @p::an(v=m::c) long x; }; };", IDL_RETCODE_OK},
+    {"module m { const long c = 1; }; module p { module m { const long d = 2; }; @annotation an { long v; }; }; struct s { @p::an(v=m::c) long x; };", IDL_RETCODE_OK},
+    /* a name that is not a value does not take over a constant */
+    {"struct c { long a; }; module q { const long c = 1; struct s { @default(c) long x; }; };", IDL_RETCODE_OK},
+    {"enum E { A }; module q { const long a = 1; struct s { @default(a) long x; }; };", IDL_RETCODE_OK},
+    /* a constant in the wrong case is not passed over for one further out */
+    {"module p { const long C = 2; @annotation an { long v; }; }; const long c = 1; struct s { @p::an(v=c) long x; };", IDL_RETCODE_SEMANTIC_ERROR},
+    /* a struct or a module hides a constant further out */
+    {"module q { const long c = 1; module r { struct c { long a; }; struct s { @default(c) long x; }; }; };", IDL_RETCODE_SEMANTIC_ERROR},
+    {"module q { module m { const long c = 1; }; module r { module m { const long d = 2; }; struct s { @default(m::c) long x; }; }; };", IDL_RETCODE_SEMANTIC_ERROR},
+    /* but not one nearer than the constant that would be used otherwise */
+    {"const string c = \"x\"; module q { const long c = 2; module r { struct c { long a; }; struct s { @default(c) long x; }; }; };", IDL_RETCODE_OK},
+    {"module q { module m { const long c = 1; }; module r { const long m = 2; struct s { @default(m::c) long x; }; }; };", IDL_RETCODE_SEMANTIC_ERROR},
+    /* around the declaration of the annotation other names are passed over */
+    {"const long c = 1; module p { struct c { long a; }; @annotation an { long v; }; }; struct s { @p::an(v=c) long x; };", IDL_RETCODE_OK},
     /* nor does the name of a parameter of the annotation */
     {"const long max = 10; struct s { @range(min=0, max=max) long x; };", IDL_RETCODE_OK},
     {"module q { const long value = 3; struct s { @default(value) long x; }; };", IDL_RETCODE_OK},
@@ -1765,6 +1787,12 @@ CU_Test(idl_annotation, argument_scope)
     CU_ASSERT_EQ (parse_string(IDL_FLAG_ANNOTATIONS, tests[i].str, &pstate), tests[i].ret);
     idl_delete_pstate(pstate);
   }
+
+  /* where case matters, the nearer of two names in one scope is still found */
+  idl_pstate_t *pstate = NULL;
+  const char *str = "module m { const long c = 1; }; module p { module M { const long d = 0; }; module m { const string c = \"x\"; }; @annotation an { long v; }; }; struct s { @p::an(v=m::c) long x; };";
+  CU_ASSERT_EQ (parse_string(IDL_FLAG_ANNOTATIONS|IDL_FLAG_CASE_SENSITIVE, str, &pstate), IDL_RETCODE_ILLEGAL_EXPRESSION);
+  idl_delete_pstate(pstate);
 }
 
 CU_Test(idl_annotation, argument_shadowed_by_module)
