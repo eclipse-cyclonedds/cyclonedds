@@ -3518,7 +3518,7 @@ idl_create_annotation_member(
   } else if (const_expr) {
     idl_type_t type = idl_type(idl_strip(type_spec, IDL_STRIP_ALIASES | IDL_STRIP_FORWARD));
     idl_literal_t *literal = NULL;
-    assert(idl_mask(const_expr) & (IDL_CONST|IDL_LITERAL|IDL_UNARY_OPERATOR|IDL_BINARY_OPERATOR));
+    assert(idl_mask(const_expr) & (IDL_CONST|IDL_LITERAL|IDL_BIT_VALUE|IDL_UNARY_OPERATOR|IDL_BINARY_OPERATOR));
     if ((ret = idl_evaluate(pstate, const_expr, type, &literal)))
       goto err_evaluate;
     assert(literal);

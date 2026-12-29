@@ -727,6 +727,8 @@ static idl_type_t figure_type(idl_const_expr_t *const_expr)
     return figure_type(((const idl_binary_expr_t *)const_expr)->left);
   else if (idl_mask(const_expr) & IDL_UNARY_OPERATOR)
     return figure_type(((const idl_unary_expr_t *)const_expr)->right);
+  else if (idl_mask(const_expr) & IDL_BIT_VALUE)
+    return IDL_BITMASK;
   else
     return idl_type(const_expr);
 }
@@ -764,7 +766,7 @@ idl_evaluate(
     }
     return IDL_RETCODE_OK;
   } else if (implicit == IDL_BITMASK) {
-    if ((ret = eval_bitmask(pstate, const_expr, type, nodep)))
+    if ((ret = eval_bitmask(pstate, const_expr, implicit, nodep)))
       return ret;
     goto done;
   } else if (implicit == IDL_OCTET || (implicit & IDL_INTEGER_TYPE)) {

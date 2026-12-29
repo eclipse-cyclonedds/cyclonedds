@@ -1846,3 +1846,44 @@ CU_Test(idl_annotation, wide_string_value)
 
   idl_delete_pstate(pstate);
 }
+
+CU_Test(idl_annotation, bitmask_default)
+{
+  static const struct {
+    const char *str;
+    idl_retcode_t ret;
+  } tests[] = {
+    {"bitmask m { f0, f1 }; @annotation a { m v default f0; }; @a struct s { long x; };", IDL_RETCODE_OK},
+    {"bitmask m { f0, f1 }; @annotation a { m v default f0 | f1; };", IDL_RETCODE_OK},
+    {"bitmask m { f0, f1 }; const m c = f1; @annotation a { m v default c; };", IDL_RETCODE_OK},
+    {"bitmask m { f0, f1 }; struct s { @default(f0) m x; };", IDL_RETCODE_OK},
+    {"bitmask m { f0, f1 }; struct s { @default(f0 | f1) m x; };", IDL_RETCODE_OK},
+    {"bitmask m { f0, f1 }; typedef m T; struct s { @default(f1) T x; };", IDL_RETCODE_OK},
+    {"bitmask m { f0, f1 }; @annotation a { any v; }; @a(f0 | f1) struct s { long x; };", IDL_RETCODE_OK},
+    {"bitmask m { f0, f1 }; struct s { @default(f0) long x; };", IDL_RETCODE_SEMANTIC_ERROR}
+  };
+  for (size_t i = 0; i < sizeof(tests)/sizeof(tests[0]); i++) {
+    idl_pstate_t *pstate = NULL;
+    CU_ASSERT_EQ (parse_string(IDL_FLAG_ANNOTATIONS, tests[i].str, &pstate), tests[i].ret);
+    idl_delete_pstate(pstate);
+  }
+}
+
+CU_Test(idl_annotation, bitmask_default_value)
+{
+  idl_pstate_t *pstate = NULL;
+  CU_ASSERT_EQ_FATAL (parse_string(IDL_FLAG_ANNOTATIONS, "struct s { @default(f0 | f1) m x; }; ", &pstate), IDL_RETCODE_SEMANTIC_ERROR);
+  idl_delete_pstate(pstate);
+  pstate = NULL;
+  CU_ASSERT_EQ_FATAL (parse_string(IDL_FLAG_ANNOTATIONS, "bitmask m { f0, f1 }; struct s { @default(f0 | f1) m x; };", &pstate), IDL_RETCODE_OK);
+  CU_ASSERT_NEQ_FATAL (pstate, NULL);
+
+  const idl_struct_t *_struct = (const idl_struct_t *)((const idl_node_t *)pstate->root)->next;
+  CU_ASSERT_FATAL (idl_is_struct(_struct));
+  const idl_literal_t *literal = (const idl_literal_t *)_struct->members->value.value;
+  CU_ASSERT_NEQ_FATAL (literal, NULL);
+  CU_ASSERT_EQ_FATAL (idl_type(literal), IDL_BITMASK);
+  CU_ASSERT_EQ (literal->value.uint64, 3);
+
+  idl_delete_pstate(pstate);
+}
