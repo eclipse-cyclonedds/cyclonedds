@@ -671,7 +671,8 @@ eval_float_expr(
     return eval_binary_float_expr(pstate, expr, type, valp);
   } else if (idl_mask(expr) & IDL_UNARY_OPERATOR) {
     return eval_unary_float_expr(pstate, expr, type, valp);
-  } else if (idl_mask(expr) & (IDL_LITERAL|IDL_FLOATING_PT_TYPE)) {
+  } else if ((idl_mask(expr) & IDL_LITERAL) &&
+             (idl_type(expr) == IDL_OCTET || (idl_type(expr) & (IDL_INTEGER_TYPE|IDL_FLOATING_PT_TYPE)))) {
     *valp = floatval(expr);
     return IDL_RETCODE_OK;
   }

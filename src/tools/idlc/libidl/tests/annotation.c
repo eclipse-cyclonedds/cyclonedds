@@ -236,7 +236,11 @@ CU_Test(idl_annotation, default_typedef)
   static const char * const rejected[] = {
     "typedef long T; struct s { @default(\"abc\") T m; };",
     "typedef long T[2]; struct s { @default(5) T m; };",
-    "typedef long T; @annotation A { T v; }; @A(\"abc\") struct s { long x; };"
+    "typedef long T; @annotation A { T v; }; @A(\"abc\") struct s { long x; };",
+    "const double d = 'a';",
+    "const double d = true;",
+    "const double d = \"abc\";",
+    "struct s { @default('a') double m; };"
   };
   for (size_t i = 0; i < sizeof(rejected)/sizeof(rejected[0]); i++) {
     idl_pstate_t *pstate = NULL;
