@@ -1688,3 +1688,26 @@ CU_Test(idl_annotation, constant_redeclared)
     idl_delete_pstate(pstate);
   }
 }
+
+CU_Test(idl_annotation, range_typedef)
+{
+  static const struct {
+    const char *str;
+    idl_retcode_t ret;
+  } tests[] = {
+    {"typedef long T; struct s { @max(5) T m; };", IDL_RETCODE_OK},
+    {"typedef long T; typedef T U; struct s { @min(1) U m; };", IDL_RETCODE_OK},
+    {"typedef double T; struct s { @range(min=1, max=5) T m; };", IDL_RETCODE_OK},
+    {"typedef octet T; union u switch(long) { case 1: @range(min=1, max=5) T m; };", IDL_RETCODE_OK},
+    {"typedef short T; struct s { @max(100000) T m; };", IDL_RETCODE_SEMANTIC_ERROR},
+    {"typedef unsigned long T; struct s { @min(-1) T m; };", IDL_RETCODE_SEMANTIC_ERROR},
+    {"typedef long T; struct s { @max(1.5) T m; };", IDL_RETCODE_SEMANTIC_ERROR},
+    {"typedef string T; struct s { @max(5) T m; };", IDL_RETCODE_SEMANTIC_ERROR},
+    {"typedef long T[2]; struct s { @max(5) T m; };", IDL_RETCODE_SEMANTIC_ERROR}
+  };
+  for (size_t i = 0; i < sizeof(tests)/sizeof(tests[0]); i++) {
+    idl_pstate_t *pstate = NULL;
+    CU_ASSERT_EQ (parse_string(IDL_FLAG_ANNOTATIONS, tests[i].str, &pstate), tests[i].ret);
+    idl_delete_pstate(pstate);
+  }
+}

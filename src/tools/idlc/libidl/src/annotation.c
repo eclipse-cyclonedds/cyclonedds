@@ -547,13 +547,13 @@ static idl_retcode_t check_and_attach_minmax(
       existing_for_field = ((idl_member_t*)node)->max.annotation;
     else
       existing_for_field = ((idl_member_t*)node)->min.annotation;
-    field_type = idl_type(((idl_member_t*)node)->type_spec);
+    field_type = idl_type(idl_strip(((idl_member_t*)node)->type_spec, IDL_STRIP_ALIASES | IDL_STRIP_FORWARD));
   } else if (idl_is_case(node)) {
     if (to_max)
       existing_for_field = ((idl_case_t*)node)->max.annotation;
     else
       existing_for_field = ((idl_case_t*)node)->min.annotation;
-    field_type = idl_type(((idl_case_t*)node)->type_spec);
+    field_type = idl_type(idl_strip(((idl_case_t*)node)->type_spec, IDL_STRIP_ALIASES | IDL_STRIP_FORWARD));
   } else {
     idl_error(pstate, idl_location(param),
       "@max/@min/@range values can only be assigned to members and cases");
