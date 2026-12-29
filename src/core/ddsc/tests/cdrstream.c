@@ -6580,3 +6580,11 @@ CU_Test (ddsc_cdrstream, recursion_limit_appendable_t0)
 
   dds_cdrstream_desc_fini (&desc, &dds_cdrstream_default_allocator);
 }
+
+CU_Test (ddsc_cdrstream, bitmask_constants)
+{
+  CU_ASSERT_EQ (CdrStreamOptimize_C_NONE, 0);
+  CU_ASSERT_EQ (CdrStreamOptimize_C_ONE, CdrStreamOptimize_BMC_1);
+  CU_ASSERT_EQ (CdrStreamOptimize_C_TWO, CdrStreamOptimize_BMC_0 | CdrStreamOptimize_BMC_63);
+  CU_ASSERT_EQ (CdrStreamOptimize_C_COPY, CdrStreamOptimize_C_TWO);
+}

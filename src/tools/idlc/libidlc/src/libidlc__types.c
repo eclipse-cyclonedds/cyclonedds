@@ -668,6 +668,8 @@ print_literal(
       return idl_fprintf(fp, "%Lf", literal->value.ldbl);
     case IDL_STRING:
       return idl_fprintf(fp, "\"%s\"", literal->value.str);
+    case IDL_BITMASK:
+      return idl_fprintf(fp, "%" PRIu64 "llu", literal->value.uint64);
     default: {
       char *name;
       assert(type == IDL_ENUM);
