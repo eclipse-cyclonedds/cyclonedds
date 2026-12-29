@@ -1154,6 +1154,25 @@ module TypeBuilderTypes {
     @key @id(1) t90_appendable_derived a;
   };
 
+  /* wchar_t can be wider than the 2 bytes of a wchar in CDR. */
+  @nested @final struct t91_nested { octet o; wchar c; };
+  @nested @final union t91_union switch (short) {
+    case 1: wchar c;
+    case 2: wchar a[3];
+  };
+  @mutable struct t91 {
+    wchar c;
+    @key long id;
+    wchar a[3];
+    octet o;
+    sequence<wchar> s;
+    @optional wchar opt;
+    @external wchar ext;
+    t91_nested n[2];
+    t91_union u;
+    wchar last;
+  };
+
   @nested @final struct EmptyPointee {};
   typedef EmptyPointee EmptyAlias;
   @nested @final struct EmptyRef { @key @external EmptyAlias value; };
