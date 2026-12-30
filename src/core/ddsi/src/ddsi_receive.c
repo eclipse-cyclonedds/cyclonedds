@@ -236,7 +236,7 @@ static enum validation_result validate_InfoSRC (ddsi_rtps_info_src_t *msg, size_
   return VR_ACCEPT;
 }
 
-static enum validation_result validate_InfoTS (const struct ddsi_receiver_state *rst, ddsi_rtps_info_ts_t *msg, size_t size, int byteswap)
+static enum validation_result validate_InfoTS (ddsi_rtps_info_ts_t *msg, size_t size, int byteswap)
 {
   assert (sizeof (ddsi_rtps_submessage_header_t) <= size);
   if (msg->smhdr.flags & DDSI_INFOTS_INVALIDATE_FLAG)
@@ -250,18 +250,7 @@ static enum validation_result validate_InfoTS (const struct ddsi_receiver_state 
       msg->time.seconds = ddsrt_bswap4u (msg->time.seconds);
       msg->time.fraction = ddsrt_bswap4u (msg->time.fraction);
     }
-    // Accept RTPS TIME_INFINITE sentinel (differs in 2.2 vs 2.3+) so handle_InfoTS maps it to invalid.
-    if (rst->gv->config.protocol_version.minor >= 0x3 && rst->protocol_version.major * 256 + rst->protocol_version.minor >= 0x203)
-      return (ddsi_is_valid_timestamp (msg->time) ||
-              (msg->time.seconds == DDSI_TIME_INFINITE_SECONDS && msg->time.fraction == DDSI_TIME_INFINITE_FRACTION)) ? VR_ACCEPT : VR_MALFORMED;
-    else
-    {
-      DDSRT_STATIC_ASSERT (sizeof (ddsi_time_t) == sizeof (ddsi_time22_t));
-      ddsi_time22_t time22;
-      memcpy (&time22, &msg->time, sizeof (time22));
-      return (ddsi_is_valid_timestamp22 (time22) ||
-              (time22.seconds == DDSI_TIME22_INFINITE_SECONDS && time22.fraction == DDSI_TIME22_INFINITE_FRACTION)) ? VR_ACCEPT : VR_MALFORMED;
-    }
+    return VR_ACCEPT;
   }
 }
 
@@ -1789,9 +1778,11 @@ static int handle_InfoTS (const struct ddsi_receiver_state *rst, const ddsi_rtps
     }
 
     if (timestamp->v == DDS_NEVER)
+    {
       *timestamp = DDSRT_WCTIME_INVALID;
-
-    if (rst->gv->logconfig.c.mask & DDS_LC_TRACE)
+      RSTTRACE ("infinite");
+    }
+    else if (rst->gv->logconfig.c.mask & DDS_LC_TRACE)
     {
       RSTTRACE ("%"PRId64".%09d", (int64_t) (timestamp->v / 1000000000), (int) (timestamp->v % 1000000000));
     }
@@ -3141,7 +3132,7 @@ static int handle_submsg_sequence
         break;
       }
       case DDSI_RTPS_SMID_INFO_TS: {
-        if ((vr = validate_InfoTS (rst, &sm->infots, submsg_size, byteswap)) == VR_ACCEPT) {
+        if ((vr = validate_InfoTS (&sm->infots, submsg_size, byteswap)) == VR_ACCEPT) {
           handle_InfoTS (rst, &sm->infots, &timestamp);
           ts_for_latmeas = 1;
         }
