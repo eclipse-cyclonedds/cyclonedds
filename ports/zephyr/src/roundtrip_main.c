@@ -9,7 +9,8 @@
 int roundtrip_ping(int argc, char **argv);
 int roundtrip_pong(int argc, char **argv);
 
-char **environ = (char*[]) {
+extern char **environ;
+static char *cdds_environ[] = {
   (char*)&cdds_xml_config,
   NULL
 };
@@ -17,6 +18,7 @@ char **environ = (char*[]) {
 int main(void)
 {
     int ret;
+    environ = cdds_environ;
     printf("CycloneDDS Roundtrip (%s)\n", CONFIG_BOARD);
 #if BUILD_ROUNDTRIP_PING
     char *args[] = { "RoundtripPing", "0", "0", "30" };

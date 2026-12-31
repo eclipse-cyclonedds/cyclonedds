@@ -9,7 +9,8 @@
 int throughput_pub(int argc, char **argv);
 int throughput_sub(int argc, char **argv);
 
-char **environ = (char*[]) {
+extern char **environ;
+static char *cdds_environ[] = {
   (char*)&cdds_xml_config,
   NULL
 };
@@ -17,6 +18,7 @@ char **environ = (char*[]) {
 int main(void)
 {
     int ret;
+    environ = cdds_environ;
     printf("CycloneDDS Throughput (%s)\n", CONFIG_BOARD);
 #if BUILD_THROUGHPUT_PUB
     char *args[] = { "ThroughputPublisher", "8192", "0", "1", "30" };
