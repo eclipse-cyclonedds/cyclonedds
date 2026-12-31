@@ -522,7 +522,7 @@ ddsrt_gettid(void)
 ddsrt_tid_t
 ddsrt_gettid_for_thread( ddsrt_thread_t thread)
 {
-  return (ddsrt_tid_t) thread.v;
+  return (ddsrt_tid_t) (uintptr_t) thread.v;
 
 }
 
