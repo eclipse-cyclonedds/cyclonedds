@@ -1569,6 +1569,14 @@ static void dds_stream_default_string (char **slot, const struct dds_cdrstream_a
 }
 
 ddsrt_nonnull_all
+static size_t bstring_nlen (const char *str, uint32_t bound)
+{
+  // UINT32_MAX - 1 means unbounded, passing that to strnlen exceeds the maximum object size
+  // on 32-bit platforms
+  return (bound == UINT32_MAX - 1) ? strlen (str) : strnlen (str, bound + 1);
+}
+
+ddsrt_nonnull_all
 static size_t wstring_utf16_nlen (const wchar_t *str, size_t maxlen)
 {
   // assume sizeof(wchar_t) = uint16_t or uint32_t
@@ -2456,7 +2464,7 @@ static bool dds_stream_getsize_bstring (struct getsize_state *st, const char *va
   // includes the terminating 0), it wraps around on subtracting 1 to account for the terminator
   // end we end up here with UINT32_MAX.
   assert (bound < UINT32_MAX);
-  const size_t length = strnlen (val, bound + 1);
+  const size_t length = bstring_nlen (val, bound);
   if (length > bound)
     return false;
   const uint32_t size = (uint32_t) length + 1; // string includes '\0'

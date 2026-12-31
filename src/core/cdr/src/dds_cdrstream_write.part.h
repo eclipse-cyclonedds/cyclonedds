@@ -87,7 +87,7 @@ ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
 static bool dds_stream_write_bstringBO (RESTRICT_OSTREAM_T *os, const struct dds_cdrstream_allocator *allocator, const char *val, uint32_t bound)
 {
   assert (bound < UINT32_MAX);
-  const size_t len = strnlen (val, bound + 1);
+  const size_t len = bstring_nlen (val, bound);
   if (len > bound)
     return false;
   const uint32_t size = (uint32_t) len + 1;

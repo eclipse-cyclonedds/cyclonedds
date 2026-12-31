@@ -359,6 +359,8 @@ if(MINGW)
   # WINDOWS_EXPORT_ALL_SYMBOLS has no effect on libraries that use dllexport
   if(BUILD_TESTING OR EXPORT_ALL_SYMBOLS)
     add_link_options(-Wl,--export-all-symbols)
+    # With LTO the linker exports functions as data, calling those crashes
+    set(ENABLE_LTO OFF)
   endif()
 endif()
 
