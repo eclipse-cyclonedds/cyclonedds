@@ -901,6 +901,7 @@ CU_Test(idl_annotation, autoid_module)
 #define U(ann) ann " union u switch(short) { case 1: char c; };"
 #define BM(ann) ann " bitmask bm { bm0, bm1 };"
 #define E(ann) ann " enum e { enum0, enum1 };"
+
 CU_Test(idl_annotation, extensibility)
 {
   static const struct {
@@ -1092,6 +1093,7 @@ CU_Test(idl_annotation, identifier_clash)
 
 #define BM(i) "@bit_bound(" i ") bitmask MyBitMask { flag0 };"
 #define E(i) "@bit_bound(" i ") enum MyEnum { ENUM1 };"
+
 CU_Test(idl_annotation, bit_bound)
 {
   static const struct {
@@ -1156,6 +1158,7 @@ CU_Test(idl_annotation, bit_bound)
 #undef E
 
 #define BM(p0, p1, p2, p3) "@bit_bound(16) bitmask MyBitMask { " p0 " flag0, " p1 " flag1, " p2 " flag2, " p3 " flag3 };"
+
 CU_Test(idl_annotation, position)
 {
   static const struct {
@@ -1667,6 +1670,145 @@ CU_Test(idl_annotation, idl_is_string_fix)
 
   CU_ASSERT_NEQ_FATAL (_member->value.annotation, NULL);
   CU_ASSERT (idl_is_string(_member->value.value));
+
+  idl_delete_pstate(pstate);
+}
+
+CU_Test(idl_annotation, scoped_name)
+{
+  static const struct {
+    const char *str;
+    idl_retcode_t ret;
+  } tests[] = {
+    {"@annotation Tag { long v default 1; }; @::Tag struct s { long x; };", IDL_RETCODE_OK},
+    {"module a { @annotation Tag { long v default 1; }; }; @a::Tag struct s { long x; };", IDL_RETCODE_OK},
+    {"module a { @annotation Tag { long v default 1; }; }; @::a::Tag(2) struct s { long x; };", IDL_RETCODE_OK},
+    {"module a { module b { @annotation Tag { long v; }; }; }; struct s { @a::b::Tag(v=2) long x; };", IDL_RETCODE_OK},
+    {"module a { @annotation Tag { long v; }; }; @a::Tag(\"s\") struct s { long x; };", IDL_RETCODE_ILLEGAL_EXPRESSION},
+    {"@unknown::Tag(1) struct s { long x; };", IDL_RETCODE_OK},
+    {"@::unknown struct s { long x; };", IDL_RETCODE_OK},
+    {"module _a { @annotation Tag { }; }; @_a::Tag struct s { long x; };", IDL_RETCODE_OK},
+    {"module a { @annotation Tag { }; }; module b { @a::Tag struct s { long x; }; };", IDL_RETCODE_OK},
+    /* after a space "::" starts the next name */
+    {"module m { typedef long T; }; struct s { @key ::m::T x; };", IDL_RETCODE_OK}
+  };
+  for (size_t i = 0; i < sizeof(tests)/sizeof(tests[0]); i++) {
+    idl_pstate_t *pstate = NULL;
+    CU_ASSERT_EQ (parse_string(IDL_FLAG_ANNOTATIONS, tests[i].str, &pstate), tests[i].ret);
+    idl_delete_pstate(pstate);
+  }
+}
+
+CU_Test(idl_annotation, scoped_name_prefix_without_scope)
+{
+  static const char * const tests[] = {
+    "const long c = 1; @c::Tag struct s { long x; };",
+    "typedef long T; @T::Tag struct s { long x; };",
+    "enum e { e0 }; @e0::Tag struct s { long x; };",
+    "module m { const long c = 1; }; @m::c::Tag struct s { long x; };"
+  };
+  for (size_t i = 0; i < sizeof(tests)/sizeof(tests[0]); i++) {
+    idl_pstate_t *pstate = NULL;
+    /* an unknown annotation, which is ignored */
+    CU_ASSERT_EQ (parse_string(IDL_FLAG_ANNOTATIONS, tests[i], &pstate), IDL_RETCODE_OK);
+    idl_delete_pstate(pstate);
+  }
+}
+
+CU_Test(idl_annotation, name_through_a_name_without_scope)
+{
+  static const char * const tests[] = {
+    "const long c = 1; const long d = c::nope;",
+    "typedef long T; struct s { T::bogus x; };",
+    "module m { const long c = 1; }; const long d = m::c::nope;",
+    "typedef long T; struct s { ::T::bogus x; };"
+  };
+  for (size_t i = 0; i < sizeof(tests)/sizeof(tests[0]); i++) {
+    idl_pstate_t *pstate = NULL;
+    CU_ASSERT_EQ (parse_string(IDL_FLAG_ANNOTATIONS, tests[i], &pstate), IDL_RETCODE_SEMANTIC_ERROR);
+    idl_delete_pstate(pstate);
+  }
+}
+
+CU_Test(idl_annotation, argument_scope)
+{
+  static const struct {
+    const char *str;
+    idl_retcode_t ret;
+  } tests[] = {
+    {"module q { const long c = 1; struct s { @default(c) long x; }; };", IDL_RETCODE_OK},
+    {"module m { const long c = 1; module n { struct s { @default(c) long x; }; }; };", IDL_RETCODE_OK},
+    {"module q { const long c = 1; struct s { @range(min=c, max=10) long x; }; };", IDL_RETCODE_OK},
+    {"module q { const long c = 1; struct s { @default(c + 1) long x; }; };", IDL_RETCODE_OK},
+    /* the enumerators of an annotation come before names around its use */
+    {"@annotation a { enum k { K0 }; k v; }; module q { const long K0 = 1; @a(K0) struct s { long x; }; };", IDL_RETCODE_OK},
+    {"const long c = 1; module q { struct s { @default(c) long x; }; };", IDL_RETCODE_OK},
+    /* a member of the same name does not hide the constant */
+    {"const long c = 1; struct s { long c; @default(c) long x; };", IDL_RETCODE_OK},
+    {"module q { const long c = 1; struct s { long c; @default(c) long x; }; };", IDL_RETCODE_OK},
+    /* a nearer enumerator or a name in another case does not take over */
+    {"enum E { A, B }; @annotation a { E v; }; module m { enum F { B1, A }; @a(A) struct s { long x; }; };", IDL_RETCODE_OK},
+    {"const long SIZE = 1; module m { struct Size { @default(SIZE) long v; }; };", IDL_RETCODE_OK},
+    {"enum E { X, Y }; @annotation a { E v; }; module q { const long X = 1; @a(X) struct s { long x; }; };", IDL_RETCODE_OK},
+    {"bitmask b { f0, f1 }; @annotation a { b v; }; module q { const long f1 = 1; @a(f1) struct s { long x; }; };", IDL_RETCODE_OK},
+    {"typedef long c; module q { const long c = 1; struct s { @default(c) long x; }; };", IDL_RETCODE_OK},
+    /* a constant found where the annotation is declared is not replaced by one further out */
+    {"module p { const long c = 1; @annotation an { long v; }; }; const string c = \"x\"; module p { module r { struct s { @an(v=c) long x; }; }; };", IDL_RETCODE_OK},
+    /* a scoped name is taken from the nearest scope holding all of it */
+    {"module m { const string c = \"x\"; }; module a { module m { const long c = 1; }; struct s { @default(m::c) long x; }; };", IDL_RETCODE_OK},
+    {"module m { const long c = 1; }; module a { module m { const string d = \"x\"; }; struct s { @default(m::c) long x; }; };", IDL_RETCODE_OK},
+    {"module a { module m { module n { const long c = 1; }; }; struct s { @default(m::n::c) long x; }; };", IDL_RETCODE_OK},
+    {"module m { const string c = \"x\"; }; module p { module m { const long c = 2; }; @annotation an { long v; }; }; module q { struct s { @p::an(v=m::c) long x; }; };", IDL_RETCODE_OK},
+    {"module m { const long c = 1; }; module a { module m { typedef long c; }; struct s { @default(m::c) long x; }; };", IDL_RETCODE_OK},
+    {"module m { const long c = 1; }; module a { struct m { long c; }; struct s { @default(m::c) long x; }; };", IDL_RETCODE_OK},
+    {"module m { const string c = \"x\"; struct S { long a; }; }; module p { module m { const long c = 2; }; @annotation an { long v; }; }; module q { struct s { m::S a; @p::an(v=m::c) long x; }; };", IDL_RETCODE_OK},
+    {"module m { const long c = 1; }; module p { module m { const long d = 2; }; @annotation an { long v; }; }; struct s { @p::an(v=m::c) long x; };", IDL_RETCODE_OK},
+    /* a name that is not a value does not take over a constant */
+    {"struct c { long a; }; module q { const long c = 1; struct s { @default(c) long x; }; };", IDL_RETCODE_OK},
+    {"enum E { A }; module q { const long a = 1; struct s { @default(a) long x; }; };", IDL_RETCODE_OK},
+    /* a constant in the wrong case is not passed over for one further out */
+    {"module p { const long C = 2; @annotation an { long v; }; }; const long c = 1; struct s { @p::an(v=c) long x; };", IDL_RETCODE_SEMANTIC_ERROR},
+    /* a struct or a module hides a constant further out */
+    {"module q { const long c = 1; module r { struct c { long a; }; struct s { @default(c) long x; }; }; };", IDL_RETCODE_SEMANTIC_ERROR},
+    {"module q { module m { const long c = 1; }; module r { module m { const long d = 2; }; struct s { @default(m::c) long x; }; }; };", IDL_RETCODE_SEMANTIC_ERROR},
+    /* but not one nearer than the constant that would be used otherwise */
+    {"const string c = \"x\"; module q { const long c = 2; module r { struct c { long a; }; struct s { @default(c) long x; }; }; };", IDL_RETCODE_OK},
+    {"module q { module m { const long c = 1; }; module r { const long m = 2; struct s { @default(m::c) long x; }; }; };", IDL_RETCODE_SEMANTIC_ERROR},
+    /* around the declaration of the annotation other names are passed over */
+    {"const long c = 1; module p { struct c { long a; }; @annotation an { long v; }; }; struct s { @p::an(v=c) long x; };", IDL_RETCODE_OK},
+    /* nor does the name of a parameter of the annotation */
+    {"const long max = 10; struct s { @range(min=0, max=max) long x; };", IDL_RETCODE_OK},
+    {"module q { const long value = 3; struct s { @default(value) long x; }; };", IDL_RETCODE_OK},
+    {"module q { enum e { E0, E1 }; @annotation a { e v; }; @a(E1) struct s { long x; }; };", IDL_RETCODE_OK},
+    {"module q { const long c = 1; }; struct s { @default(c) long x; };", IDL_RETCODE_SEMANTIC_ERROR}
+  };
+  for (size_t i = 0; i < sizeof(tests)/sizeof(tests[0]); i++) {
+    idl_pstate_t *pstate = NULL;
+    CU_ASSERT_EQ (parse_string(IDL_FLAG_ANNOTATIONS, tests[i].str, &pstate), tests[i].ret);
+    idl_delete_pstate(pstate);
+  }
+
+  /* where case matters, the nearer of two names in one scope is still found */
+  idl_pstate_t *pstate = NULL;
+  const char *str = "module m { const long c = 1; }; module p { module M { const long d = 0; }; module m { const string c = \"x\"; }; @annotation an { long v; }; }; struct s { @p::an(v=m::c) long x; };";
+  CU_ASSERT_EQ (parse_string(IDL_FLAG_ANNOTATIONS|IDL_FLAG_CASE_SENSITIVE, str, &pstate), IDL_RETCODE_ILLEGAL_EXPRESSION);
+  idl_delete_pstate(pstate);
+}
+
+CU_Test(idl_annotation, argument_shadowed_by_module)
+{
+  idl_pstate_t *pstate = NULL;
+  CU_ASSERT_EQ_FATAL (parse_string(IDL_FLAG_ANNOTATIONS,
+    "const long c = 1; module q { const long c = 2; struct s { @default(c) long x; }; };", &pstate), IDL_RETCODE_OK);
+  CU_ASSERT_NEQ_FATAL (pstate, NULL);
+
+  const idl_module_t *module = (const idl_module_t *)((const idl_node_t *)pstate->root)->next;
+  CU_ASSERT_FATAL (idl_is_module(module));
+  const idl_struct_t *_struct = (const idl_struct_t *)((const idl_node_t *)module->definitions)->next;
+  CU_ASSERT_FATAL (idl_is_struct(_struct));
+  const idl_literal_t *literal = (const idl_literal_t *)_struct->members->value.value;
+  CU_ASSERT_NEQ_FATAL (literal, NULL);
+  CU_ASSERT_EQ (literal->value.int32, 2);
 
   idl_delete_pstate(pstate);
 }

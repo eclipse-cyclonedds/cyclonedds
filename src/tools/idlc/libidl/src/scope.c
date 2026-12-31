@@ -436,7 +436,8 @@ idl_find_scoped_name(
     scope = pstate->scope;
   cmp = (flags & IDL_FIND_IGNORE_CASE) ? &namecasecmp : &namecmp;
 
-  for (size_t i=0; i < scoped_name->length && scope;) {
+  size_t i = 0;
+  while (i < scoped_name->length && scope) {
     const idl_name_t *name = scoped_name->names[i];
     assert(name->is_annotation == ((i == scoped_name->length - 1) && flags & IDL_FIND_ANNOTATION));
     entry = idl_find(pstate, scope, name, (flags|IDL_FIND_IGNORE_CASE|IDL_FIND_SCOPE_DECLARATION));
@@ -457,6 +458,9 @@ idl_find_scoped_name(
     }
   }
 
+  /* a part of the name without a scope of its own cannot contain the rest */
+  if (i < scoped_name->length)
+    return NULL;
   return entry;
 }
 
@@ -495,6 +499,122 @@ idl_find_field_name(
   return entry;
 }
 
+/* Whether "scope" is, or is around, "inner". Scopes are compared by name, as a
+   reopened module has a scope of its own. */
+static bool
+encloses(const idl_scope_t *scope, const idl_scope_t *inner)
+{
+  for (; inner; inner = (const idl_scope_t *)inner->parent) {
+    const idl_scope_t *a = scope, *b = inner;
+    while (a && b && (a == b || strcmp(a->name->identifier, b->name->identifier) == 0)) {
+      a = (const idl_scope_t *)a->parent;
+      b = (const idl_scope_t *)b->parent;
+    }
+    if (!a && !b)
+      return true;
+  }
+  return false;
+}
+
+/* what a name stands for if its first part is declared in the scope itself. A
+   mere earlier use of a name there does not declare it */
+static const idl_declaration_t *find_in_scope(
+  const idl_pstate_t *pstate,
+  const idl_scope_t *scope,
+  const idl_scoped_name_t *scoped_name,
+  uint32_t flags)
+{
+  const idl_declaration_t *entry = idl_find(pstate, scope, scoped_name->names[0], flags);
+  /* the further parts are found as idl_resolve finds them */
+  for (size_t i = 1; entry && entry->kind != IDL_USE_DECLARATION && i < scoped_name->length; i++) {
+    if (entry->kind != IDL_SCOPE_DECLARATION)
+      scope = entry->scope;
+    entry = scope ? idl_find(pstate, scope, scoped_name->names[i], flags|IDL_FIND_SCOPE_DECLARATION) : NULL;
+  }
+  return entry && entry->kind != IDL_USE_DECLARATION ? entry : NULL;
+}
+
+static bool is_value(const idl_declaration_t *entry)
+{
+  return (idl_mask(entry->node) & (IDL_CONST|IDL_ENUMERATOR|IDL_BIT_VALUE)) != 0;
+}
+
+/* a struct, a module and the like hide what has the same name further out,
+   which members and typedefs are not taken to do here. A constant cannot hold
+   the rest of a longer name, so it hides too */
+static bool hides(
+  const idl_pstate_t *pstate,
+  const idl_scope_t *scope,
+  const idl_scoped_name_t *scoped_name,
+  uint32_t flags)
+{
+  const idl_declaration_t *entry = idl_find(pstate, scope, scoped_name->names[0], flags);
+  return entry && entry->kind != IDL_USE_DECLARATION &&
+    !(idl_mask(entry->node) & IDL_DECLARATOR) &&
+    (scoped_name->length > 1 || !is_value(entry));
+}
+
+/* An argument of an annotation can name something declared in the annotation
+   itself or around it. A constant visible where the annotation is applied
+   hides a constant further out, but not an enumerator or a flag, so that
+   "@data_representation(XML)" still means the flag. Anything else visible
+   there is used when nothing further out has the name. Only constants,
+   enumerators and flags are values. Other names are passed over, though one
+   found only where the annotation is applied is still taken, unless it is that
+   of a member or typedef, so that it is reported as what it is. A scope holds a name of more
+   than one part only if it holds all of it. */
+static idl_scope_t *
+annotation_argument_scope(
+  const idl_pstate_t *pstate,
+  const idl_scoped_name_t *scoped_name,
+  uint32_t flags)
+{
+  idl_scope_t *around = pstate->annotation_scope;
+  const idl_declaration_t *entry, *outer = NULL;
+  const idl_scope_t *outer_scope = NULL;
+
+  if ((entry = find_in_scope(pstate, around, scoped_name, flags))) {
+    if (!(idl_mask(entry->node) & IDL_DECLARATOR))
+      return around;
+    around = (idl_scope_t *)around->parent;
+  }
+  /* a name differing in case must not take over one found further out */
+  const uint32_t exact = flags & ~(uint32_t)IDL_FIND_IGNORE_CASE;
+  for (const idl_scope_t *scope = around; scope && !outer; scope = (const idl_scope_t *)scope->parent) {
+    /* an enumerator or a flag only counts if the case is right, but a constant
+       in the wrong case is kept so that it is reported */
+    if ((entry = find_in_scope(pstate, scope, scoped_name, flags)) && is_value(entry) &&
+        ((idl_mask(entry->node) & IDL_CONST) || find_in_scope(pstate, scope, scoped_name, exact))) {
+      outer = entry;
+      outer_scope = scope;
+    }
+  }
+  if (outer && !(idl_mask(outer->node) & IDL_CONST))
+    return (idl_scope_t *)outer_scope;
+
+  for (idl_scope_t *scope = pstate->scope; scope; scope = (idl_scope_t *)scope->parent) {
+    /* from here on the constant found further out is the nearer one */
+    if (outer && encloses(scope, outer_scope))
+      break;
+    if ((entry = find_in_scope(pstate, scope, scoped_name, exact)) && is_value(entry)) {
+      if ((idl_mask(entry->node) & IDL_CONST) || !outer)
+        return scope;
+    } else if (!outer && hides(pstate, scope, scoped_name, exact)) {
+      break;
+    }
+  }
+  if (outer)
+    return (idl_scope_t *)outer_scope;
+  /* have a name that only differs in case reported as such */
+  for (idl_scope_t *scope = pstate->scope; scope; scope = (idl_scope_t *)scope->parent) {
+    if ((entry = find_in_scope(pstate, scope, scoped_name, flags)) && !(idl_mask(entry->node) & IDL_DECLARATOR))
+      return scope;
+    if (hides(pstate, scope, scoped_name, flags))
+      break;
+  }
+  return around;
+}
+
 idl_retcode_t
 idl_resolve(
   idl_pstate_t *pstate,
@@ -516,12 +636,13 @@ idl_resolve(
   if (scoped_name->absolute)
     scope = pstate->global_scope;
   else if (pstate->parser.state == IDL_PARSE_ANNOTATION_APPL_PARAMS)
-    scope = pstate->annotation_scope;
+    scope = annotation_argument_scope(pstate, scoped_name, flags|ignore_case|IDL_FIND_SCOPE_DECLARATION);
   else
     scope = pstate->scope;
   assert(scope);
 
-  for (size_t i=0; i < scoped_name->length && scope;) {
+  size_t i = 0;
+  while (i < scoped_name->length && scope) {
     const idl_name_t *name = scoped_name->names[i];
     entry = idl_find(pstate, scope, name, flags|ignore_case|IDL_FIND_SCOPE_DECLARATION);
     if (entry && entry->kind != IDL_USE_DECLARATION) {
@@ -552,7 +673,8 @@ idl_resolve(
     }
   }
 
-  if (!entry) {
+  /* a part of the name without a scope of its own cannot contain the rest */
+  if (!entry || i < scoped_name->length) {
     if (kind != IDL_ANNOTATION_DECLARATION)
       idl_error(pstate, idl_location(scoped_name),
         "Scoped name '%s' cannot be resolved", scoped_name->identifier);

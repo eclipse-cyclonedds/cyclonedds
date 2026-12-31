@@ -2581,6 +2581,14 @@ parse_annotation_appl_name(
     name = NULL;
   }
 
+  /* only the last part names an annotation, the others are ordinary scope names */
+  for (size_t i = 0; i + 1 < scoped_name->length; i++) {
+    idl_name_t *scope_name = scoped_name->names[i];
+    scope_name->is_annotation = false;
+    if (scope_name->identifier[0] == '_')
+      memmove(scope_name->identifier, scope_name->identifier + 1, strlen(scope_name->identifier));
+  }
+
   *scoped_namep = scoped_name;
   return IDL_RETCODE_OK;
 err:
