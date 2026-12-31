@@ -693,7 +693,7 @@ idl_create_const(
   const idl_location_t *location,
   idl_type_spec_t *type_spec,
   idl_name_t *name,
-  idl_const_expr_t *const_expr,
+  idl_const_expr_t **const_exprp,
   void *nodep)
 {
   idl_retcode_t ret;
@@ -717,7 +717,20 @@ idl_create_const(
   if (!idl_scope(alias))
     ((idl_node_t *)alias)->parent = (idl_node_t*)node;
   /* evaluate constant expression */
-  if ((ret = idl_evaluate(pstate, const_expr, idl_type(type_spec), &literal)))
+  if ((ret = idl_check_bitmask_flags(pstate, location, type_spec, *const_exprp)))
+    goto err_evaluate;
+  if ((ret = idl_evaluate(pstate, *const_exprp, idl_type(type_spec), &literal)))
+    goto err_evaluate;
+  /* evaluation consumed the expression, the caller releases the result on failure */
+  *const_exprp = literal;
+  if (idl_is_enumerator(literal) && idl_parent(literal) != type_spec) {
+    idl_error(pstate, location, "Constant uses an enumerator of a different enumeration");
+    ret = IDL_RETCODE_SEMANTIC_ERROR;
+    goto err_evaluate;
+  }
+  if ((ret = idl_check_string_bound(pstate, location, type_spec, literal)))
+    goto err_evaluate;
+  if ((ret = idl_check_bitmask_value(pstate, location, type_spec, literal)))
     goto err_evaluate;
   node->const_expr = literal;
   if (!idl_scope(literal))
@@ -750,7 +763,7 @@ static void delete_literal(idl_delete_context_t *ctx, void *ptr)
   (void)ctx;
   idl_literal_t *node = ptr;
   assert(idl_mask(node) & IDL_LITERAL);
-  if (idl_mask(node) & IDL_STRING)
+  if (idl_mask(node) & (IDL_STRING|IDL_WSTRING))
     idl_free(node->value.str);
   idl_free(node);
 }
@@ -3476,7 +3489,7 @@ idl_create_annotation_member(
   const idl_location_t *location,
   idl_type_spec_t *type_spec,
   idl_declarator_t *declarator,
-  idl_const_expr_t *const_expr,
+  idl_const_expr_t **const_exprp,
   void *nodep)
 {
   idl_retcode_t ret;
@@ -3496,29 +3509,42 @@ idl_create_annotation_member(
     ((idl_node_t *)type_spec)->parent = (idl_node_t *)node;
   node->declarator = declarator;
   ((idl_node_t *)declarator)->parent = (idl_node_t *)node;
+  idl_const_expr_t *const_expr = *const_exprp;
   if (idl_is_enumerator(const_expr)) {
     assert(((idl_node_t *)const_expr)->references > 1);
     /* verify type specifier is an enum */
-    if (!idl_is_enum(type_spec)) {
-      idl_error(pstate, idl_location(const_expr),
-        "Invalid default %s for %s", idl_identifier(const_expr), idl_identifier(declarator));
-      goto err_enum;
-    /* verify enumerator is defined within enum */
-    } else if (((const idl_node_t *)const_expr)->parent != (const idl_node_t *)type_spec) {
+    if (!idl_is_enum(idl_strip(type_spec, IDL_STRIP_ALIASES | IDL_STRIP_FORWARD))) {
       idl_error(pstate, idl_location(const_expr),
         "Invalid default %s for %s", idl_identifier(const_expr), idl_identifier(declarator));
       goto err_enum;
     }
     node->const_expr = const_expr;
   } else if (const_expr) {
-    idl_type_t type = idl_type(type_spec);
+    idl_type_t type = idl_type(idl_strip(type_spec, IDL_STRIP_ALIASES | IDL_STRIP_FORWARD));
     idl_literal_t *literal = NULL;
-    assert(idl_mask(const_expr) & (IDL_CONST|IDL_LITERAL));
+    assert(idl_mask(const_expr) & (IDL_CONST|IDL_LITERAL|IDL_BIT_VALUE|IDL_UNARY_OPERATOR|IDL_BINARY_OPERATOR));
+    if ((ret = idl_check_bitmask_flags(pstate, location, type_spec, const_expr)))
+      goto err_evaluate;
     if ((ret = idl_evaluate(pstate, const_expr, type, &literal)))
       goto err_evaluate;
     assert(literal);
+    /* evaluation consumed the expression, the caller releases the result on failure */
+    *const_exprp = literal;
+    if ((ret = idl_check_string_bound(pstate, location, type_spec, literal)))
+      goto err_evaluate;
+    if ((ret = idl_check_bitmask_value(pstate, location, type_spec, literal)))
+      goto err_evaluate;
     node->const_expr = literal;
-    ((idl_node_t *)literal)->parent = (idl_node_t *)node;
+    /* a constant can give an enumerator, which stays a child of its enum */
+    if (!idl_scope(literal))
+      ((idl_node_t *)literal)->parent = (idl_node_t *)node;
+  }
+  /* verify enumerator is defined within enum */
+  if (node->const_expr && idl_is_enumerator(node->const_expr) &&
+      idl_parent(node->const_expr) != idl_strip(type_spec, IDL_STRIP_ALIASES | IDL_STRIP_FORWARD)) {
+    idl_error(pstate, location,
+      "Invalid default %s for %s", idl_identifier(node->const_expr), idl_identifier(declarator));
+    goto err_enum;
   }
 
   *((idl_annotation_member_t **)nodep) = node;
@@ -3830,6 +3856,63 @@ idl_create_annotation_appl_param(
   return ret;
 }
 
+static bool
+uses_flags_of(const void *const_expr, const idl_bitmask_t *bitmask)
+{
+  const idl_mask_t mask = idl_mask(const_expr);
+
+  if (mask & IDL_BINARY_OPERATOR) {
+    const idl_binary_expr_t *expr = const_expr;
+    return uses_flags_of(expr->left, bitmask) && uses_flags_of(expr->right, bitmask);
+  }
+  if (mask & IDL_UNARY_OPERATOR)
+    return uses_flags_of(((const idl_unary_expr_t *)const_expr)->right, bitmask);
+  if (mask & IDL_BIT_VALUE)
+    return idl_parent(const_expr) == bitmask;
+  if (mask & IDL_CONST) {
+    const void *type = idl_strip(((const idl_const_t *)const_expr)->type_spec, IDL_STRIP_ALIASES);
+    return !idl_is_bitmask(type) || type == bitmask;
+  }
+  return true;
+}
+
+idl_retcode_t
+idl_check_bitmask_flags(
+  idl_pstate_t *pstate,
+  const idl_location_t *location,
+  const void *type_spec,
+  const void *const_expr)
+{
+  const void *type = idl_strip(type_spec, IDL_STRIP_ALIASES | IDL_STRIP_FORWARD);
+  if (!idl_is_bitmask(type) || uses_flags_of(const_expr, type))
+    return IDL_RETCODE_OK;
+  idl_error(pstate, location, "Value uses flags of a different bitmask than %s", idl_identifier(type));
+  return IDL_RETCODE_SEMANTIC_ERROR;
+}
+
+idl_retcode_t
+idl_check_bitmask_value(
+  idl_pstate_t *pstate,
+  const idl_location_t *location,
+  const void *type_spec,
+  idl_literal_t *literal)
+{
+  const void *type = idl_strip(type_spec, IDL_STRIP_ALIASES | IDL_STRIP_FORWARD);
+  if (!idl_is_bitmask(type) || idl_type(literal) != IDL_BITMASK)
+    return IDL_RETCODE_OK;
+
+  const uint16_t bit_bound = ((const idl_bitmask_t *)type)->bit_bound.value;
+  if (bit_bound >= 64 || !(literal->value.uint64 >> bit_bound))
+    return IDL_RETCODE_OK;
+  /* values are computed in 64 bits, where ~ and -1 set all the higher ones */
+  if ((literal->value.uint64 >> bit_bound) == (UINT64_MAX >> bit_bound)) {
+    literal->value.uint64 &= (UINT64_C(1) << bit_bound) - 1;
+    return IDL_RETCODE_OK;
+  }
+  idl_error(pstate, location, "Value does not fit the @bit_bound of bitmask %s", idl_identifier(type));
+  return IDL_RETCODE_OUT_OF_RANGE;
+}
+
 bool idl_is_annotation_appl(const void *ptr)
 {
 #if !defined(NDEBUG)
@@ -3853,6 +3936,36 @@ bool idl_is_annotation_appl(const void *ptr)
   /* an annotation application must have an annotation */
   assert(idl_mask(node->annotation) & IDL_ANNOTATION);
   return true;
+}
+
+idl_retcode_t
+idl_check_string_bound(
+  idl_pstate_t *pstate,
+  const idl_location_t *location,
+  const void *type_spec,
+  const idl_literal_t *literal)
+{
+  const void *type = idl_strip(type_spec, IDL_STRIP_ALIASES | IDL_STRIP_FORWARD);
+  const idl_type_t kind = idl_type(type);
+  if ((kind != IDL_STRING && kind != IDL_WSTRING) || idl_type(literal) != kind)
+    return IDL_RETCODE_OK;
+  /* idl_is_string() does not expect the string type of an annotation member */
+  const uint32_t bound = kind == IDL_STRING ? ((const idl_string_t *)type)->maximum : ((const idl_wstring_t *)type)->maximum;
+  if (!bound)
+    return IDL_RETCODE_OK;
+
+  /* a string bound counts bytes, a wstring bound UTF-16 code units */
+  size_t length = 0;
+  for (const unsigned char *c = (const unsigned char *)literal->value.str; *c; c++) {
+    if (kind == IDL_STRING)
+      length++;
+    else if ((*c & 0xc0) != 0x80)
+      length += *c >= 0xf0 ? 2u : 1u;
+  }
+  if (length <= bound)
+    return IDL_RETCODE_OK;
+  idl_error(pstate, location, "String value exceeds the bound of %"PRIu32, bound);
+  return IDL_RETCODE_OUT_OF_RANGE;
 }
 
 static void delete_annotation_appl(idl_delete_context_t *ctx, void *ptr)

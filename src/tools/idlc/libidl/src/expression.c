@@ -723,10 +723,18 @@ static idl_type_t figure_type(idl_const_expr_t *const_expr)
   if (idl_mask(const_expr) & IDL_CONST)
     const_expr = ((const idl_const_t *)const_expr)->const_expr;
 
-  if (idl_mask(const_expr) & IDL_BINARY_OPERATOR)
-    return figure_type(((const idl_binary_expr_t *)const_expr)->left);
+  if (idl_mask(const_expr) & IDL_BINARY_OPERATOR) {
+    const idl_type_t left = figure_type(((const idl_binary_expr_t *)const_expr)->left);
+    if (left != IDL_BITMASK)
+      return left;
+    /* flags mixed with numbers give a number, whichever comes first */
+    const idl_type_t right = figure_type(((const idl_binary_expr_t *)const_expr)->right);
+    return (right == IDL_OCTET || (right & IDL_INTEGER_TYPE)) ? right : left;
+  }
   else if (idl_mask(const_expr) & IDL_UNARY_OPERATOR)
     return figure_type(((const idl_unary_expr_t *)const_expr)->right);
+  else if (idl_mask(const_expr) & IDL_BIT_VALUE)
+    return IDL_BITMASK;
   else
     return idl_type(const_expr);
 }
@@ -764,7 +772,7 @@ idl_evaluate(
     }
     return IDL_RETCODE_OK;
   } else if (implicit == IDL_BITMASK) {
-    if ((ret = eval_bitmask(pstate, const_expr, type, nodep)))
+    if ((ret = eval_bitmask(pstate, const_expr, implicit, nodep)))
       return ret;
     goto done;
   } else if (implicit == IDL_OCTET || (implicit & IDL_INTEGER_TYPE)) {
@@ -781,7 +789,11 @@ idl_evaluate(
     literal = ((idl_const_t *)const_expr)->const_expr;
   else if (idl_is_literal(const_expr))
     literal = const_expr;
-  assert(literal);
+  if (!literal) {
+    // an operator expression or enumerator where a literal is required
+    idl_error(pstate, idl_location(const_expr), fmt, idl_construct(const_expr), "literal");
+    return IDL_RETCODE_ILLEGAL_EXPRESSION;
+  }
 
   memset(&temporary, 0, sizeof(temporary));
   if (implicit == IDL_CHAR) {
@@ -800,8 +812,9 @@ idl_evaluate(
       idl_error(pstate, idl_location(const_expr), fmt, constr, "boolean");
       return IDL_RETCODE_ILLEGAL_EXPRESSION;
     }
-  } else if (implicit == IDL_STRING) {
-    if (idl_type(literal) == IDL_STRING) {
+  } else if (implicit == IDL_STRING || implicit == IDL_WSTRING) {
+    /* there are no wide string literals yet, so a string literal is used */
+    if (idl_type(literal) == IDL_STRING || idl_type(literal) == implicit) {
       if (!(temporary.value.str = idl_strdup(literal->value.str)))
         return IDL_RETCODE_NO_MEMORY;
     } else {

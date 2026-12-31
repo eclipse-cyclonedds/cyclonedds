@@ -901,6 +901,7 @@ CU_Test(idl_annotation, autoid_module)
 #define U(ann) ann " union u switch(short) { case 1: char c; };"
 #define BM(ann) ann " bitmask bm { bm0, bm1 };"
 #define E(ann) ann " enum e { enum0, enum1 };"
+
 CU_Test(idl_annotation, extensibility)
 {
   static const struct {
@@ -1021,18 +1022,20 @@ CU_Test(idl_annotation, parameter_scope)
 {
   static const struct {
     const char *str;
+    idl_retcode_t ret;
   } tests[] = {
-    { TA("@a1(v = 1)") },
-    { TA("@a1(v = m2::m2v)") },
-    { TA("@a1(v = m1::m2::m2v)") },
-    { TA("@a1(v = m1::m1v)") },
-    { TA("@a1(v = ::gv)") },
+    { TA("@a1(v = 1)"), IDL_RETCODE_OK },
+    { TA("@a1(v = m2::m2v)"), IDL_RETCODE_OK },
+    { TA("@a1(v = m1::m2::m2v)"), IDL_RETCODE_OK },
+    { TA("@a1(v = m1::m1v)"), IDL_RETCODE_OK },
+    { TA("@a1(v = ::gv)"), IDL_RETCODE_OK },
 
-    { TA("@a2(v = KIND1)") },
-    { TA("@a2(v = m2::M2KIND1)") },
-    { TA("@a2(v = m1::m2::M2KIND1)") },
-    { TA("@a2(v = m1::M1KIND1)") },
-    { TA("@a2(v = ::GKIND1)") },
+    { TA("@a2(v = KIND1)"), IDL_RETCODE_OK },
+    /* the name resolves, but to an enumerator of another enum */
+    { TA("@a2(v = m2::M2KIND1)"), IDL_RETCODE_SEMANTIC_ERROR },
+    { TA("@a2(v = m1::m2::M2KIND1)"), IDL_RETCODE_SEMANTIC_ERROR },
+    { TA("@a2(v = m1::M1KIND1)"), IDL_RETCODE_SEMANTIC_ERROR },
+    { TA("@a2(v = ::GKIND1)"), IDL_RETCODE_SEMANTIC_ERROR },
   };
   static const size_t n = sizeof(tests)/sizeof(tests[0]);
 
@@ -1042,8 +1045,7 @@ CU_Test(idl_annotation, parameter_scope)
   for (size_t i = 0; i < n; i++) {
     pstate = NULL;
     ret = parse_string(IDL_FLAG_ANNOTATIONS, tests[i].str, &pstate);
-    CU_ASSERT_EQ_FATAL (ret, IDL_RETCODE_OK);
-    CU_ASSERT_NEQ_FATAL (pstate, NULL);
+    CU_ASSERT_EQ_FATAL (ret, tests[i].ret);
     idl_delete_pstate(pstate);
   }
 }
@@ -1092,6 +1094,7 @@ CU_Test(idl_annotation, identifier_clash)
 
 #define BM(i) "@bit_bound(" i ") bitmask MyBitMask { flag0 };"
 #define E(i) "@bit_bound(" i ") enum MyEnum { ENUM1 };"
+
 CU_Test(idl_annotation, bit_bound)
 {
   static const struct {
@@ -1156,6 +1159,7 @@ CU_Test(idl_annotation, bit_bound)
 #undef E
 
 #define BM(p0, p1, p2, p3) "@bit_bound(16) bitmask MyBitMask { " p0 " flag0, " p1 " flag1, " p2 " flag2, " p3 " flag3 };"
+
 CU_Test(idl_annotation, position)
 {
   static const struct {
@@ -1667,6 +1671,274 @@ CU_Test(idl_annotation, idl_is_string_fix)
 
   CU_ASSERT_NEQ_FATAL (_member->value.annotation, NULL);
   CU_ASSERT (idl_is_string(_member->value.value));
+
+  idl_delete_pstate(pstate);
+}
+
+CU_Test(idl_annotation, constant_redeclared)
+{
+  static const char * const tests[] = {
+    "const long a = 1; const long a = 2;",
+    "const long a = 1; const long b = 2; const long a = b;",
+    "enum e { e0 }; const e a = e0; const e b = a; const e a = b;",
+    "const string a = \"a\"; const string a = \"b\";"
+  };
+  for (size_t i = 0; i < sizeof(tests)/sizeof(tests[0]); i++) {
+    idl_pstate_t *pstate = NULL;
+    CU_ASSERT_NEQ (parse_string(IDL_FLAG_ANNOTATIONS, tests[i], &pstate), IDL_RETCODE_OK);
+    idl_delete_pstate(pstate);
+  }
+}
+
+CU_Test(idl_annotation, range_typedef)
+{
+  static const struct {
+    const char *str;
+    idl_retcode_t ret;
+  } tests[] = {
+    {"typedef long T; struct s { @max(5) T m; };", IDL_RETCODE_OK},
+    {"typedef long T; typedef T U; struct s { @min(1) U m; };", IDL_RETCODE_OK},
+    {"typedef double T; struct s { @range(min=1, max=5) T m; };", IDL_RETCODE_OK},
+    {"typedef octet T; union u switch(long) { case 1: @range(min=1, max=5) T m; };", IDL_RETCODE_OK},
+    {"typedef short T; struct s { @max(100000) T m; };", IDL_RETCODE_SEMANTIC_ERROR},
+    {"typedef unsigned long T; struct s { @min(-1) T m; };", IDL_RETCODE_SEMANTIC_ERROR},
+    {"typedef long T; struct s { @max(1.5) T m; };", IDL_RETCODE_SEMANTIC_ERROR},
+    {"typedef string T; struct s { @max(5) T m; };", IDL_RETCODE_SEMANTIC_ERROR},
+    {"typedef long T[2]; struct s { @max(5) T m; };", IDL_RETCODE_SEMANTIC_ERROR}
+  };
+  for (size_t i = 0; i < sizeof(tests)/sizeof(tests[0]); i++) {
+    idl_pstate_t *pstate = NULL;
+    CU_ASSERT_EQ (parse_string(IDL_FLAG_ANNOTATIONS, tests[i].str, &pstate), tests[i].ret);
+    idl_delete_pstate(pstate);
+  }
+}
+
+CU_Test(idl_annotation, enumerator_of_other_enum)
+{
+  static const struct {
+    const char *str;
+    idl_retcode_t ret;
+  } tests[] = {
+    {"enum e { e0, e1 }; @annotation a { e v; }; @a(e1) struct s { long x; };", IDL_RETCODE_OK},
+    {"enum e { e0, e1 }; enum f { f0, f1 }; @annotation a { e v; }; @a(f1) struct s { long x; };", IDL_RETCODE_SEMANTIC_ERROR},
+    {"enum e { e0, e1 }; enum f { f0, f1 }; @annotation a { e v; }; @a(v=f1) struct s { long x; };", IDL_RETCODE_SEMANTIC_ERROR},
+    {"enum e { e0 }; enum f { f0 }; @annotation a { e v; }; struct s { @a(f0) long x; };", IDL_RETCODE_SEMANTIC_ERROR},
+    {"enum e { e0 }; enum f { f0 }; const f c = f0; @annotation a { e v; }; @a(c) struct s { long x; };", IDL_RETCODE_SEMANTIC_ERROR}
+  };
+  for (size_t i = 0; i < sizeof(tests)/sizeof(tests[0]); i++) {
+    idl_pstate_t *pstate = NULL;
+    CU_ASSERT_EQ (parse_string(IDL_FLAG_ANNOTATIONS, tests[i].str, &pstate), tests[i].ret);
+    idl_delete_pstate(pstate);
+  }
+}
+
+CU_Test(idl_annotation, constant_of_other_enum)
+{
+  static const struct {
+    const char *str;
+    idl_retcode_t ret;
+  } tests[] = {
+    {"enum e { e0, e1 }; const e c = e1;", IDL_RETCODE_OK},
+    {"enum e { e0, e1 }; typedef e T; const T c = e1; const e d = c;", IDL_RETCODE_OK},
+    {"enum e { e0 }; enum f { f0 }; const e c = f0;", IDL_RETCODE_SEMANTIC_ERROR},
+    {"enum e { e0 }; enum f { f0 }; typedef e T; const T c = f0;", IDL_RETCODE_SEMANTIC_ERROR},
+    {"enum e { e0 }; enum f { f0 }; const f c = f0; const e d = c;", IDL_RETCODE_SEMANTIC_ERROR}
+  };
+  for (size_t i = 0; i < sizeof(tests)/sizeof(tests[0]); i++) {
+    idl_pstate_t *pstate = NULL;
+    CU_ASSERT_EQ (parse_string(IDL_FLAG_ANNOTATIONS, tests[i].str, &pstate), tests[i].ret);
+    idl_delete_pstate(pstate);
+  }
+}
+
+CU_Test(idl_annotation, enum_member_default)
+{
+  static const struct {
+    const char *str;
+    idl_retcode_t ret;
+  } tests[] = {
+    {"enum e { e0, e1 }; @annotation a { e v default e1; };", IDL_RETCODE_OK},
+    {"enum e { e0, e1 }; const e c = e1; @annotation a { e v default c; };", IDL_RETCODE_OK},
+    {"enum e { e0, e1 }; typedef e T; @annotation a { T v default e1; };", IDL_RETCODE_OK},
+    {"enum e { e0 }; const e c = e0; @annotation a { e v default c; }; @a struct s { e m; };", IDL_RETCODE_OK},
+    {"enum e { e0 }; enum f { f0 }; @annotation a { e v default f0; };", IDL_RETCODE_SEMANTIC_ERROR},
+    {"enum e { e0 }; enum f { f0 }; const f c = f0; @annotation a { e v default c; };", IDL_RETCODE_SEMANTIC_ERROR}
+  };
+  for (size_t i = 0; i < sizeof(tests)/sizeof(tests[0]); i++) {
+    idl_pstate_t *pstate = NULL;
+    CU_ASSERT_EQ (parse_string(IDL_FLAG_ANNOTATIONS, tests[i].str, &pstate), tests[i].ret);
+    idl_delete_pstate(pstate);
+  }
+}
+
+CU_Test(idl_annotation, parameter_types)
+{
+  static const struct {
+    const char *str;
+    idl_retcode_t ret;
+  } tests[] = {
+    {"enum e { e0 }; @annotation a { any v; }; @a(e0) struct s { long x; };", IDL_RETCODE_OK},
+    {"enum e { e0, e1 }; typedef e T; @annotation a { T v default e1; }; @a(e0) struct s { long x; };", IDL_RETCODE_OK},
+    {"enum e { e0 }; enum f { f0 }; typedef e T; @annotation a { T v; }; @a(f0) struct s { long x; };", IDL_RETCODE_SEMANTIC_ERROR},
+    {"typedef long T; @annotation a { T v; }; @a(1) struct s { long x; };", IDL_RETCODE_OK},
+    {"typedef string T; @annotation a { T v; }; @a(\"x\") struct s { long x; };", IDL_RETCODE_OK},
+    {"@annotation a { long v default -1; }; @a struct s { long x; };", IDL_RETCODE_OK},
+    {"const long c = 1; @annotation a { long v default c | 4; }; @a struct s { long x; };", IDL_RETCODE_OK},
+    {"@annotation a { string v default -1; };", IDL_RETCODE_ILLEGAL_EXPRESSION},
+    {"@annotation a { boolean v default TRUE | FALSE; };", IDL_RETCODE_ILLEGAL_EXPRESSION},
+    {"enum e { e0 }; const string c = e0;", IDL_RETCODE_ILLEGAL_EXPRESSION},
+    {"@annotation a { long v default -\"s\"; };", IDL_RETCODE_ILLEGAL_EXPRESSION}
+  };
+  for (size_t i = 0; i < sizeof(tests)/sizeof(tests[0]); i++) {
+    idl_pstate_t *pstate = NULL;
+    CU_ASSERT_EQ (parse_string(IDL_FLAG_ANNOTATIONS, tests[i].str, &pstate), tests[i].ret);
+    idl_delete_pstate(pstate);
+  }
+}
+
+CU_Test(idl_annotation, string_value_bound)
+{
+  static const struct {
+    const char *str;
+    idl_retcode_t ret;
+  } tests[] = {
+    {"struct s { @default(\"abc\") string<3> m; };", IDL_RETCODE_OK},
+    {"struct s { @default(\"abcd\") string<3> m; };", IDL_RETCODE_OUT_OF_RANGE},
+    {"struct s { @default(\"abcd\") string m; };", IDL_RETCODE_OK},
+    {"const string<3> c = \"abc\";", IDL_RETCODE_OK},
+    {"const string<3> c = \"abcd\";", IDL_RETCODE_OUT_OF_RANGE},
+    {"typedef string<3> T; const T c = \"abcd\";", IDL_RETCODE_OUT_OF_RANGE},
+    {"@annotation a { string<3> v default \"abcd\"; }; struct s { long x; };", IDL_RETCODE_OUT_OF_RANGE},
+    {"@annotation a { string<3> v; }; @a(\"abcd\") struct s { long x; };", IDL_RETCODE_OUT_OF_RANGE},
+    {"const string a = \"abcd\"; const string<3> b = a;", IDL_RETCODE_OUT_OF_RANGE},
+    {"const string a = \"abcd\"; struct s { @default(a) string<3> m; };", IDL_RETCODE_OUT_OF_RANGE},
+    {"const string a = \"abcd\"; @annotation n { string<3> v default a; };", IDL_RETCODE_OUT_OF_RANGE},
+    /* a wstring bound counts UTF-16 code units, not bytes */
+    {"struct s { @default(\"éé\") wstring<2> m; };", IDL_RETCODE_OK},
+    {"struct s { @default(\"abc\") wstring<2> m; };", IDL_RETCODE_OUT_OF_RANGE},
+    {"struct s { @default(\"😀\") wstring<1> m; };", IDL_RETCODE_OUT_OF_RANGE},
+    {"typedef string<3> T; struct s { @default(\"abcd\") T m; };", IDL_RETCODE_OUT_OF_RANGE},
+    {"typedef string<3> T; @annotation a { T v default \"abcd\"; };", IDL_RETCODE_OUT_OF_RANGE},
+    {"typedef string<3> T; @annotation a { T v; }; @a(\"abcd\") struct s { long x; };", IDL_RETCODE_OUT_OF_RANGE},
+    {"typedef wstring<2> W; struct s { @default(\"abc\") W m; };", IDL_RETCODE_OUT_OF_RANGE}
+  };
+  for (size_t i = 0; i < sizeof(tests)/sizeof(tests[0]); i++) {
+    idl_pstate_t *pstate = NULL;
+    CU_ASSERT_EQ (parse_string(IDL_FLAG_ANNOTATIONS, tests[i].str, &pstate), tests[i].ret);
+    idl_delete_pstate(pstate);
+  }
+}
+
+CU_Test(idl_annotation, wide_string_value)
+{
+  idl_pstate_t *pstate = NULL;
+  CU_ASSERT_EQ_FATAL (parse_string(IDL_FLAG_ANNOTATIONS, "struct s { @default(\"abc\") wstring m; };", &pstate), IDL_RETCODE_OK);
+  CU_ASSERT_NEQ_FATAL (pstate, NULL);
+
+  const idl_struct_t *_struct = (const idl_struct_t*)pstate->root;
+  CU_ASSERT_FATAL (idl_is_struct(_struct));
+  const idl_member_t *_member = _struct->members;
+  CU_ASSERT_NEQ_FATAL (_member->value.value, NULL);
+  const idl_literal_t *literal = (const idl_literal_t *)_member->value.value;
+  CU_ASSERT_EQ_FATAL (idl_type(literal), IDL_WSTRING);
+  CU_ASSERT_NEQ_FATAL (literal->value.str, NULL);
+  CU_ASSERT_STREQ (literal->value.str, "abc");
+
+  idl_delete_pstate(pstate);
+}
+
+CU_Test(idl_annotation, bitmask_default)
+{
+  static const struct {
+    const char *str;
+    idl_retcode_t ret;
+  } tests[] = {
+    {"bitmask m { f0, f1 }; @annotation a { m v default f0; }; @a struct s { long x; };", IDL_RETCODE_OK},
+    {"bitmask m { f0, f1 }; @annotation a { m v default f0 | f1; };", IDL_RETCODE_OK},
+    {"bitmask m { f0, f1 }; const m c = f1; @annotation a { m v default c; };", IDL_RETCODE_OK},
+    {"bitmask m { f0, f1 }; struct s { @default(f0) m x; };", IDL_RETCODE_OK},
+    {"bitmask m { f0, f1 }; struct s { @default(f0 | f1) m x; };", IDL_RETCODE_OK},
+    {"bitmask m { f0, f1 }; typedef m T; struct s { @default(f1) T x; };", IDL_RETCODE_OK},
+    {"bitmask m { f0, f1 }; @annotation a { any v; }; @a(f0 | f1) struct s { long x; };", IDL_RETCODE_OK},
+    {"bitmask m { f0, f1 }; struct s { @default(f0) long x; };", IDL_RETCODE_SEMANTIC_ERROR},
+    {"bitmask m { f0, f1 }; struct s { @default(f0 | 0x80000000) m x; };", IDL_RETCODE_OK},
+    {"bitmask m { f0, f1 }; typedef m T; struct s { @default(0x80000000 | f1) T x; };", IDL_RETCODE_OK},
+    {"bitmask m { f0, f1 }; const m c = f0; struct s { @default(c) long x; };", IDL_RETCODE_SEMANTIC_ERROR},
+    {"bitmask m { f0, f1 }; struct s { @default(\"s\") m x; };", IDL_RETCODE_ILLEGAL_EXPRESSION}
+  };
+  for (size_t i = 0; i < sizeof(tests)/sizeof(tests[0]); i++) {
+    idl_pstate_t *pstate = NULL;
+    CU_ASSERT_EQ (parse_string(IDL_FLAG_ANNOTATIONS, tests[i].str, &pstate), tests[i].ret);
+    idl_delete_pstate(pstate);
+  }
+}
+
+CU_Test(idl_annotation, bitmask_default_value)
+{
+  idl_pstate_t *pstate = NULL;
+  CU_ASSERT_EQ_FATAL (parse_string(IDL_FLAG_ANNOTATIONS, "struct s { @default(f0 | f1) m x; }; ", &pstate), IDL_RETCODE_SEMANTIC_ERROR);
+  idl_delete_pstate(pstate);
+  pstate = NULL;
+  CU_ASSERT_EQ_FATAL (parse_string(IDL_FLAG_ANNOTATIONS, "bitmask m { f0, f1 }; struct s { @default(f0 | f1) m x; };", &pstate), IDL_RETCODE_OK);
+  CU_ASSERT_NEQ_FATAL (pstate, NULL);
+
+  const idl_struct_t *_struct = (const idl_struct_t *)((const idl_node_t *)pstate->root)->next;
+  CU_ASSERT_FATAL (idl_is_struct(_struct));
+  const idl_literal_t *literal = (const idl_literal_t *)_struct->members->value.value;
+  CU_ASSERT_NEQ_FATAL (literal, NULL);
+  CU_ASSERT_EQ_FATAL (idl_type(literal), IDL_BITMASK);
+  CU_ASSERT_EQ (literal->value.uint64, 3);
+
+  idl_delete_pstate(pstate);
+}
+
+CU_Test(idl_annotation, bitmask_value_of_other_bitmask)
+{
+#define BM "bitmask m { f0, f1 }; bitmask n { g0, g1, g2 }; "
+  static const struct {
+    const char *str;
+    idl_retcode_t ret;
+  } tests[] = {
+    {BM "const m c = f0 | f1; const m d = c; const m e = 3; const m z = 0;", IDL_RETCODE_OK},
+    {BM "const m c = g0;", IDL_RETCODE_SEMANTIC_ERROR},
+    {BM "const m c = f0 | g1;", IDL_RETCODE_SEMANTIC_ERROR},
+    {BM "const n c = g0; const m d = c;", IDL_RETCODE_SEMANTIC_ERROR},
+    {BM "struct s { @default(g0) m x; };", IDL_RETCODE_SEMANTIC_ERROR},
+    {BM "typedef m T; struct s { @default(g2) T x; };", IDL_RETCODE_SEMANTIC_ERROR},
+    {BM "@annotation a { m v default g0; };", IDL_RETCODE_SEMANTIC_ERROR},
+    {BM "@annotation a { m v; }; @a(g0) struct s { long x; };", IDL_RETCODE_SEMANTIC_ERROR},
+    /* bits without a flag are kept, as @data_representation relies on that */
+    {BM "const m c = 4; struct s { @default(8) m x; };", IDL_RETCODE_OK},
+    {BM "const m c = ~f0; const m d = -1; struct s { @default(-1) m x; };", IDL_RETCODE_OK},
+    {BM "struct s { @default(f0 | TRUE) m x; };", IDL_RETCODE_ILLEGAL_EXPRESSION},
+    {BM "const m c = f0 | \"s\";", IDL_RETCODE_ILLEGAL_EXPRESSION},
+    {"@bit_bound(8) bitmask b { b0 }; const b c = 255;", IDL_RETCODE_OK},
+    {"@bit_bound(8) bitmask b { b0 }; const b c = 256;", IDL_RETCODE_OUT_OF_RANGE},
+    {"@bit_bound(8) bitmask b { b0 }; struct s { @default(256) b x; };", IDL_RETCODE_OUT_OF_RANGE},
+    {"@bit_bound(8) bitmask b { b0 }; @annotation a { b v default 256; };", IDL_RETCODE_OUT_OF_RANGE},
+    {"@bit_bound(8) bitmask b { b0 }; @annotation a { b v; }; @a(256) struct s { long x; };", IDL_RETCODE_OK},
+    {"@bit_bound(64) bitmask b { b0 }; const b c = ~b0;", IDL_RETCODE_OK},
+    {BM "typedef m T; @annotation a { T v default f0 | f1; }; @a(f1) struct s { long x; };", IDL_RETCODE_OK},
+    {BM "struct s { @default(f0 | 1) long x; };", IDL_RETCODE_OK},
+    {BM "struct s { @default(1 | f0) long x; };", IDL_RETCODE_OK}
+  };
+  for (size_t i = 0; i < sizeof(tests)/sizeof(tests[0]); i++) {
+    idl_pstate_t *pstate = NULL;
+    CU_ASSERT_EQ (parse_string(IDL_FLAG_ANNOTATIONS, tests[i].str, &pstate), tests[i].ret);
+    idl_delete_pstate(pstate);
+  }
+#undef BM
+}
+
+CU_Test(idl_annotation, bitmask_complement)
+{
+  idl_pstate_t *pstate = NULL;
+  CU_ASSERT_EQ_FATAL (parse_string(IDL_FLAG_ANNOTATIONS, "@bit_bound(8) bitmask m { f0, f1 }; const m c = ~f0;", &pstate), IDL_RETCODE_OK);
+  CU_ASSERT_NEQ_FATAL (pstate, NULL);
+
+  const idl_const_t *constant = (const idl_const_t *)((const idl_node_t *)pstate->root)->next;
+  CU_ASSERT_FATAL (idl_is_const(constant));
+  CU_ASSERT_EQ (((const idl_literal_t *)constant->const_expr)->value.uint64, 0xfe);
 
   idl_delete_pstate(pstate);
 }

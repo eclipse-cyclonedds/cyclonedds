@@ -2333,7 +2333,7 @@ parse_const_declaration(idl_parser_stream_t *stream, void **nodep)
 
   location = location_span(first, expr_location.last);
   ret = idl_create_const(
-    pstate, &location, type_spec, name, const_expr, &const_node);
+    pstate, &location, type_spec, name, &const_expr, &const_node);
   if (ret != IDL_RETCODE_OK)
     goto err;
 
@@ -2404,7 +2404,7 @@ parse_annotation_member(
 
   location = location_span(first, last);
   ret = idl_create_annotation_member(
-    pstate, &location, type_spec, declarator, default_value, &member);
+    pstate, &location, type_spec, declarator, &default_value, &member);
   if (ret != IDL_RETCODE_OK)
     goto err;
 

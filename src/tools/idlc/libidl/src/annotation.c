@@ -436,14 +436,18 @@ annotate_default(
     idl_error(pstate, idl_location(annotation_appl),
       "@default cannot be set on optional members");
     return IDL_RETCODE_SEMANTIC_ERROR;
-  } else if (!(idl_mask(value) & IDL_BASE_TYPE) && !(idl_mask(value) & IDL_STRING)) {
+  } else if (idl_type(value) == IDL_BITMASK && idl_type(idl_strip(mem_spec, IDL_STRIP_ALIASES)) != IDL_BITMASK) {
+    idl_error(pstate, idl_location(annotation_appl),
+      "@default can only give a bitmask flag to a member of a bitmask type");
+    return IDL_RETCODE_SEMANTIC_ERROR;
+  } else if (!(idl_mask(value) & IDL_BASE_TYPE) && !(idl_mask(value) & IDL_STRING) && idl_type(value) != IDL_BITMASK) {
     idl_error(pstate, idl_location(annotation_appl),
       "@default can only set primitive types");
     return IDL_RETCODE_SEMANTIC_ERROR;
   }
 
   /*check whether type of literal matches and falls inside spec of member*/
-  idl_type_t mem_type = idl_type(mem_spec);
+  idl_type_t mem_type = idl_type(idl_strip(mem_spec, IDL_STRIP_ALIASES));
   if (mem_type != idl_type(value)) {
     idl_retcode_t ret = IDL_RETCODE_OK;
     idl_literal_t *literal = NULL;
@@ -454,6 +458,13 @@ annotate_default(
     annotation_appl->parameters->const_expr = literal;
     literal->node.parent = (idl_node_t*)annotation_appl->parameters;
   }
+
+  idl_retcode_t bound = idl_check_string_bound(pstate, idl_location(annotation_appl), mem_spec, annotation_appl->parameters->const_expr);
+  if (bound)
+    return bound;
+  idl_retcode_t bits = idl_check_bitmask_value(pstate, idl_location(annotation_appl), mem_spec, annotation_appl->parameters->const_expr);
+  if (bits)
+    return bits;
 
   ((idl_member_t *)node)->value.annotation = annotation_appl;
   ((idl_member_t *)node)->value.value = annotation_appl->parameters->const_expr;
@@ -547,13 +558,13 @@ static idl_retcode_t check_and_attach_minmax(
       existing_for_field = ((idl_member_t*)node)->max.annotation;
     else
       existing_for_field = ((idl_member_t*)node)->min.annotation;
-    field_type = idl_type(((idl_member_t*)node)->type_spec);
+    field_type = idl_type(idl_strip(((idl_member_t*)node)->type_spec, IDL_STRIP_ALIASES | IDL_STRIP_FORWARD));
   } else if (idl_is_case(node)) {
     if (to_max)
       existing_for_field = ((idl_case_t*)node)->max.annotation;
     else
       existing_for_field = ((idl_case_t*)node)->min.annotation;
-    field_type = idl_type(((idl_case_t*)node)->type_spec);
+    field_type = idl_type(idl_strip(((idl_case_t*)node)->type_spec, IDL_STRIP_ALIASES | IDL_STRIP_FORWARD));
   } else {
     idl_error(pstate, idl_location(param),
       "@max/@min/@range values can only be assigned to members and cases");
@@ -1371,13 +1382,31 @@ eval(idl_pstate_t *pstate, void *node, idl_annotation_appl_t *appls)
       idl_literal_t *literal = NULL;
       assert(ap->member);
       assert(ap->member->type_spec);
-      type = idl_type(ap->member->type_spec);
+      type = idl_type(idl_strip(ap->member->type_spec, IDL_STRIP_ALIASES));
+      const void *target = ap->member->type_spec;
+      if (type == IDL_ANY && idl_is_member(node) && strcmp(idl_identifier(a->annotation), "default") == 0)
+        target = ((const idl_member_t *)node)->type_spec;
+      /* evaluate the default of a bitmask member as one, as flags mixed with
+         numbers would otherwise be a signed number that may not hold them */
+      if (type == IDL_ANY && idl_is_bitmask(idl_strip(target, IDL_STRIP_ALIASES | IDL_STRIP_FORWARD)))
+        type = IDL_BITMASK;
+      if ((ret = idl_check_bitmask_flags(pstate, idl_location(a), target, ap->const_expr)))
+        return ret;
       if ((ret = idl_evaluate(pstate, ap->const_expr, type, &literal)))
         return ret;
       assert(literal);
       if (!idl_scope(literal))
         ((idl_node_t *)literal)->parent = (idl_node_t *)ap;
       ap->const_expr = literal;
+      const void *member_type = idl_strip(ap->member->type_spec, IDL_STRIP_ALIASES | IDL_STRIP_FORWARD);
+      if (idl_is_enumerator(literal) && idl_is_enum(member_type) && idl_parent(literal) != member_type) {
+        idl_error(pstate, idl_location(a),
+          "@%s uses an enumerator of a different enumeration for '%s'",
+          idl_identifier(a->annotation), idl_identifier(ap->member->declarator));
+        return IDL_RETCODE_SEMANTIC_ERROR;
+      }
+      if ((ret = idl_check_string_bound(pstate, idl_location(a), ap->member->type_spec, literal)))
+        return ret;
     }
   }
 
