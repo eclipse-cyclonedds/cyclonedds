@@ -137,6 +137,14 @@ jobs:
             build_type: RelWithDebInfo
             idlc_xtests: 'off'
             generator: 'Visual Studio 17 2022'
+          - name: 'Win 2025 + MinGW-w64 (Rel, x86_64)'
+            image: windows-2025
+            build_type: Release
+            ssl: 'off'
+            idlc_xtests: 'off'
+            werror: 'off' # existing warnings in the Windows code
+            cc: gcc
+            generator: Ninja
           - name: 'Ub 24.04 Static (Rel, Iceoryx, x86_64)'
             image: ubuntu-24.04
             idlc_xtests: 'off'
@@ -164,6 +172,7 @@ jobs:
       ICEORYX2: ${{ matrix.iceoryx2 }}
       TESTING: ${{ matrix.testing }}
       IDLC_XTESTS: ${{ matrix.idlc_xtests }}
+      WERROR: ${{ matrix.werror }}
       # Run the tests with the expensive internal checks enabled, except on
       # macOS: Local Network Privacy in macOS 15 blocks the runner's processes
       # from multicasting on the LAN interface, which breaks discovery in the
@@ -195,9 +204,18 @@ jobs:
           - name: 'iOS (Rel, arm64)'
             image: macos-15
             cmake_args: -DCMAKE_SYSTEM_NAME=iOS
+          - name: 'Windows MinGW-w64 (Rel, x86_64)'
+            image: ubuntu-24.04
+            packages: gcc-mingw-w64-x86-64
+            cmake_args: >-
+              -DCMAKE_TOOLCHAIN_FILE=ports/mingw-w64/mingw-w64-x86_64.cmake
+              -DWERROR=off
     steps:
       - name: Checkout
         uses: actions/checkout@v6.0.2
+      - name: Install packages
+        if: matrix.packages
+        run: sudo apt-get update && sudo apt-get install -y ${{ matrix.packages }}
       - name: Build
         run: |
           cmake -B build -DCMAKE_BUILD_TYPE=Release -DENABLE_SSL=off -DWERROR=on ${{ matrix.cmake_args }}

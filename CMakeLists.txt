@@ -356,6 +356,10 @@ if(MINGW)
   # Do not prefix libraries with "lib"
   set(CMAKE_SHARED_LIBRARY_PREFIX "")
   set(CMAKE_STATIC_LIBRARY_PREFIX "")
+  # WINDOWS_EXPORT_ALL_SYMBOLS has no effect on libraries that use dllexport
+  if(BUILD_TESTING OR EXPORT_ALL_SYMBOLS)
+    add_link_options(-Wl,--export-all-symbols)
+  endif()
 endif()
 
 set(CMAKE_INSTALL_CMAKEDIR "${CMAKE_INSTALL_LIBDIR}/cmake/${PROJECT_NAME}")
