@@ -320,6 +320,12 @@ ddsrt_gethostbyname(const char *name, int af, ddsrt_hostent_t **hentp)
     }
   }
 
+  /* Only IPv6 addresses contain a colon. Some platforms ask the name server if
+     that isn't the requested address family, so the result would depend on it. */
+  if (af == AF_INET && strchr(name, ':') != NULL) {
+    return DDS_RETCODE_HOST_NOT_FOUND;
+  }
+
   memset(&hints, 0, sizeof(hints));
   hints.ai_family = af;
 
