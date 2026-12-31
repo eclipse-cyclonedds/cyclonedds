@@ -1394,10 +1394,18 @@ struct ddsi_sock_waitset_ctx * ddsi_sock_waitset_wait (struct ddsi_sock_waitset 
   }
 #endif /* !defined(LWIP_SOCKET) */
 
+#if defined(LWIP_SOCKET)
+  /* There is no trigger, so return regularly to notice changes and termination */
+  const dds_duration_t timeout = DDS_MSECS (100);
+#else
+  const dds_duration_t timeout = DDS_INFINITY;
+#endif
   dds_return_t rc;
   do
   {
-    rc = ddsrt_select (fdmax, rdset, NULL, NULL, DDS_INFINITY);
+    rc = ddsrt_select (fdmax, rdset, NULL, NULL, timeout);
+    if (rc == DDS_RETCODE_TIMEOUT)
+      break;
     if (rc < 0 && rc != DDS_RETCODE_INTERRUPTED && rc != DDS_RETCODE_TRY_AGAIN)
     {
       DDS_WARNING("ddsi_sock_waitset_wait: select failed, retcode = %"PRId32, rc);

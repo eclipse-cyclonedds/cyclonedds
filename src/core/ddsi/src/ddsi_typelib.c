@@ -1888,7 +1888,7 @@ dds_return_t ddsi_type_add_scc_typeobjs_locked (
   *complete = false;
   dds_return_t ret = nslots == 0 ? DDS_RETCODE_BAD_PARAMETER :
     type_scc_verify_component_pairs (pairs, &type_id->_u.sc_component_id, &slots, complete);
-  TYPELIB_IMPORT_TRACE ("SCC import verify %s pairs=%"PRIu32" require-complete=%d ret=%d complete=%d\n",
+  TYPELIB_IMPORT_TRACE ("SCC import verify %s pairs=%"PRIu32" require-complete=%d ret=%"PRId32" complete=%d\n",
                         typelib_trace_make_typeid_str (&tistr, type_id), pairs->_length,
                         require_complete, ret, *complete);
   if (ret != DDS_RETCODE_OK || !*complete)
@@ -1946,7 +1946,7 @@ dds_return_t ddsi_type_add_scc_typeobjs_locked (
       import_scc = slot_type->scc;
       import_scc_n_types = import_scc->n_wire_types;
     }
-    TYPELIB_IMPORT_TRACE ("SCC import slot %"PRIu32"/%"PRIu32" %s ret=%d state=%s scc=%p materialized=%d\n",
+    TYPELIB_IMPORT_TRACE ("SCC import slot %"PRIu32"/%"PRIu32" %s ret=%"PRId32" state=%s scc=%p materialized=%d\n",
                           n + 1, nslots, typelib_trace_make_typeid_str (&tistr, slot_type_id), ret,
                           slot_type ? type_state_str (slot_type->state) : "(none)",
                           slot_type ? (void *) slot_type->scc : NULL, ddsi_type_scc_materialized (slot_type));
@@ -2195,7 +2195,7 @@ static dds_return_t type_add_dep (
       assert (n_match_upd && gpe_match_upd);
       if ((ret = ddsi_type_add_typeobj (gv, dst_dep_type, dep_type_obj)) == DDS_RETCODE_OK)
         ddsi_type_get_gpe_matches (gv, type, gpe_match_upd, n_match_upd);
-      TYPELIB_IMPORT_TRACE ("import dep TypeObject %s ret=%d state=%s materialized=%d\n",
+      TYPELIB_IMPORT_TRACE ("import dep TypeObject %s ret=%"PRId32" state=%s materialized=%d\n",
                             typelib_trace_make_typeid_str (&tistr, dep_type_id), ret,
                             type_state_str (dst_dep_type->state), ddsi_type_scc_materialized (dst_dep_type));
     }
@@ -2426,7 +2426,7 @@ static dds_return_t type_add_ref_impl (struct ddsi_domaingv *gv, struct ddsi_typ
       enum ddsi_type_state s = t->state;
       ret = ddsi_type_add_typeobj (gv, t, type_obj);
       resolved = (t->state == DDSI_TYPE_RESOLVED && t->state != s);
-      TYPELIB_IMPORT_TRACE ("add top-level TypeObject %s ret=%d state %s -> %s materialized=%d\n",
+      TYPELIB_IMPORT_TRACE ("add top-level TypeObject %s ret=%"PRId32" state %s -> %s materialized=%d\n",
                             typelib_trace_make_typeid_str (&tistr, type_id), ret,
                             type_state_str (s), type_state_str (t->state), ddsi_type_scc_materialized (t));
     }

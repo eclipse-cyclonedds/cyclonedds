@@ -54,14 +54,14 @@ sockaddr_from_ip_addr(
     memset(sockaddr, 0, sizeof(struct sockaddr_in));
     ((struct sockaddr_in *)sockaddr)->sin_len = sizeof(struct sockaddr_in);
     ((struct sockaddr_in *)sockaddr)->sin_family = AF_INET;
-    inet_addr_from_ip4addr(&((struct sockaddr_in *)sockaddr)->sin_addr, addr);
+    inet_addr_from_ip4addr(&((struct sockaddr_in *)sockaddr)->sin_addr, ip_2_ip4(addr));
 #if DDSRT_HAVE_IPV6
   } else {
     assert(IP_IS_V6(addr));
     memset(sockaddr, 0, sizeof(struct sockaddr_in6));
     ((struct sockaddr_in6 *)sockaddr)->sin6_len = sizeof(struct sockaddr_in6);
     ((struct sockaddr_in6 *)sockaddr)->sin6_family = AF_INET6;
-    inet6_addr_from_ip6addr(&((struct sockaddr_in6 *)sockaddr)->sin6_addr, addr);
+    inet6_addr_from_ip6addr(&((struct sockaddr_in6 *)sockaddr)->sin6_addr, ip_2_ip6(addr));
 #endif
   }
 }
@@ -88,7 +88,7 @@ copyaddr(
 
   if ((ifa = ddsrt_calloc_s(1, sizeof(*ifa))) == NULL ||
       (ifa->addr = ddsrt_memdup(&sa, sa.s2_len)) == NULL ||
-      (ddsrt_asprintf(&ifa->name, "%s%d", netif->name, netif->num) == -1))
+      (ddsrt_asprintf(&ifa->name, "%.2s%d", netif->name, netif->num) == -1))
   {
     rc = DDS_RETCODE_OUT_OF_RESOURCES;
   } else {
@@ -105,7 +105,7 @@ copyaddr(
       } else {
         ip_addr_t broadaddr = IPADDR4_INIT(
           ip_2_ip4(&netif->ip_addr)->addr |
-          ip_2_ip4(&netif->netmask)->addr);
+          ~ip_2_ip4(&netif->netmask)->addr);
 
         sockaddr_from_ip_addr((struct sockaddr*)ifa->netmask, &netif->netmask);
         sockaddr_from_ip_addr((struct sockaddr*)ifa->broadaddr, &broadaddr);

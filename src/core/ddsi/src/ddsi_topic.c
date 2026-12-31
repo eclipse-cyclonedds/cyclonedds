@@ -242,7 +242,9 @@ static void delete_topic_definition_locked (struct ddsi_topic_definition *tpd, d
 uint32_t ddsi_topic_definition_hash (const struct ddsi_topic_definition *tpd)
 {
   assert (tpd != NULL);
-  return *(uint32_t *) tpd->key;
+  uint32_t hash;
+  memcpy (&hash, tpd->key, sizeof (hash));
+  return hash;
 }
 
 static void set_ddsi_topic_definition_hash (struct ddsi_topic_definition *tpd)

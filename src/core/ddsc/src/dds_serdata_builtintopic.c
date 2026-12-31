@@ -56,7 +56,11 @@ static struct ddsi_serdata *fix_serdata_builtin(struct ddsi_serdata_builtintopic
   assert (kind != DSBT_TOPIC);
 #endif
   if (kind == DSBT_TOPIC)
-    d->c.hash = (* (uint32_t *) d->key.raw) ^ basehash;
+  {
+    uint32_t hash;
+    memcpy (&hash, d->key.raw, sizeof (hash));
+    d->c.hash = hash ^ basehash;
+  }
   else
     d->c.hash = hash_guid (&d->key.guid) ^ basehash;
   return &d->c;

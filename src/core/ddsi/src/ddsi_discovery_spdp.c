@@ -667,7 +667,7 @@ void ddsi_handle_spdp (const struct ddsi_receiver_state *rst, const struct ddsi_
     enum handle_spdp_result interesting = HSR_NOT_INTERESTING;
     if (memcmp (&decoded_data.participant_guid.prefix, &rst->src_guid_prefix, sizeof (rst->src_guid_prefix)) != 0)
     {
-      GVTRACE ("SPDP ST%x "PGUIDFMT": mismatch with RTPS source "PGUIDPREFIXFMT, serdata->statusinfo, PGUID (decoded_data.participant_guid), PGUIDPREFIX(rst->src_guid_prefix));
+      GVTRACE ("SPDP ST%"PRIx32" "PGUIDFMT": mismatch with RTPS source "PGUIDPREFIXFMT, serdata->statusinfo, PGUID (decoded_data.participant_guid), PGUIDPREFIX(rst->src_guid_prefix));
     }
     else
     {

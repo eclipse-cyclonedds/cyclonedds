@@ -15,6 +15,7 @@
 #include <semphr.h>
 #include <task.h>
 #include <stddef.h>
+#include <sys/types.h> /* ssize_t */
 
 #include "dds/ddsrt/atomics.h"
 

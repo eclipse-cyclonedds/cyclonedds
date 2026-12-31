@@ -881,6 +881,8 @@ static dds_return_t ddsi_tcp_conn_write (struct ddsi_tran_conn * base, const dds
   set_msghdr_iov (&msg, (ddsrt_iovec_t *) msgfrags->iov, msgfrags->niov);
 #if DDSRT_MSGHDR_FLAGS
   msg.msg_flags = (int) flags;
+#else
+  (void) flags;
 #endif
 
   dds_return_t rc = DDS_RETCODE_OK;
