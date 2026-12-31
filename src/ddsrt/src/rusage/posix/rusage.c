@@ -204,15 +204,20 @@ ddsrt_getrusage_anythread (
       close(fd);
       return DDS_RETCODE_ERROR;
   }
+  close(fd);
   if (status.tid != tid) {
     /* Requested thread has terminated, devctl() returned info for a different thread */
-    close(fd);
     return DDS_RETCODE_NOT_FOUND;
   }
 
   /* only combined system + user cpu time is available */
   usage->utime = status.sutime;
   usage->stime = 0;
+  /* RSS is per-process, the others are not supported */
+  usage->maxrss = 0;
+  usage->idrss = 0;
+  usage->nvcsw = 0;
+  usage->nivcsw = 0;
   return DDS_RETCODE_OK;
 }
 
@@ -279,7 +284,11 @@ ddsrt_getrusage (enum ddsrt_getrusage_who who, ddsrt_rusage_t *usage)
     usage->stime = info.stime;
     return DDS_RETCODE_OK;
   } else if (who == DDSRT_RUSAGE_THREAD) {
-    return ddsrt_getrusage_anythread(gettid(), usage);
+    /* ddsrt_getrusage_anythread doesn't provide the RSS of the process */
+    const size_t maxrss = usage->maxrss;
+    const dds_return_t ret = ddsrt_getrusage_anythread(gettid(), usage);
+    usage->maxrss = maxrss;
+    return ret;
   } else {
     return DDS_RETCODE_UNSUPPORTED;
   }
