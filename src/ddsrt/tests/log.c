@@ -180,6 +180,8 @@ CU_Test(dds_log, only_log_file, .init=setup, .fini=teardown)
   /* No trace categories are enabled by default, verify trace callback was
      not invoked. */
   CU_ASSERT_EQ (cnt, 0);
+#else
+  CU_PASS("fmemopen is not supported");
 #endif
 }
 
@@ -208,6 +210,8 @@ CU_Test(dds_log, same_file, .init=setup, .fini=teardown)
   assert(ptr);
   ptr = strstr(ptr + 1, "foobar\n");
   CU_ASSERT_EQ (ptr, NULL);
+#else
+  CU_PASS("fmemopen is not supported");
 #endif
 }
 
@@ -225,6 +229,8 @@ CU_Test(dds_log, same_sink_function, .fini=reset)
   DDS_ERROR("foo%s\n", "bar");
   CU_ASSERT_EQ (log_cnt, 1);
   CU_ASSERT_EQ (trace_cnt, 1);
+#else
+  CU_PASS("fmemopen is not supported");
 #endif
 }
 
@@ -238,6 +244,8 @@ CU_Test(dds_log, exact_same_sink, .fini=reset)
   dds_set_trace_sink(&count, &cnt);
   DDS_ERROR("foo%s\n", "bar");
   CU_ASSERT_EQ (cnt, 1);
+#else
+  CU_PASS("fmemopen is not supported");
 #endif
 }
 
@@ -299,6 +307,8 @@ CU_Test(dds_log, no_sink, .init=setup, .fini=teardown)
   buf[cnt[1]] = '\0';
   ptr = strstr(buf, "foobaz\n");
   CU_ASSERT_NEQ_FATAL (ptr, NULL);
+#else
+  CU_PASS("fmemopen is not supported");
 #endif
 }
 
@@ -319,6 +329,8 @@ CU_Test(dds_log, newline_terminates, .fini=reset)
   CU_ASSERT_NEQ_FATAL (msg, NULL);
   CU_ASSERT_STREQ (msg, "foobarbaz\n");
   ddsrt_free(msg);
+#else
+  CU_PASS("fmemopen is not supported");
 #endif
 }
 
@@ -335,6 +347,8 @@ CU_Test(dds_log, disabled_categories_discarded, .fini=reset)
   CU_ASSERT_NEQ_FATAL (msg, NULL);
   CU_ASSERT_STREQ (msg, "foobar\n");
   ddsrt_free(msg);
+#else
+  CU_PASS("fmemopen is not supported");
 #endif
 }
 
@@ -411,6 +425,8 @@ CU_Test(dds_log, synchronous_sink_changes, .fini=reset)
 
   ddsrt_cond_destroy(&cond);
   ddsrt_mutex_destroy(&mutex);
+#else
+  CU_PASS("fmemopen is not supported");
 #endif
 }
 
