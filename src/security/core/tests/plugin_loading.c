@@ -296,6 +296,7 @@ CU_Test(ddssec_security_plugin_loading, no_library_in_path, .init = ddsrt_init, 
       "Could not load Authentication library: The specified module could not be found.*",
       "Could not load Authentication plugin*",
       "Could not load security*",
+      "Could not load Authentication library: Cannot open *", /* FreeBSD */
       NULL};
 
   const char *sec_config =
@@ -333,7 +334,7 @@ CU_Test(ddssec_security_plugin_loading, no_library_in_path, .init = ddsrt_init, 
   dds_delete(domain);
   reset_logger();
 
-  CU_ASSERT_FATAL (found == 0x19 || found == 0x1a || found == 0x1c);
+  CU_ASSERT_FATAL (found == 0x19 || found == 0x1a || found == 0x1c || found == 0x38);
 }
 
 CU_Test(ddssec_security_plugin_loading, init_error, .init = ddsrt_init, .fini = ddsrt_fini)
