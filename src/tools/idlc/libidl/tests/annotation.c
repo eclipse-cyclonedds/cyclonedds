@@ -1670,3 +1670,22 @@ CU_Test(idl_annotation, idl_is_string_fix)
 
   idl_delete_pstate(pstate);
 }
+
+CU_Test(idl_annotation, case_sensitive_name)
+{
+  /* the annotation differing only in case is declared first */
+  static const char str[] =
+    "@annotation A { boolean v default TRUE; };\n"
+    "@annotation a { long w default 1; };\n"
+    "@a(w=2) struct s { long x; };\n";
+
+  idl_pstate_t *pstate = NULL;
+  CU_ASSERT_EQ_FATAL (idl_create_pstate(IDL_FLAG_ANNOTATIONS|IDL_FLAG_CASE_SENSITIVE, NULL, &pstate), IDL_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (idl_parse_string(pstate, str), IDL_RETCODE_OK);
+  const idl_node_t *node = pstate->root;
+  while (node && !idl_is_struct(node))
+    node = idl_next(node);
+  CU_ASSERT_NEQ_FATAL (node, NULL);
+  CU_ASSERT_NEQ (node->annotations, NULL);
+  idl_delete_pstate(pstate);
+}
