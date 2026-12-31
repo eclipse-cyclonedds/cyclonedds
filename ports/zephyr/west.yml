@@ -1,0 +1,13 @@
+# West manifest to build the examples as a standalone Zephyr application
+manifest:
+  self:
+    path: cyclonedds
+  projects:
+    - name: zephyr
+      url: https://github.com/zephyrproject-rtos/zephyr
+      revision: v3.6.0
+      import:
+        name-allowlist:
+          - cmsis
+          - cmsis_6
+          - hal_nxp
