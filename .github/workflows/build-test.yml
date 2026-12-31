@@ -237,7 +237,7 @@ jobs:
           cmake --build build --parallel 4
 
   zephyr:
-    name: Build ${{ matrix.name }}
+    name: ${{ matrix.testing && 'B&T' || 'Build' }} ${{ matrix.name }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
@@ -253,6 +253,24 @@ jobs:
           - name: 'Zephyr 4.5 (Deb, Cortex-R52)'
             version: v4.5.1
             board: s32z2xxdc2/s32z270/rtu0
+          - name: 'Zephyr 3.6 (Deb, QEMU x86)'
+            version: v3.6.0
+            board: qemu_x86
+            toolchain: x86_64-zephyr-elf
+            build_args: -DBUILD_TESTS=1 -DEXTRA_CONF_FILE=tests.conf
+            testing: true
+          - name: 'Zephyr 3.7 LTS (Deb, QEMU x86)'
+            version: v3.7.2
+            board: qemu_x86
+            toolchain: x86_64-zephyr-elf
+            build_args: -DBUILD_TESTS=1 -DEXTRA_CONF_FILE=tests.conf
+            testing: true
+          - name: 'Zephyr 4.5 (Deb, QEMU x86)'
+            version: v4.5.1
+            board: qemu_x86
+            toolchain: x86_64-zephyr-elf
+            build_args: -DBUILD_TESTS=1 -DEXTRA_CONF_FILE=tests.conf
+            testing: true
     steps:
       - name: Checkout
         uses: actions/checkout@v6.0.2
@@ -270,7 +288,7 @@ jobs:
         with:
           app-path: cyclonedds
           manifest-file-name: ports/zephyr/west.yml
-          toolchains: arm-zephyr-eabi
+          toolchains: ${{ matrix.toolchain || 'arm-zephyr-eabi' }}
           enable-ccache: false
       - name: Build IDL compiler and generate example sources
         run: |
@@ -280,7 +298,19 @@ jobs:
           IDLC="$GITHUB_WORKSPACE/host/install/bin/idlc" ./copy_examples.sh
       - name: Build
         working-directory: cyclonedds/ports/zephyr
-        run: west build -b ${{ matrix.board }} . -- -DBUILD_ROUNDTRIP_PING=1
+        run: |
+          export PATH="$GITHUB_WORKSPACE/host/install/bin:$PATH"
+          west build -b ${{ matrix.board }} . -- ${{ matrix.build_args || '-DBUILD_ROUNDTRIP_PING=1' }}
+      - name: Run tests in QEMU
+        if: matrix.testing
+        working-directory: cyclonedds/ports/zephyr
+        timeout-minutes: 5
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-x86
+          # The exit code of QEMU is never 0
+          west build -t run | tee qemu.log || true
+          grep -q 'PROJECT EXECUTION SUCCESSFUL' qemu.log
 
   report:
     name: Coverage report

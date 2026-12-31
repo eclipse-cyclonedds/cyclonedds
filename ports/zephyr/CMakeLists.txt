@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.25.0)
 
 # Uncomment for (gdbserver) debugging
-if(BOARD MATCHES "qemu_.*")
+if(BOARD MATCHES "qemu_.*" AND NOT BUILD_TESTS)
   list(APPEND QEMU_EXTRA_FLAGS -serial tcp:127.0.0.1:5678,server)
 endif()
 
@@ -19,6 +19,7 @@ set(BUILD_THROUGHPUT_PUB 0 CACHE BOOL "Build the CycloneDDS Throughput Publisher
 set(BUILD_THROUGHPUT_SUB 0 CACHE BOOL "Build the CycloneDDS Throughput Subscriber example")
 set(BUILD_HELLOWORLD_PUB 0 CACHE BOOL "Build the CycloneDDS Hello World Publisher example")
 set(BUILD_HELLOWORLD_SUB 0 CACHE BOOL "Build the CycloneDDS Hello World Subscriber example")
+set(BUILD_TESTS 0 CACHE BOOL "Build a selection of the CycloneDDS tests")
 
 function(GENERATE_CDDS_CONF XML_FILE OUTPUT_FILE)
   message("Generate static CycloneDDS config (${XML_FILE} -> ${OUTPUT_FILE})")
@@ -58,6 +59,10 @@ zephyr_get_compile_options_for_lang_as_String(C ext_opts)
 set(CDDS_CFLAGS
     "${ext_defs} -D_POSIX_C_SOURCE=200809L ${ext_system_includes} ${ext_includes} ${ext_opts}"
 )
+
+if(BUILD_TESTS)
+  string(APPEND CDDS_CFLAGS " -DCYCLONEDDS_THREAD_COUNT=${CONFIG_POSIX_THREAD_THREADS_MAX}")
+endif()
 
 set(CDDS_LIB_DIR ${CMAKE_CURRENT_BINARY_DIR}/cyclonedds-prefix/lib)
 set(CDDS_INCLUDE_DIR ${CMAKE_CURRENT_BINARY_DIR}/cyclonedds-prefix/include)
@@ -134,4 +139,6 @@ elseif(BUILD_HELLOWORLD_PUB OR BUILD_HELLOWORLD_SUB)
     src/HelloWorldData.c
     src/HelloWorldData.h
   )
+elseif(BUILD_TESTS)
+  include(tests.cmake)
 endif()
