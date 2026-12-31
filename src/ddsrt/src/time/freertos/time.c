@@ -18,7 +18,7 @@
 dds_time_t dds_time (void)
 {
   struct timespec ts;
-#if __STDC_VERSION__ >= 201112L
+#if __STDC_VERSION__ >= 201112L && defined TIME_UTC
   timespec_get(&ts, TIME_UTC);
 #else
   (void)clock_gettime(CLOCK_REALTIME, &ts);

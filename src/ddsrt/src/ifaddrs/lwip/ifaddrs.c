@@ -54,14 +54,14 @@ sockaddr_from_ip_addr(
     memset(sockaddr, 0, sizeof(struct sockaddr_in));
     ((struct sockaddr_in *)sockaddr)->sin_len = sizeof(struct sockaddr_in);
     ((struct sockaddr_in *)sockaddr)->sin_family = AF_INET;
-    inet_addr_from_ip4addr(&((struct sockaddr_in *)sockaddr)->sin_addr, addr);
+    inet_addr_from_ip4addr(&((struct sockaddr_in *)sockaddr)->sin_addr, ip_2_ip4(addr));
 #if DDSRT_HAVE_IPV6
   } else {
     assert(IP_IS_V6(addr));
     memset(sockaddr, 0, sizeof(struct sockaddr_in6));
     ((struct sockaddr_in6 *)sockaddr)->sin6_len = sizeof(struct sockaddr_in6);
     ((struct sockaddr_in6 *)sockaddr)->sin6_family = AF_INET6;
-    inet6_addr_from_ip6addr(&((struct sockaddr_in6 *)sockaddr)->sin6_addr, addr);
+    inet6_addr_from_ip6addr(&((struct sockaddr_in6 *)sockaddr)->sin6_addr, ip_2_ip6(addr));
 #endif
   }
 }
