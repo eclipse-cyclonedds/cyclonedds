@@ -3,8 +3,13 @@
 
 mainmenu "CycloneDDS examples"
 
+config CYCLONEDDS_TESTS
+	bool "Configure for running the CycloneDDS tests"
+
+# Stacks are not reused, so all threads created by the tests together count
 config POSIX_THREAD_THREADS_MAX
 	int
+	default 128 if CYCLONEDDS_TESTS
 	default 10
 
 # Before Zephyr 3.7

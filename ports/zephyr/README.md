@@ -40,3 +40,10 @@ Alternatively, [dds_create_domain_with_rawconfig](https://cyclonedds.io/docs/cyc
 ## Zephyr versions
 CI builds the Roundtrip example for the NXP S32Z270-DC2 board with Zephyr v3.6, v3.7 (LTS) and v4.5.
 The `west.yml` manifest can be used to set up a workspace with Zephyr and the required modules, change the `revision` in it to use another version.
+
+## Tests
+A selection of the CycloneDDS tests can be run in QEMU, `idlc` must be in the `PATH`:
+```
+$ west build -b qemu_x86 . -- -DBUILD_TESTS=1 -DEXTRA_CONF_FILE=tests.conf
+$ west build -t run
+```
