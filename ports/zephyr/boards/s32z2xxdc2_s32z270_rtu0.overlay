@@ -1,0 +1,2 @@
+/* Zephyr 3.7 and later use this board name */
+#include "s32z270dc2_rtu0_r52.overlay"

@@ -19,7 +19,11 @@ The `CMakeLists.txt` is currently set up to build some of the CycloneDDS example
 
 The `copy_examples.sh` script can be used to (manually) update the code from CycloneDDS examples and run `idlc` to generate types.
 
-For example, to build Roundtrip Ping for the NXP S32Z270-DC2 board:
+For example, to build Roundtrip Ping for the NXP S32Z270-DC2 board with Zephyr v3.7 or later:
+```
+$ west build -b s32z2xxdc2/s32z270/rtu0 . -- -DBUILD_ROUNDTRIP_PING=1
+```
+With Zephyr v3.6 the board has a different name:
 ```
 $ west build -b s32z270dc2_rtu0_r52 . -- -DBUILD_ROUNDTRIP_PING=1
 ```
@@ -27,7 +31,6 @@ To build for qemu_x86, with ethernet support:
 ```
 $ west build -b qemu_x86 . -- -DOVERLAY_CONFIG=overlay-e1000.conf -DBUILD_ROUNDTRIP_PING=1
 ```
-:warning: In the current Zephyr v3.7.0 (draft) branch, board naming has been refactored and you should use `s32z2xxdc2/s32z270/rtu0`.
 
 Command-line parameters for the example can be modified in `src/rountrip_main.c`
 
@@ -35,5 +38,5 @@ The CycloneDDS configuration in `config.xml` is automatically converted to a cha
 Alternatively, [dds_create_domain_with_rawconfig](https://cyclonedds.io/docs/cyclonedds/latest/api/domain.html?#c.dds_create_domain_with_rawconfig) can be used without XML configuration data.
 
 ## Zephyr versions
-At the time of writing, CycloneDDS has been tested on Zephyr [v3.6.0](https://github.com/zephyrproject-rtos/zephyr/releases/tag/v3.6.0)
-To use CycloneDDS with the current (draft) V3.7.0 release, please replace `src/ddsrt/src/ifaddrs/zephyr/ifaddrs.c` with `ifaddrs-v3.7pre.c` which is compatible with the updated (IPv4) Networking APIs in Zephyr (though this code is in flux so YMMV).
+CI builds the Roundtrip example for the NXP S32Z270-DC2 board with Zephyr v3.6, v3.7 (LTS) and v4.5.
+The `west.yml` manifest can be used to set up a workspace with Zephyr and the required modules, change the `revision` in it to use another version.

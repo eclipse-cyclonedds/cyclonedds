@@ -8,13 +8,15 @@
 
 int ddsperf_main(int argc, char **argv);
 
-char **environ = (char*[]) {
+extern char **environ;
+static char *cdds_environ[] = {
   (char*)&cdds_xml_config,
   NULL
 };
 
 int main(void)
 {
+    environ = cdds_environ;
     printf("CycloneDDS DDSPerf (%s)\n", CONFIG_BOARD);
 #if BUILD_DDSPERF_PING
     char *args[] = { "ddsperf", "ping" };

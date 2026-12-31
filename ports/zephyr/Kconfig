@@ -1,0 +1,29 @@
+# Defaults for options that were renamed or added between the supported Zephyr versions, options
+# that the used version does not know have no effect. All can be overridden in prj.conf.
+
+mainmenu "CycloneDDS examples"
+
+config POSIX_THREAD_THREADS_MAX
+	int
+	default 10
+
+# Before Zephyr 3.7
+config MAX_PTHREAD_COUNT
+	int
+	default POSIX_THREAD_THREADS_MAX
+
+config ZVFS_POLL_MAX
+	int
+	default 6
+
+# Before Zephyr 4.0
+config NET_SOCKETS_POLL_MAX
+	int
+	default ZVFS_POLL_MAX
+
+# Required for the constructors in ddsrt since Zephyr 3.7
+config STATIC_INIT_GNU
+	bool
+	default y
+
+source "Kconfig.zephyr"
