@@ -671,7 +671,8 @@ eval_float_expr(
     return eval_binary_float_expr(pstate, expr, type, valp);
   } else if (idl_mask(expr) & IDL_UNARY_OPERATOR) {
     return eval_unary_float_expr(pstate, expr, type, valp);
-  } else if (idl_mask(expr) & (IDL_LITERAL|IDL_FLOATING_PT_TYPE)) {
+  } else if ((idl_mask(expr) & IDL_LITERAL) &&
+             (idl_type(expr) == IDL_OCTET || (idl_type(expr) & (IDL_INTEGER_TYPE|IDL_FLOATING_PT_TYPE)))) {
     *valp = floatval(expr);
     return IDL_RETCODE_OK;
   }
@@ -809,6 +810,11 @@ idl_evaluate(
       idl_error(pstate, idl_location(const_expr), fmt, constr, "string");
       return IDL_RETCODE_ILLEGAL_EXPRESSION;
     }
+  } else if (implicit != IDL_WCHAR && implicit != IDL_WSTRING) {
+    // no value can be given for this type, don't silently use zero. Wide characters
+    // and strings have no literals yet, rejecting them would break existing IDL
+    idl_error(pstate, idl_location(const_expr), "Cannot evaluate %s for this type", idl_construct(const_expr));
+    return IDL_RETCODE_ILLEGAL_EXPRESSION;
   }
 
   if ((ret = idl_create_literal(pstate, idl_location(const_expr), implicit, nodep)))

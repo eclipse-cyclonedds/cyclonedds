@@ -188,6 +188,67 @@ CU_Test(idl_annotation, idl_default)
 
 }
 
+CU_Test(idl_annotation, default_typedef)
+{
+  static const struct {
+    const char *str;
+    idl_type_t type;
+  } values[] = {
+    {"typedef long T; struct s { @default(5) T m; };", IDL_LONG},
+    {"typedef long T; typedef T U; struct s { @default(5) U m; };", IDL_LONG},
+    {"typedef boolean T; struct s { @default(true) T m; };", IDL_BOOL},
+    {"typedef char T; struct s { @default('a') T m; };", IDL_CHAR},
+    {"typedef string T; struct s { @default(\"abc\") T m; };", IDL_STRING},
+    {"typedef double T; struct s { @default(5) T m; };", IDL_DOUBLE},
+  };
+  for (size_t i = 0; i < sizeof(values)/sizeof(values[0]); i++) {
+    idl_pstate_t *pstate = NULL;
+    CU_ASSERT_EQ_FATAL (parse_string(IDL_FLAG_ANNOTATIONS, values[i].str, &pstate), IDL_RETCODE_OK);
+    const idl_node_t *n = pstate->root;
+    while (n->next) n = n->next;
+    const idl_literal_t *def = idl_default_value(((const idl_struct_t *)n)->members);
+    CU_ASSERT_EQ_FATAL (idl_type(def), values[i].type);
+    switch (values[i].type) {
+      case IDL_LONG: CU_ASSERT_EQ (def->value.int32, 5); break;
+      case IDL_BOOL: CU_ASSERT (def->value.bln); break;
+      case IDL_CHAR: CU_ASSERT_EQ (def->value.chr, 'a'); break;
+      case IDL_STRING: CU_ASSERT_STREQ (def->value.str, "abc"); break;
+      default: CU_ASSERT_EQ (def->value.dbl, 5.0); break;
+    }
+    idl_delete_pstate(pstate);
+  }
+
+  static const char * const accepted[] = {
+    "typedef long T; @annotation A { T v default 5; }; @A struct s { long x; };",
+    "typedef long T; @annotation A { T v; }; @A(5) struct s { long x; };",
+    "enum e { e_0, e_1 }; typedef e T; @annotation A { T v default e_1; }; @A(e_0) struct s { long x; };",
+    // no wide literals yet, but these have always been accepted
+    "struct s { @default(\"x\") wstring m; };",
+    "typedef wchar T; struct s { @default('x') T m; };",
+    "union u switch(wchar) { case 0: long x; }; struct s { long x; };"
+  };
+  for (size_t i = 0; i < sizeof(accepted)/sizeof(accepted[0]); i++) {
+    idl_pstate_t *pstate = NULL;
+    CU_ASSERT_EQ (parse_string(IDL_FLAG_ANNOTATIONS | IDL_FLAG_EXTENDED_DATA_TYPES, accepted[i], &pstate), IDL_RETCODE_OK);
+    idl_delete_pstate(pstate);
+  }
+
+  static const char * const rejected[] = {
+    "typedef long T; struct s { @default(\"abc\") T m; };",
+    "typedef long T[2]; struct s { @default(5) T m; };",
+    "typedef long T; @annotation A { T v; }; @A(\"abc\") struct s { long x; };",
+    "const double d = 'a';",
+    "const double d = true;",
+    "const double d = \"abc\";",
+    "struct s { @default('a') double m; };"
+  };
+  for (size_t i = 0; i < sizeof(rejected)/sizeof(rejected[0]); i++) {
+    idl_pstate_t *pstate = NULL;
+    CU_ASSERT_EQ (parse_string(IDL_FLAG_ANNOTATIONS, rejected[i], &pstate), IDL_RETCODE_ILLEGAL_EXPRESSION);
+    idl_delete_pstate(pstate);
+  }
+}
+
 typedef struct enum_default_test {
   const char *str;
   idl_retcode_t ret;
