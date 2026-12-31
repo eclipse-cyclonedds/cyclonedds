@@ -237,9 +237,15 @@ jobs:
           cmake --build build --parallel 4
 
   freertos:
-    name: B&T FreeRTOS 11.3 LTS + lwIP (Deb, QEMU Cortex-M7)
+    name: B&T ${{ matrix.name }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: 'FreeRTOS 11.3 LTS + lwIP (Deb, QEMU Cortex-M7)'
+            version: V11.3.1
     env:
       FREERTOS_DIR: ${{ github.workspace }}/freertos
       LWIP_DIR: ${{ github.workspace }}/lwip
@@ -250,7 +256,7 @@ jobs:
         uses: actions/checkout@v6.0.2
         with:
           repository: FreeRTOS/FreeRTOS-Kernel
-          ref: V11.3.1
+          ref: ${{ matrix.version }}
           path: freertos
       - name: Checkout lwIP
         uses: actions/checkout@v6.0.2
