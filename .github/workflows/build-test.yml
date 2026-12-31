@@ -146,7 +146,6 @@ jobs:
             build_type: Release
             ssl: 'off'
             idlc_xtests: 'off'
-            werror: 'off' # existing warnings in the Windows code
             cc: gcc
             generator: Ninja
           - name: 'Ub 24.04 Static (Rel, Iceoryx, x86_64)'
@@ -176,7 +175,6 @@ jobs:
       ICEORYX2: ${{ matrix.iceoryx2 }}
       TESTING: ${{ matrix.testing }}
       IDLC_XTESTS: ${{ matrix.idlc_xtests }}
-      WERROR: ${{ matrix.werror }}
       # Run the tests with the expensive internal checks enabled, except on
       # macOS: Local Network Privacy in macOS 15 blocks the runner's processes
       # from multicasting on the LAN interface, which breaks discovery in the
@@ -218,9 +216,7 @@ jobs:
           - name: 'Windows MinGW-w64 (Rel, x86_64)'
             image: ubuntu-24.04
             packages: gcc-mingw-w64-x86-64
-            cmake_args: >-
-              -DCMAKE_TOOLCHAIN_FILE=ports/mingw-w64/mingw-w64-x86_64.cmake
-              -DWERROR=off
+            cmake_args: -DCMAKE_TOOLCHAIN_FILE=ports/mingw-w64/mingw-w64-x86_64.cmake
     steps:
       - name: Checkout
         uses: actions/checkout@v6.0.2

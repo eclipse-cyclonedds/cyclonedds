@@ -41,6 +41,11 @@
 #include "ddsi__mcgroup.h"
 #include "ddsi__pcap.h"
 
+#ifdef __MINGW32__
+// The CMSG macros in the MinGW headers cause sign conversion warnings
+#pragma GCC diagnostic ignored "-Wsign-conversion"
+#endif
+
 // Make sure that the size of the index that can be stored in a cover_info_t fits in the UDP multicast address range
 #define UDP_MC_ADDRESS_PREFIX_BITS 4
 DDSRT_STATIC_ASSERT (DDSI_LOCATOR_UDPv4MCGEN_INDEX_MASK_BITS <= 32 - UDP_MC_ADDRESS_PREFIX_BITS);

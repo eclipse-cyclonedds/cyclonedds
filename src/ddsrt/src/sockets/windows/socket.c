@@ -540,13 +540,13 @@ ddsrt_recv(
   int flags,
   size_t *rcvd)
 {
-  size_t n;
+  int n;
 
   assert(len < INT_MAX);
 
   if ((n = recv(sock, (char *)buf, (int)len, flags)) != SOCKET_ERROR) {
     assert (n >= 0);
-    *rcvd = n;
+    *rcvd = (size_t)n;
     return DDS_RETCODE_OK;
   }
 
@@ -582,10 +582,11 @@ ddsrt_recvmsg_wsarecvmsg(
   };
   DWORD n;
   int err;
+  (void) flags;
   if (sockext->wsarecvmsg (sockext->sock, &wsamsg, &n, NULL, 0) == 0 || (err = WSAGetLastError()) == WSAEMSGSIZE)
   {
     // WSAEMSGSIZE is not an error for us: we look at (msg_flags & MSG_TRUNC)
-    msg->msg_flags = wsamsg.dwFlags;
+    msg->msg_flags = (int) wsamsg.dwFlags;
     msg->msg_controllen = wsamsg.Control.len;
     *rcvd = n;
     return DDS_RETCODE_OK;
@@ -614,7 +615,7 @@ ddsrt_recvmsg_recvfrom(
           msg->msg_name,
           &msg->msg_namelen);
   msg->msg_controllen = 0;
-  *rcvd = n;
+  *rcvd = (size_t)n;
   if (n != SOCKET_ERROR)
     return DDS_RETCODE_OK;
 
@@ -705,7 +706,7 @@ ddsrt_send(
   if ((n = send(sock, buf, (int)len, flags)) != SOCKET_ERROR) {
     assert (n >= 0);
     if (sent)
-      *sent = n;
+      *sent = (size_t)n;
     return DDS_RETCODE_OK;
   }
 

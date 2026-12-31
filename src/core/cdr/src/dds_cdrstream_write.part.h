@@ -111,11 +111,12 @@ static bool dds_stream_write_bwstringBO (RESTRICT_OSTREAM_T *os, const struct dd
   for (uint32_t i = 0; val[i] != L'\0'; i++)
   {
     assert (di < n);
-    if ((uint32_t) val[i] < 0x10000)
-      dst[di++] = to_BO2u ((uint16_t) val[i]);
+    const uint32_t c = (uint32_t) val[i];
+    if (c < 0x10000)
+      dst[di++] = to_BO2u ((uint16_t) c);
     else
     {
-      const uint32_t u = (uint32_t) val[i] - 0x10000;
+      const uint32_t u = c - 0x10000;
       const uint16_t w1 = (uint16_t) (0xd800 + ((u >> 10) & 0x3ff));
       const uint16_t w2 = (uint16_t) (0xdc00 + (u & 0x3ff));
       dst[di++] = to_BO2u (w1);
@@ -156,12 +157,13 @@ static bool dds_stream_write_wstringBO (RESTRICT_OSTREAM_T *os, const struct dds
 ddsrt_attribute_warn_unused_result
 static bool dds_stream_write_wcharBO (RESTRICT_OSTREAM_T *os, const struct dds_cdrstream_allocator *allocator, const wchar_t val)
 {
+  const uint32_t c = (uint32_t) val;
   // surrogates are forbidden
-  if ((uint32_t) val >= 0xd800 && (uint32_t) val < 0xe000)
+  if (c >= 0xd800 && c < 0xe000)
     return write_error_bool ();
-  else if ((uint32_t) val > 0xffff) // out-of-range
+  else if (c > 0xffff) // out-of-range
     return write_error_bool ();
-  dds_os_put2BO (os, allocator, (uint16_t) val);
+  dds_os_put2BO (os, allocator, (uint16_t) c);
   return true;
 }
 

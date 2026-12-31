@@ -43,6 +43,11 @@
 #include "ddsi__eth.h"
 #include "ddsi__fakenet.h"
 
+#ifdef __MINGW32__
+// The CMSG macros in the MinGW headers cause sign conversion warnings
+#pragma GCC diagnostic ignored "-Wsign-conversion"
+#endif
+
 static const char fakenet_default_topology[] =
   "<FakeNetwork>"
   "  <Host name=\"host0\">"
@@ -134,9 +139,9 @@ static void fakenet_lock_init (void)
   ddsrt_once (&fakenet_once, fakenet_init_once);
 }
 
-static socklen_t fakenet_sockaddr_size (const struct sockaddr *addr)
+static size_t fakenet_sockaddr_size (const struct sockaddr *addr)
 {
-  return ddsrt_sockaddr_get_size (addr);
+  return (size_t) ddsrt_sockaddr_get_size (addr);
 }
 
 static uint16_t sockaddr_port (const struct sockaddr *addr)
@@ -304,7 +309,8 @@ static void drain_wake_handle (ddsrt_socket_t handle)
 {
   char b;
   size_t n;
-  (void) ddsrt_recv (handle, &b, 1, 0, &n);
+  dds_return_t rc = ddsrt_recv (handle, &b, 1, 0, &n);
+  (void) rc;
 }
 #endif
 
@@ -1108,10 +1114,10 @@ dds_return_t ddsi_fakenet_getsockname (ddsrt_socket_t sock, struct sockaddr *add
     ddsrt_mutex_unlock (&fakenet_lock);
     return DDS_RETCODE_BAD_PARAMETER;
   }
-  const socklen_t sz = s->bound ? fakenet_sockaddr_size ((const struct sockaddr *) &s->addr) : (socklen_t) sizeof (struct sockaddr_in);
-  if (*addrlen >= sz)
+  const size_t sz = s->bound ? fakenet_sockaddr_size ((const struct sockaddr *) &s->addr) : sizeof (struct sockaddr_in);
+  if (*addrlen >= (socklen_t) sz)
     memcpy (addr, s->bound ? (const void *) &s->addr : &(struct sockaddr_in){ .sin_family = AF_INET }, sz);
-  *addrlen = sz;
+  *addrlen = (socklen_t) sz;
   ddsrt_mutex_unlock (&fakenet_lock);
   return DDS_RETCODE_OK;
 }
@@ -1156,6 +1162,7 @@ static void set_recvmsg_control (const struct fake_socket *s, const struct fake_
   if (msg->msg_control == NULL)
     return;
   const size_t controllen = msg->msg_controllen;
+  (void) controllen;
   msg->msg_controllen = 0;
 #if defined (_WIN32) && !defined (CMSG_DATA) && defined (WSA_CMSG_DATA)
 #define CMSG_DATA WSA_CMSG_DATA
@@ -1183,7 +1190,7 @@ static void set_recvmsg_control (const struct fake_socket *s, const struct fake_
   cmsg->cmsg_type = IP_PKTINFO;
   struct in_pktinfo *pktinfo = (struct in_pktinfo *) CMSG_DATA (cmsg);
   memset (pktinfo, 0, sizeof (*pktinfo));
-#ifdef __APPLE__
+#if defined __APPLE__ || defined _WIN32
   pktinfo->ipi_ifindex = (unsigned int) p->if_index;
 #else
   pktinfo->ipi_ifindex = (int) p->if_index;
@@ -1323,10 +1330,10 @@ dds_return_t ddsi_fakenet_recvmsg (const ddsrt_socket_ext_t *sockext, ddsrt_msgh
   if (s->queue_head == NULL)
     s->queue_tail = NULL;
 
-  if (msg->msg_name && msg->msg_namelen >= fakenet_sockaddr_size ((const struct sockaddr *) &p->src))
+  if (msg->msg_name && msg->msg_namelen >= (socklen_t) fakenet_sockaddr_size ((const struct sockaddr *) &p->src))
     memcpy (msg->msg_name, &p->src, fakenet_sockaddr_size ((const struct sockaddr *) &p->src));
   if (msg->msg_name)
-    msg->msg_namelen = fakenet_sockaddr_size ((const struct sockaddr *) &p->src);
+    msg->msg_namelen = (socklen_t) fakenet_sockaddr_size ((const struct sockaddr *) &p->src);
   copy_packet_to_iov (p, msg, rcvd);
   set_recvmsg_control (s, p, msg);
 #if DDSRT_MSGHDR_FLAGS
@@ -1354,7 +1361,7 @@ dds_return_t ddsi_fakenet_getsockopt (ddsrt_socket_t sock, int32_t level, int32_
     return DDS_RETCODE_BAD_PARAMETER;
   if (level == SOL_SOCKET && (optname == SO_RCVBUF || optname == SO_SNDBUF))
   {
-    if (*optlen < sizeof (uint32_t))
+    if (*optlen < (socklen_t) sizeof (uint32_t))
       return DDS_RETCODE_BAD_PARAMETER;
     *((uint32_t *) optval) = 1048576;
     *optlen = sizeof (uint32_t);
