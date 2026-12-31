@@ -20,7 +20,7 @@ int helloworld_sub(int argc, char **argv);
 /* Boards on which the DDS interface has to be selected explicitly. */
 #if defined(CONFIG_BOARD_QEMU_X86)
 #define CDDS_NETIF "eth0"
-#elif defined(CONFIG_BOARD_S32Z270DC2_RTU0_R52)
+#elif defined(CONFIG_BOARD_S32Z270DC2_RTU0_R52) || defined(CONFIG_BOARD_S32Z2XXDC2)
 #define CDDS_NETIF "ethernet@74b00000"
 #endif
 

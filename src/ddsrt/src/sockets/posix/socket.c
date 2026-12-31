@@ -320,6 +320,14 @@ ddsrt_setsockopt(
      taken from the routing table instead, so just report success. */
   if (optname == IP_MULTICAST_IF)
     return DDS_RETCODE_OK;
+#if defined(DDSRT_ZEPHYR_IGNORE_MULTICAST_OPTIONS)
+  if (optname == IP_MULTICAST_LOOP)
+    return DDS_RETCODE_OK;
+#if DDSRT_HAVE_IPV6
+  if (optname == IPV6_MULTICAST_IF || optname == IPV6_MULTICAST_LOOP)
+    return DDS_RETCODE_OK;
+#endif
+#endif
 #endif
 
   if (setsockopt(sock, level, optname, optval, optlen) == 0)

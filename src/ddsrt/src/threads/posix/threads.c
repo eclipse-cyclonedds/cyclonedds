@@ -77,6 +77,17 @@ typedef struct {
 #define MAXTHREADNAMESIZE (CONFIG_THREAD_MAX_NAME_LEN - 1)
 #endif /* __APPLE__ */
 
+#if defined(__ZEPHYR__)
+#if __has_include(<zephyr/version.h>)
+#include <zephyr/version.h>
+#else
+#include <version.h>
+#endif
+#if ZEPHYR_VERSION_CODE < ZEPHYR_VERSION(3, 7, 0)
+#define NO_EXPLICIT_SCHED 1
+#endif
+#endif
+
 #if defined(__ZEPHYR__) && !defined(CONFIG_FILE_SYSTEM)
 int _open(const char *name, int mode);
 int _open(const char *name, int mode) { return -1; }
@@ -410,11 +421,13 @@ ddsrt_thread_create (
       goto err;
     }
 
+#if !defined(NO_EXPLICIT_SCHED)
     if ((result = pthread_attr_setinheritsched (&pattr, PTHREAD_EXPLICIT_SCHED)) != 0)
     {
       DDS_ERROR("ddsrt_thread_create(%s): pthread_attr_setinheritsched(EXPLICIT) failed with error %d\n", name, result);
       goto err;
     }
+#endif
   }
 
   if (tattr.schedAffinityN > 0)

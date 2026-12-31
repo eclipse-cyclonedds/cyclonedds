@@ -59,10 +59,10 @@ typedef struct ddsrt_socket_ext {
 # define INADDR_LOOPBACK 0x7f000001 /* 127.0.0.1 */
 # define IN_MULTICAST(a) ((((long int) (a)) & 0xf0000000) == 0xe0000000)
 
-/* Ignored socket options, newer Zephyr versions define these */
+/* Zephyr 3.x does not support these socket options, they are ignored */
 #ifndef IP_MULTICAST_IF
+# define DDSRT_ZEPHYR_IGNORE_MULTICAST_OPTIONS 1
 # define IP_MULTICAST_IF    32
-# define IP_MULTICAST_TTL   33
 # define IP_MULTICAST_LOOP  34
 #endif
 
@@ -83,8 +83,8 @@ typedef struct ddsrt_socket_ext {
 
 /* socket options */
 #ifndef IPV6_JOIN_GROUP
-# define IPV6_JOIN_GROUP        91
-# define IPV6_LEAVE_GROUP       92
+# define IPV6_JOIN_GROUP        IPV6_ADD_MEMBERSHIP
+# define IPV6_LEAVE_GROUP       IPV6_DROP_MEMBERSHIP
 # define IPV6_MULTICAST_IF      95
 # define IPV6_MULTICAST_LOOP    96
 #endif
