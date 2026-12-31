@@ -200,7 +200,7 @@ jobs:
         uses: actions/checkout@v6.0.2
       - name: Build
         run: |
-          cmake -B build -DCMAKE_BUILD_TYPE=Release -DENABLE_SSL=off ${{ matrix.cmake_args }}
+          cmake -B build -DCMAKE_BUILD_TYPE=Release -DENABLE_SSL=off -DWERROR=on ${{ matrix.cmake_args }}
           cmake --build build --parallel 4
 
   report:
