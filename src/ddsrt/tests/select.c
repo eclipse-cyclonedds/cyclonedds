@@ -191,7 +191,7 @@ static uint32_t select_timeout_routine(void *ptr)
   fprintf(stderr, "ddsrt_select returned %"PRId32"\n", rc);
 
   if (rc == DDS_RETCODE_TIMEOUT)
-    res = ((after - delay) >= (arg->delay - arg->skew));
+    res = (delay >= (arg->delay - arg->skew));
 
   return res;
 }
