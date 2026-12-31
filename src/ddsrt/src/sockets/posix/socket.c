@@ -508,7 +508,9 @@ send_error_to_retcode(int errnum)
     case ENOMEM:
       return DDS_RETCODE_OUT_OF_RESOURCES;
     case EHOSTUNREACH:
+#ifdef EHOSTDOWN
     case EHOSTDOWN:
+#endif
     case EADDRNOTAVAIL:
       return DDS_RETCODE_NO_CONNECTION;
     default:

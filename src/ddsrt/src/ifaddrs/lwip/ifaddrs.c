@@ -88,7 +88,7 @@ copyaddr(
 
   if ((ifa = ddsrt_calloc_s(1, sizeof(*ifa))) == NULL ||
       (ifa->addr = ddsrt_memdup(&sa, sa.s2_len)) == NULL ||
-      (ddsrt_asprintf(&ifa->name, "%s%d", netif->name, netif->num) == -1))
+      (ddsrt_asprintf(&ifa->name, "%.2s%d", netif->name, netif->num) == -1))
   {
     rc = DDS_RETCODE_OUT_OF_RESOURCES;
   } else {
@@ -105,7 +105,7 @@ copyaddr(
       } else {
         ip_addr_t broadaddr = IPADDR4_INIT(
           ip_2_ip4(&netif->ip_addr)->addr |
-          ip_2_ip4(&netif->netmask)->addr);
+          ~ip_2_ip4(&netif->netmask)->addr);
 
         sockaddr_from_ip_addr((struct sockaddr*)ifa->netmask, &netif->netmask);
         sockaddr_from_ip_addr((struct sockaddr*)ifa->broadaddr, &broadaddr);
