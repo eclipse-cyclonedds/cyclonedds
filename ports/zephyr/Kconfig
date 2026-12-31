@@ -21,10 +21,10 @@ config ZVFS_POLL_MAX
 	int
 	default 6
 
-# Before Zephyr 4.0
+# Before Zephyr 4.0, must not refer to ZVFS_POLL_MAX because that refers to this one up to 4.4
 config NET_SOCKETS_POLL_MAX
 	int
-	default ZVFS_POLL_MAX
+	default 6
 
 # Required for the constructors in ddsrt since Zephyr 3.7
 config STATIC_INIT_GNU
