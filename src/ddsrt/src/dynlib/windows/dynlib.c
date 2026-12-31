@@ -41,7 +41,7 @@ dds_return_t ddsrt_platform_dlopen (const char *name, bool translate, ddsrt_dynl
 
     // Attempt load DLL via paths in AddDLLDirectory.
     *handle = (ddsrt_dynlib_t) LoadLibraryEx (name, NULL, 0x1000);
-    if (handle == NULL)
+    if (*handle == NULL)
     {
       // Try regular load.
       *handle = (ddsrt_dynlib_t) LoadLibrary (name);

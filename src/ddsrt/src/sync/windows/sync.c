@@ -269,6 +269,7 @@ static BOOL WINAPI once_wrapper (PINIT_ONCE InitOnce, PVOID Parameter, PVOID *Co
 {
   once_arg_t *wrap = (once_arg_t *) Parameter;
   (void) InitOnce;
+  (void) Context;
   assert (Parameter != NULL);
   assert (Context == NULL);
   wrap->init_fn ();

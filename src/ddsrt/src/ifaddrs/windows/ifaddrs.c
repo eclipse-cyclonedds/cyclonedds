@@ -183,6 +183,7 @@ copyname(const wchar_t *wstr, char **strp)
   cnt = WideCharToMultiByte(
     CP_UTF8, WC_ERR_INVALID_CHARS, wstr, -1, str, len, NULL, NULL);
   assert(cnt == len);
+  (void)cnt;
   assert(str[len - 1] == '\0');
 
   *strp = str;

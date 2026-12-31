@@ -353,6 +353,7 @@ if(MINGW)
   add_definitions(-D_WIN32_WINNT=_WIN32_WINNT_WIN7)
   add_definitions(-DNTDDI_VERSION=NTDDI_WIN7)
   add_definitions(-D__USE_MINGW_ANSI_STDIO=1) # prefer C99 conformance
+  add_compile_options(-Wno-float-conversion) # isnan and isinf in the MinGW headers
   # Do not prefix libraries with "lib"
   set(CMAKE_SHARED_LIBRARY_PREFIX "")
   set(CMAKE_STATIC_LIBRARY_PREFIX "")
