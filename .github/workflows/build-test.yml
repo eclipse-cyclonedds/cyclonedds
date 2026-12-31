@@ -236,6 +236,52 @@ jobs:
           cmake -B build -DCMAKE_BUILD_TYPE=Release -DENABLE_SSL=off -DWERROR=on ${{ matrix.cmake_args }}
           cmake --build build --parallel 4
 
+  zephyr:
+    name: Build ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: 'Zephyr 3.6 (Deb, Cortex-R52)'
+            version: v3.6.0
+            board: s32z270dc2_rtu0_r52
+          - name: 'Zephyr 3.7 LTS (Deb, Cortex-R52)'
+            version: v3.7.2
+            board: s32z2xxdc2/s32z270/rtu0
+          - name: 'Zephyr 4.5 (Deb, Cortex-R52)'
+            version: v4.5.1
+            board: s32z2xxdc2/s32z270/rtu0
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6.0.2
+        with:
+          path: cyclonedds
+      - name: Install Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Select Zephyr version
+        run: |
+          sed -i 's/revision:.*/revision: ${{ matrix.version }}/' cyclonedds/ports/zephyr/west.yml
+      - name: Set up Zephyr
+        uses: zephyrproject-rtos/action-zephyr-setup@v1.0.17
+        with:
+          app-path: cyclonedds
+          manifest-file-name: ports/zephyr/west.yml
+          toolchains: arm-zephyr-eabi
+          enable-ccache: false
+      - name: Build IDL compiler and generate example sources
+        run: |
+          cmake -S cyclonedds -B host -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$PWD/host/install" -DENABLE_SSL=off -DBUILD_DDSPERF=off
+          cmake --build host --parallel 4 --target install
+          cd cyclonedds/ports/zephyr
+          IDLC="$GITHUB_WORKSPACE/host/install/bin/idlc" ./copy_examples.sh
+      - name: Build
+        working-directory: cyclonedds/ports/zephyr
+        run: west build -b ${{ matrix.board }} . -- -DBUILD_ROUNDTRIP_PING=1
+
   report:
     name: Coverage report
     needs: build_and_test
