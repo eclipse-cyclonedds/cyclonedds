@@ -149,18 +149,10 @@ generate_key(
     DDS_Security_SecurityException *ex)
 {
   assert (key_material->transformation_kind != CRYPTO_TRANSFORMATION_KIND_NONE);
-  if (RAND_bytes(key_material->master_salt, (int)CRYPTO_KEY_SIZE_BYTES(key_material->transformation_kind)) < 0)
-  {
-    DDS_Security_Exception_set(ex, DDS_CRYPTO_PLUGIN_CONTEXT, DDS_SECURITY_ERR_CANNOT_GENERATE_RANDOM_CODE, 0,
-        DDS_SECURITY_ERR_CANNOT_GENERATE_RANDOM_MESSAGE);
+  const size_t key_bytes = CRYPTO_KEY_SIZE_BYTES(key_material->transformation_kind);
+  if (!crypto_get_random_bytes(key_material->master_salt, key_bytes, ex) ||
+      !crypto_get_random_bytes(key_material->master_sender_key, key_bytes, ex))
     return DDS_SECURITY_ERR_CANNOT_GENERATE_RANDOM_CODE;
-  }
-  if (RAND_bytes(key_material->master_sender_key, (int)CRYPTO_KEY_SIZE_BYTES(key_material->transformation_kind)) < 0)
-  {
-    DDS_Security_Exception_set(ex, DDS_CRYPTO_PLUGIN_CONTEXT, DDS_SECURITY_ERR_CANNOT_GENERATE_RANDOM_CODE, 0,
-        DDS_SECURITY_ERR_CANNOT_GENERATE_RANDOM_MESSAGE);
-    return DDS_SECURITY_ERR_CANNOT_GENERATE_RANDOM_CODE;
-  }
   key_material->sender_key_id = ddsrt_atomic_inc32_ov(&implementation->next_key_id);
   return DDS_SECURITY_ERR_OK_CODE;
 }
@@ -304,7 +296,8 @@ register_local_participant(
   {
     if (generate_key(implementation, participant_crypto->key_material, ex) != DDS_SECURITY_ERR_OK_CODE)
       goto err_random_generation;
-    participant_crypto->session = crypto_session_key_material_new(participant_crypto->key_material);
+    if ((participant_crypto->session = crypto_session_key_material_new(participant_crypto->key_material, ex)) == NULL)
+      goto err_random_generation;
   }
 
   crypto_object_table_insert(implementation->crypto_objects, (CryptoObject *)participant_crypto);
@@ -417,19 +410,16 @@ register_matched_remote_participant(
     if (!calculate_kx_keys(shared_secret, key_material->P2P_kx_key_material, &exception))
       goto fail_calc_key;
 
-    key_material->P2P_writer_session = crypto_session_key_material_new(key_material->P2P_kx_key_material);
-    key_material->P2P_reader_session = crypto_session_key_material_new(key_material->P2P_kx_key_material);
+    if ((key_material->P2P_writer_session = crypto_session_key_material_new(key_material->P2P_kx_key_material, ex)) == NULL ||
+        (key_material->P2P_reader_session = crypto_session_key_material_new(key_material->P2P_kx_key_material, ex)) == NULL)
+      goto err_random_generation;
 
     /* if we do not have OriginAuthentication, receiver specific info remains empty/NULL */
     if ((loc_pp_crypto->rtps_protection_kind == DDS_SECURITY_PROTECTION_KIND_ENCRYPT_WITH_ORIGIN_AUTHENTICATION) ||
         (loc_pp_crypto->rtps_protection_kind == DDS_SECURITY_PROTECTION_KIND_SIGN_WITH_ORIGIN_AUTHENTICATION))
     {
-      if (RAND_bytes(key_material->local_P2P_key_material->master_receiver_specific_key, (int)CRYPTO_KEY_SIZE_BYTES(key_material->local_P2P_key_material->transformation_kind)) < 0)
-      {
-        DDS_Security_Exception_set(ex, DDS_CRYPTO_PLUGIN_CONTEXT, DDS_SECURITY_ERR_CANNOT_GENERATE_RANDOM_CODE, 0,
-            DDS_SECURITY_ERR_CANNOT_GENERATE_RANDOM_MESSAGE);
+      if (!crypto_get_random_bytes(key_material->local_P2P_key_material->master_receiver_specific_key, CRYPTO_KEY_SIZE_BYTES(key_material->local_P2P_key_material->transformation_kind), ex))
         goto err_random_generation;
-      }
       key_material->local_P2P_key_material->receiver_specific_key_id = ddsrt_atomic_inc32_ov(&implementation->next_key_id);
     }
     rmt_pp_crypto->session = (session_key_material *)CRYPTO_OBJECT_KEEP(loc_pp_crypto->session);
@@ -508,7 +498,8 @@ register_local_datawriter(
         DDS_Security_protectionkind2transformationkind(datawriter_properties, metadata_protection));
       if (generate_key(implementation, writer_crypto->writer_key_material_message, ex) != DDS_SECURITY_ERR_OK_CODE)
         goto err_random_generation;
-      writer_crypto->writer_session_message = crypto_session_key_material_new(writer_crypto->writer_key_material_message);
+      if ((writer_crypto->writer_session_message = crypto_session_key_material_new(writer_crypto->writer_key_material_message, ex)) == NULL)
+        goto err_random_generation;
     }
 
     if (writer_crypto->data_protectionKind != DDS_SECURITY_BASICPROTECTION_KIND_NONE)
@@ -517,7 +508,8 @@ register_local_datawriter(
         DDS_Security_basicprotectionkind2transformationkind(datawriter_properties, data_protection));
       if (generate_key(implementation, writer_crypto->writer_key_material_payload, ex) != DDS_SECURITY_ERR_OK_CODE)
         goto err_random_generation;
-      writer_crypto->writer_session_payload = crypto_session_key_material_new(writer_crypto->writer_key_material_payload);
+      if ((writer_crypto->writer_session_payload = crypto_session_key_material_new(writer_crypto->writer_key_material_payload, ex)) == NULL)
+        goto err_random_generation;
     }
   }
 
@@ -604,12 +596,8 @@ register_matched_remote_datareader(
           (metadata_protectionKind == DDS_SECURITY_PROTECTION_KIND_SIGN_WITH_ORIGIN_AUTHENTICATION))
       {
         uint32_t key_bytes = CRYPTO_KEY_SIZE_BYTES(reader_crypto->writer2reader_key_material_message->transformation_kind);
-        if (RAND_bytes(reader_crypto->writer2reader_key_material_message->master_receiver_specific_key, (int)key_bytes) < 0)
-        {
-          DDS_Security_Exception_set(ex, DDS_CRYPTO_PLUGIN_CONTEXT, DDS_SECURITY_ERR_CANNOT_GENERATE_RANDOM_CODE, 0,
-              DDS_SECURITY_ERR_CANNOT_GENERATE_RANDOM_MESSAGE);
+        if (!crypto_get_random_bytes(reader_crypto->writer2reader_key_material_message->master_receiver_specific_key, key_bytes, ex))
           goto err_random_generation;
-        }
         reader_crypto->writer2reader_key_material_message->receiver_specific_key_id = ddsrt_atomic_inc32_ov(&implementation->next_key_id);
       }
       reader_crypto->writer_session = (session_key_material *)CRYPTO_OBJECT_KEEP(local_writer->writer_session_message);
@@ -689,7 +677,8 @@ register_local_datareader(
         DDS_Security_protectionkind2transformationkind(datareader_properties, metadata_protection));
       if (generate_key(implementation, reader_crypto->reader_key_material, ex) != DDS_SECURITY_ERR_OK_CODE)
         goto err_random_generation;
-      reader_crypto->reader_session = crypto_session_key_material_new(reader_crypto->reader_key_material);
+      if ((reader_crypto->reader_session = crypto_session_key_material_new(reader_crypto->reader_key_material, ex)) == NULL)
+        goto err_random_generation;
     }
   }
   else
@@ -781,13 +770,8 @@ register_matched_remote_datawriter(
         || local_reader->metadata_protectionKind == DDS_SECURITY_PROTECTION_KIND_SIGN_WITH_ORIGIN_AUTHENTICATION)
     {
       uint32_t key_bytes = CRYPTO_KEY_SIZE_BYTES(writer_crypto->reader2writer_key_material->transformation_kind);
-      if (RAND_bytes(writer_crypto->reader2writer_key_material->master_receiver_specific_key, (int)key_bytes) < 0)
-      {
-        DDS_Security_Exception_set(ex, DDS_CRYPTO_PLUGIN_CONTEXT,
-                                   DDS_SECURITY_ERR_CANNOT_GENERATE_RANDOM_CODE, 0,
-                                   DDS_SECURITY_ERR_CANNOT_GENERATE_RANDOM_MESSAGE);
+      if (!crypto_get_random_bytes(writer_crypto->reader2writer_key_material->master_receiver_specific_key, key_bytes, ex))
         goto err_random_generation;
-      }
       writer_crypto->reader2writer_key_material->receiver_specific_key_id = ddsrt_atomic_inc32_ov(&implementation->next_key_id);
       writer_crypto->reader_session = (session_key_material *)CRYPTO_OBJECT_KEEP(local_reader->reader_session);
     }

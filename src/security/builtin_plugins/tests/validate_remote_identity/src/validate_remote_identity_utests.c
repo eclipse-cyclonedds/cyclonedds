@@ -23,6 +23,7 @@
 
 /* Test helper includes. */
 #include "common/src/loader.h"
+#include "common/src/random_helper.h"
 
 #include "dds/ddsi/ddsi_security_msg.h"
 #include "dds/security/dds_security_api.h"
@@ -535,6 +536,43 @@ CU_Test(ddssec_builtin_validate_remote_identity,happy_day_with_auth_req )
         printf("return_identity_handle failed: %s\n", exception.message ? exception.message : "Error message missing");
     }
     reset_exception(&exception);
+}
+
+CU_Test(ddssec_builtin_validate_remote_identity,no_random_challenge )
+{
+    DDS_Security_ValidationResult_t result;
+    DDS_Security_IdentityHandle remote_identity_handle = DDS_SECURITY_HANDLE_NIL;
+    DDS_Security_AuthRequestMessageToken local_auth_request_token = DDS_SECURITY_TOKEN_INIT;
+    DDS_Security_IdentityToken remote_identity_token;
+    DDS_Security_GUID_t remote_participant_guid;
+    DDS_Security_SecurityException exception = DDS_SECURITY_EXCEPTION_INIT;
+
+    CU_ASSERT_NEQ_FATAL (local_identity_handle, DDS_SECURITY_HANDLE_NIL);
+    CU_ASSERT_NEQ_FATAL (auth, NULL);
+
+    initialize_identity_token(&remote_identity_token, RSA_2048_ALGORITHM_NAME, RSA_2048_ALGORITHM_NAME);
+    set_remote_participant_guid(&remote_participant_guid, 1);
+
+    random_helper_fail_after(0);
+    result = auth->validate_remote_identity(
+                auth,
+                &remote_identity_handle,
+                &local_auth_request_token,
+                NULL,
+                local_identity_handle,
+                &remote_identity_token,
+                &remote_participant_guid,
+                &exception);
+    CU_ASSERT_EQ (random_helper_restore(), 1);
+
+    /* The challenge would have been predictable */
+    CU_ASSERT_EQ (result, DDS_SECURITY_VALIDATION_FAILED);
+    CU_ASSERT_EQ (remote_identity_handle, DDS_SECURITY_HANDLE_NIL);
+    CU_ASSERT_NEQ (exception.message, NULL);
+
+    reset_exception(&exception);
+    deinitialize_identity_token(&remote_identity_token);
+    DDS_Security_DataHolder_deinit(&local_auth_request_token);
 }
 
 

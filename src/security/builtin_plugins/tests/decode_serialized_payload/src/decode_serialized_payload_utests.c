@@ -815,7 +815,8 @@ CU_Test(ddssec_builtin_decode_serialized_payload, invalid_data, .init = suite_de
   /* use incorrect transformation key id */
   {
     unsigned char key[4];
-    uint32_t val = crypto_get_random_uint32();
+    uint32_t val;
+    CU_ASSERT_FATAL (crypto_get_random_bytes(&val, sizeof(val), &exception));
 
     memcpy(key, header->transform_identifier.transformation_key_id, 4);
     memcpy(header->transform_identifier.transformation_key_id, &val, 4);
@@ -846,7 +847,8 @@ CU_Test(ddssec_builtin_decode_serialized_payload, invalid_data, .init = suite_de
   /* use incorrect session id*/
   {
     unsigned char sid[4];
-    uint32_t val = crypto_get_random_uint32();
+    uint32_t val;
+    CU_ASSERT_FATAL (crypto_get_random_bytes(&val, sizeof(val), &exception));
 
     memcpy(sid, header->session_id, 4);
     memcpy(header->session_id, &val, 4);
@@ -883,8 +885,7 @@ CU_Test(ddssec_builtin_decode_serialized_payload, invalid_data, .init = suite_de
       uint32_t l;
     } val;
 
-    val.h = crypto_get_random_uint32();
-    val.l = crypto_get_random_uint32();
+    CU_ASSERT_FATAL (crypto_get_random_bytes(&val, sizeof(val), &exception));
 
     memcpy(iv, header->init_vector_suffix, 8);
     memcpy(header->init_vector_suffix, &val, 8);

@@ -321,18 +321,22 @@ static void session_key_material__free(CryptoObject *obj)
   }
 }
 
-session_key_material * crypto_session_key_material_new(master_key_material *master_key)
+session_key_material * crypto_session_key_material_new(master_key_material *master_key, DDS_Security_SecurityException *ex)
 {
   session_key_material *session = ddsrt_malloc(sizeof(*session));
   crypto_object_init((CryptoObject *)session, CRYPTO_OBJECT_KIND_SESSION_KEY_MATERIAL, session_key_material__free);
   memset (session->key.data, 0, CRYPTO_KEY_SIZE_MAX);
   session->block_size = CRYPTO_CIPHER_BLOCK_SIZE;
   session->key_size = crypto_get_key_size(master_key->transformation_kind);
-  session->id = crypto_get_random_uint32();
-  session->init_vector_suffix = crypto_get_random_uint64();
   session->max_blocks_per_session = INT64_MAX; /* FIXME: should be a config parameter */
   session->block_counter = session->max_blocks_per_session;
   session->master_key_material = CRYPTO_OBJECT_KEEP(master_key);
+  if (!crypto_get_random_bytes(&session->id, sizeof(session->id), ex) ||
+      !crypto_get_random_bytes(&session->init_vector_suffix, sizeof(session->init_vector_suffix), ex))
+  {
+    CRYPTO_OBJECT_RELEASE(session);
+    return NULL;
+  }
 
   return session;
 }

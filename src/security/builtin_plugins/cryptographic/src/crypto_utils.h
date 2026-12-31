@@ -72,8 +72,20 @@ SECURITY_EXPORT bool crypto_calculate_receiver_specific_key(
     DDS_Security_SecurityException *ex);
 
 SECURITY_EXPORT uint32_t crypto_get_key_size(DDS_Security_CryptoTransformKind_Enum kind);
-SECURITY_EXPORT uint32_t crypto_get_random_uint32(void);
-SECURITY_EXPORT uint64_t crypto_get_random_uint64(void);
+
+/**
+ * @brief Fill a buffer with random bytes.
+ *
+ * @param[out]    buffer    The buffer; its contents must not be used on failure
+ * @param[in]     size      The size of the buffer
+ * @param[in,out] ex        Security exception
+ *
+ * @returns false if no random bytes could be generated
+ */
+SECURITY_EXPORT bool crypto_get_random_bytes(
+    void *buffer,
+    size_t size,
+    DDS_Security_SecurityException *ex);
 
 /**
  * @brief Compute a HMAC256 on the provided data.
