@@ -101,6 +101,14 @@ jobs:
             topic_discovery: 'off'
             idlc_xtests: 'off' # temporary disabled because of passing -t option to idlc in this test for recursive types
             cc: clang
+          - name: 'Ub 26.04 (Rel, x86_64)'
+            image: ubuntu-26.04
+            build_type: Release
+            cc: gcc
+          - name: 'Ub 26.04 + Clang (Deb, x86_64)'
+            image: ubuntu-26.04
+            sanitizer: address,undefined
+            cc: clang
           - name: 'macOS 15 + Clang (Deb, arm64)'
             image: macos-15
             sanitizer: address,undefined
