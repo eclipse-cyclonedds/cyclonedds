@@ -269,7 +269,7 @@ jobs:
       - name: Build
         run: |
           export PATH="$PWD/host/bin:$PATH"
-          cmake -S ports/freertos-lwip -B build -DCMAKE_BUILD_TYPE=Debug -DCMAKE_TOOLCHAIN_FILE=ports/freertos-lwip/arm-none-eabi.cmake
+          cmake -S ports/freertos-lwip -B build -DCMAKE_BUILD_TYPE=Debug -DCMAKE_TOOLCHAIN_FILE=arm-none-eabi.cmake
           cmake --build build --parallel 4
       - name: Run tests in QEMU
         timeout-minutes: 5
