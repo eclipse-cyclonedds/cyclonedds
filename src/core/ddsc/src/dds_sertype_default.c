@@ -142,7 +142,9 @@ static uint32_t sertype_default_hash (const struct ddsi_sertype *tpcmn)
     ddsrt_md5_append (&md5st, (ddsrt_md5_byte_t *) tp->typeinfo_ser.data, (uint32_t) tp->typeinfo_ser.sz);
 #endif
   ddsrt_md5_finish (&md5st, (ddsrt_md5_byte_t *) buf);
-  return *(uint32_t *) buf;
+  uint32_t hash;
+  memcpy (&hash, buf, sizeof (hash));
+  return hash;
 }
 
 static void sertype_default_free (struct ddsi_sertype *tpcmn)

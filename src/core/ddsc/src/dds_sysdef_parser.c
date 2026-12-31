@@ -3139,7 +3139,7 @@ static dds_return_t sysdef_parse(struct ddsrt_xmlp_state *xmlps, struct parse_sy
   dds_return_t ret = DDS_RETCODE_OK;
   if ((ret = ddsrt_xmlp_parse (xmlps)) != SD_PARSE_RESULT_OK)
   {
-    SYSDEF_ERROR ("Error parsing system definition XML: %s (error code %d, line %d)\n", pstate->err_msg, ret, pstate->err_line);
+    SYSDEF_ERROR ("Error parsing system definition XML: %s (error code %"PRId32", line %d)\n", pstate->err_msg, ret, pstate->err_line);
     ret = DDS_RETCODE_ERROR;
     if (pstate->sysdef != NULL)
       dds_sysdef_fini_sysdef (pstate->sysdef);
@@ -3447,7 +3447,7 @@ static dds_return_t dds_sysdef_init_data_types_impl (
 
   dds_return_t ret = DDS_RETCODE_OK;
   if ((ret = ddsrt_xmlp_parse (xmlps)) != SD_PARSE_RESULT_OK) {
-    SYSDEF_ERROR ("Error parsing data types XML: %s (error code %d, line %d)\n", pstate.err_msg, ret, pstate.err_line);
+    SYSDEF_ERROR ("Error parsing data types XML: %s (error code %"PRId32", line %d)\n", pstate.err_msg, ret, pstate.err_line);
     ret = DDS_RETCODE_ERROR;
     if (pstate.type_meta_data != NULL)
       dds_sysdef_fini_data_types (pstate.type_meta_data);

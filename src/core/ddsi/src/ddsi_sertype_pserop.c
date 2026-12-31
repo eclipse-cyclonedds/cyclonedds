@@ -56,7 +56,9 @@ static uint32_t sertype_pserop_hash (const struct ddsi_sertype *tpcmn)
   if (tp->ops_key)
     ddsrt_md5_append (&md5st, (ddsrt_md5_byte_t *) tp->ops_key, (uint32_t) tp->nops_key * sizeof (*tp->ops_key));
   ddsrt_md5_finish (&md5st, (ddsrt_md5_byte_t *) buf);
-  return *(uint32_t *) buf;
+  uint32_t hash;
+  memcpy (&hash, buf, sizeof (hash));
+  return hash;
 }
 
 static void sertype_pserop_free (struct ddsi_sertype *tpcmn)

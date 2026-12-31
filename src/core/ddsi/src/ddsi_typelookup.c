@@ -636,7 +636,7 @@ void ddsi_tl_add_types (struct ddsi_domaingv *gv, const DDS_Builtin_TypeLookup_R
       {
         ret = cache_entry->ret;
         complete = cache_entry->complete;
-        GVTRACE (" cached SCC import ret=%d complete=%d", ret, complete);
+        GVTRACE (" cached SCC import ret=%"PRId32" complete=%d", ret, complete);
       }
       else
       {

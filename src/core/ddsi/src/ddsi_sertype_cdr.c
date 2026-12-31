@@ -56,7 +56,9 @@ static uint32_t sertype_cdr_hash (const struct ddsi_sertype *tpcmn)
   ddsrt_md5_append (&md5st, (ddsrt_md5_byte_t *) &tp->type.flagset, sizeof (tp->type.flagset));
   ddsrt_md5_append (&md5st, (ddsrt_md5_byte_t *) tp->type.ops.ops, (uint32_t) (tp->type.ops.nops * sizeof (*tp->type.ops.ops)));
   ddsrt_md5_finish (&md5st, (ddsrt_md5_byte_t *) buf);
-  return *(uint32_t *) buf;
+  uint32_t hash;
+  memcpy (&hash, buf, sizeof (hash));
+  return hash;
 }
 
 static void sertype_cdr_free (struct ddsi_sertype *tpcmn)
