@@ -265,6 +265,12 @@ jobs:
             toolchain: x86_64-zephyr-elf
             build_args: -DBUILD_TESTS=1 -DEXTRA_CONF_FILE=tests.conf
             testing: true
+          - name: 'Zephyr 4.4 (Deb, QEMU x86)'
+            version: v4.4.3
+            board: qemu_x86
+            toolchain: x86_64-zephyr-elf
+            build_args: -DBUILD_TESTS=1 -DEXTRA_CONF_FILE=tests.conf
+            testing: true
           - name: 'Zephyr 4.5 (Deb, QEMU x86)'
             version: v4.5.1
             board: qemu_x86
