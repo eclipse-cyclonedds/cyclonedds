@@ -755,6 +755,15 @@ static void thread_init(void)
   (void)pthread_once(&thread_once, &thread_init_once);
 }
 
+#if defined(__ZEPHYR__)
+static bool is_pthread(void)
+{
+  /* A pthread_t is an index with the most significant bit set to mark it as initialized,
+     the index is out of range if the current thread is not a pthread */
+  return (pthread_self() & ~UINT32_C(0x80000000)) < CONFIG_MAX_PTHREAD_COUNT;
+}
+#endif
+
 dds_return_t ddsrt_thread_cleanup_push (void (*routine) (void * p), void *arg)
 {
   int err;
@@ -763,8 +772,7 @@ dds_return_t ddsrt_thread_cleanup_push (void (*routine) (void * p), void *arg)
   assert(routine != NULL);
 
 #if defined(__ZEPHYR__)
-  if (pthread_self() >= CONFIG_MAX_PTHREAD_COUNT) {
-    /* Not a pthread */
+  if (!is_pthread()) {
     return DDS_RETCODE_UNSUPPORTED;
   }
 #endif
@@ -791,8 +799,7 @@ dds_return_t ddsrt_thread_cleanup_pop (int execute)
   thread_cleanup_t *tail;
 
 #if defined(__ZEPHYR__)
-  if (pthread_self() >= CONFIG_MAX_PTHREAD_COUNT) {
-    /* Not a pthread */
+  if (!is_pthread()) {
     return DDS_RETCODE_UNSUPPORTED;
   }
 #endif
@@ -814,6 +821,14 @@ dds_return_t ddsrt_thread_cleanup_pop (int execute)
 static void thread_cleanup_fini(void *arg)
 {
   thread_cleanup_t *tail, *prev;
+
+#if defined(__ZEPHYR__)
+  /* Zephyr 3.x does not nullify the value before invoking the destructor, a handler calling
+     ddsrt_thread_cleanup_pop would then free a handler that is freed here as well */
+  if (pthread_getspecific(thread_cleanup_key) != NULL) {
+    (void)pthread_setspecific(thread_cleanup_key, NULL);
+  }
+#endif
 
   tail = (thread_cleanup_t *)arg;
   while (tail != NULL) {
