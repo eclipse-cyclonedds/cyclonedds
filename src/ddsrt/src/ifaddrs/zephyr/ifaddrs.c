@@ -12,6 +12,11 @@
 #include <string.h>
 
 #include <zephyr/net/net_if.h>
+#if __has_include(<zephyr/version.h>)
+#include <zephyr/version.h>
+#else
+#include <version.h>
+#endif
 
 #include "dds/ddsrt/heap.h"
 #include "dds/ddsrt/io.h"
@@ -75,12 +80,21 @@ static void netif_callback(struct net_if *iface, void *cb_data)
   if (data->getv4 && iface->config.ip.ipv4) {
     struct net_if_ipv4 *cfg = iface->config.ip.ipv4;
     struct net_if_addr *addr = NULL;
+    struct in_addr *netmask = NULL;
     int i;
     for (i = 0; i < NET_IF_MAX_IPV4_ADDR && !addr; i++) {
-      if (cfg->unicast[i].is_used &&
-          cfg->unicast[i].addr_state == NET_ADDR_PREFERRED &&
-          cfg->unicast[i].address.family == AF_INET) {
-        addr = &cfg->unicast[i];
+#if ZEPHYR_VERSION_CODE >= ZEPHYR_VERSION(3, 7, 0)
+      /* Netmask is per address */
+      struct net_if_addr *a = &cfg->unicast[i].ipv4;
+      netmask = &cfg->unicast[i].netmask;
+#else
+      struct net_if_addr *a = &cfg->unicast[i];
+      netmask = &cfg->netmask;
+#endif
+      if (a->is_used &&
+          a->addr_state == NET_ADDR_PREFERRED &&
+          a->address.family == AF_INET) {
+        addr = a;
       }
     }
 
@@ -105,7 +119,7 @@ static void netif_callback(struct net_if *iface, void *cb_data)
           net_ipaddr_copy(&(net_sin(ifa->addr)->sin_addr), &(addr->address.in_addr));
           ifa->addr->sa_family = AF_INET;
 
-          net_ipaddr_copy(&(net_sin(ifa->netmask)->sin_addr), &(cfg->netmask));
+          net_ipaddr_copy(&(net_sin(ifa->netmask)->sin_addr), netmask);
           ifa->netmask->sa_family = AF_INET;
 
           ((struct sockaddr_in*)ifa->broadaddr)->sin_addr.s_addr = (net_sin(ifa->addr)->sin_addr.s_addr & net_sin(ifa->netmask)->sin_addr.s_addr) | ~net_sin(ifa->netmask)->sin_addr.s_addr;
