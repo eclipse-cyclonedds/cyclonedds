@@ -236,6 +236,35 @@ jobs:
           cmake -B build -DCMAKE_BUILD_TYPE=Release -DENABLE_SSL=off -DWERROR=on ${{ matrix.cmake_args }}
           cmake --build build --parallel 4
 
+  freertos:
+    name: Build FreeRTOS + lwIP (Rel, Cortex-M7)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      FREERTOS_DIR: ${{ github.workspace }}/freertos
+      LWIP_DIR: ${{ github.workspace }}/lwip
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6.0.2
+      - name: Checkout FreeRTOS
+        uses: actions/checkout@v6.0.2
+        with:
+          repository: FreeRTOS/FreeRTOS-Kernel
+          ref: V11.3.4
+          path: freertos
+      - name: Checkout lwIP
+        uses: actions/checkout@v6.0.2
+        with:
+          repository: lwip-tcpip/lwip
+          ref: STABLE-2_2_1_RELEASE
+          path: lwip
+      - name: Install packages
+        run: sudo apt-get update && sudo apt-get install -y gcc-arm-none-eabi libnewlib-arm-none-eabi
+      - name: Build
+        run: |
+          cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE=ports/freertos-lwip/arm-none-eabi.cmake -DWITH_FREERTOS=on -DWITH_LWIP=on -DBUILD_SHARED_LIBS=off -DENABLE_SSL=off -DENABLE_SECURITY=off
+          cmake --build build --parallel 4 --target ddsc
+
   zephyr:
     name: ${{ matrix.testing && 'B&T' || 'Build' }} ${{ matrix.name }}
     runs-on: ubuntu-24.04
