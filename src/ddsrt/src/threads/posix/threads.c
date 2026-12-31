@@ -243,6 +243,10 @@ static void *os_startRoutineWrapper (void *threadContext)
 #define CYCLONEDDS_THREAD_STACK_SIZE 32768
 #endif
 
+#ifndef CONFIG_MAX_PTHREAD_COUNT /* replaced in Zephyr 3.7, removed later */
+#define CONFIG_MAX_PTHREAD_COUNT CONFIG_POSIX_THREAD_THREADS_MAX
+#endif
+
 #if (CYCLONEDDS_THREAD_COUNT > CONFIG_MAX_PTHREAD_COUNT)
 #error "CONFIG_MAX_PTHREAD_COUNT is insufficient to run CycloneDDS"
 #endif

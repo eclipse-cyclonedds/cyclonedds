@@ -451,7 +451,9 @@ ddsrt_recv(
 }
 
 #if (LWIP_SOCKET && !defined(recvmsg)) || defined(__ZEPHYR__)
-static ssize_t recvmsg(int sockfd, struct msghdr *msg, int flags)
+/* Use a different name because Zephyr declares recvmsg since version 3.7 */
+#define recvmsg recvmsg_recvfrom
+static ssize_t recvmsg_recvfrom(int sockfd, struct msghdr *msg, int flags)
 {
   assert(msg->msg_iovlen == 1);
   assert(msg->msg_controllen == 0);
