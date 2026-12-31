@@ -155,6 +155,10 @@ else()
     set(inet_header "arpa/inet.h")
     set(netdb_header "netdb.h")
     set(sockopt_header "netinet/in.h")
+    if(CMAKE_SYSTEM_NAME STREQUAL "QNX")
+      # For the checks below, e.g. getaddrinfo is not in the C library
+      set(CMAKE_REQUIRED_LIBRARIES socket)
+    endif()
     list(APPEND headers
       "${source_dir}/include/dds/ddsrt/sockets/posix.h")
     list(APPEND sources
