@@ -34,7 +34,7 @@
            element->element_attr1 == e2->element_attr1) || \
           (element->element_attr != e2->element_attr && element->element_attr != NULL && \
            e2->element_attr != NULL && strcmp (element->element_attr, e2->element_attr) == 0))) { \
-        SYSDEF_ERROR ("Duplicate %s '%s'\n", element_descr, element->element_attr); \
+        SYSDEF_ERROR ("Duplicate %s '%s'\n", element_descr, element->element_attr != NULL ? element->element_attr : "(unnamed)"); \
         goto failed; \
       } \
     } \
