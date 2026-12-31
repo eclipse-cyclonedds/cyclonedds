@@ -456,8 +456,9 @@ ddsrt_recv(
 static ssize_t recvmsg_recvfrom(int sockfd, struct msghdr *msg, int flags)
 {
   assert(msg->msg_iovlen == 1);
-  assert(msg->msg_controllen == 0);
 
+  /* recvfrom does not return any control data */
+  msg->msg_controllen = 0;
   msg->msg_flags = 0;
 
   return recvfrom(
