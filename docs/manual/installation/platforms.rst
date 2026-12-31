@@ -34,6 +34,7 @@ Other platforms where |var-project-short| is supported (with some caveats):
 
 - FreeRTOS
 - QNX
+- Zephyr
 - Openindiana OS, which is similar to Solaris
 
 .. note::
