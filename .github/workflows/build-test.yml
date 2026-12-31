@@ -41,6 +41,10 @@ jobs:
             build_type: Release
             sanitizer: undefined
             cc: gcc
+          - name: 'Ub 24.04 (Rel, arm64)'
+            image: ubuntu-24.04-arm
+            build_type: Release
+            cc: gcc
           - name: 'Ub 24.04 (Deb, x86_64, Iceoryx)'
             image: ubuntu-24.04
             # No address sanitizer because of this in test run:
@@ -204,6 +208,13 @@ jobs:
           - name: 'iOS (Rel, arm64)'
             image: macos-15
             cmake_args: -DCMAKE_SYSTEM_NAME=iOS
+          - name: 'Linux (Rel, armv7)'
+            image: ubuntu-24.04
+            packages: gcc-arm-linux-gnueabihf
+            cmake_args: >-
+              -DCMAKE_SYSTEM_NAME=Linux
+              -DCMAKE_SYSTEM_PROCESSOR=armv7l
+              -DCMAKE_C_COMPILER=arm-linux-gnueabihf-gcc
           - name: 'Windows MinGW-w64 (Rel, x86_64)'
             image: ubuntu-24.04
             packages: gcc-mingw-w64-x86-64
