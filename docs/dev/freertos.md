@@ -89,15 +89,12 @@ the unofficial [FreeRTOS POSIX Port][8] can be found in the msvc and
 [8]: https://github.com/shlinym/FreeRTOS-Sim.git
 
 
+A selection of the tests is run in CI with FreeRTOS and lwIP on an ARM Cortex-M7
+emulated by QEMU, see [freertos-lwip](/ports/freertos-lwip).
+
+
 ## Known Limitations
 
-Triggering the socket waitset is not (yet) implemented for FreeRTOS+lwIP. This
-introduces issues in scenarios where it is required.
-
- * Receive threads require a trigger to shutdown or a thread may block
-   indefinitely if no packet arrives from the network.
- * Sockets are created dynamically if ManySocketsMode is used and a participant
-   is created, or TCP is used. A trigger is issued after the sockets are added
-   to the set if I/O multiplexing logic does not automatically wait for data
-   on the newly created sockets as well.
-
+Triggering the socket waitset is not (yet) implemented for FreeRTOS+lwIP. The
+receive threads therefore wake up every 100 ms, so shutting down and adding
+sockets (ManySocketsMode or TCP) may be delayed by that time.

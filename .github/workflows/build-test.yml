@@ -237,7 +237,7 @@ jobs:
           cmake --build build --parallel 4
 
   freertos:
-    name: Build FreeRTOS + lwIP (Rel, Cortex-M7)
+    name: B&T FreeRTOS 11.3 LTS + lwIP (Deb, QEMU Cortex-M7)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -250,7 +250,7 @@ jobs:
         uses: actions/checkout@v6.0.2
         with:
           repository: FreeRTOS/FreeRTOS-Kernel
-          ref: V11.3.4
+          ref: V11.3.1
           path: freertos
       - name: Checkout lwIP
         uses: actions/checkout@v6.0.2
@@ -259,11 +259,22 @@ jobs:
           ref: STABLE-2_2_1_RELEASE
           path: lwip
       - name: Install packages
-        run: sudo apt-get update && sudo apt-get install -y gcc-arm-none-eabi libnewlib-arm-none-eabi
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-arm-none-eabi picolibc-arm-none-eabi qemu-system-arm
+      - name: Build IDL compiler
+        run: |
+          cmake -B host -DCMAKE_BUILD_TYPE=Release -DENABLE_SSL=off -DBUILD_DDSPERF=off
+          cmake --build host --parallel 4
       - name: Build
         run: |
-          cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE=ports/freertos-lwip/arm-none-eabi.cmake -DWITH_FREERTOS=on -DWITH_LWIP=on -DBUILD_SHARED_LIBS=off -DENABLE_SSL=off -DENABLE_SECURITY=off
-          cmake --build build --parallel 4 --target ddsc
+          export PATH="$PWD/host/bin:$PATH"
+          cmake -S ports/freertos-lwip -B build -DCMAKE_BUILD_TYPE=Debug -DCMAKE_TOOLCHAIN_FILE=ports/freertos-lwip/arm-none-eabi.cmake
+          cmake --build build --parallel 4
+      - name: Run tests in QEMU
+        timeout-minutes: 5
+        run: |
+          qemu-system-arm -M mps2-an500 -nographic -semihosting -kernel build/cunit_freertos
 
   zephyr:
     name: ${{ matrix.testing && 'B&T' || 'Build' }} ${{ matrix.name }}
