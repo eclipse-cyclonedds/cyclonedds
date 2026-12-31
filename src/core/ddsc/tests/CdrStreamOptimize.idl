@@ -9,6 +9,11 @@
 // SPDX-License-Identifier: EPL-2.0 OR BSD-3-Clause
 
 module CdrStreamOptimize {
+  @bit_bound(64) bitmask bmc { BMC_0, BMC_1, @position(63) BMC_63 };
+  const bmc C_NONE = 0;
+  const bmc C_ONE = BMC_1;
+  const bmc C_TWO = BMC_0 | BMC_63;
+  const bmc C_COPY = C_TWO;
   @final struct t1 { long f1; };
   @appendable struct t1_a { long f1; };
   @mutable struct t1_m { long f1; };
