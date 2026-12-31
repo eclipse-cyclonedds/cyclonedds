@@ -533,6 +533,37 @@ CU_Test(idl_union, default_discriminator_large_domains)
   }
 }
 
+CU_Test(idl_union, wchar_case_labels)
+{
+  idl_pstate_t *pstate = NULL;
+  idl_retcode_t ret = parse_string("union u switch(wchar) { case 'a': char x; case 'b': char y; default: char z; };", &pstate);
+  CU_ASSERT_EQ_FATAL (ret, IDL_RETCODE_OK);
+  CU_ASSERT_NEQ_FATAL (pstate, NULL);
+  const idl_union_t *u = (const idl_union_t *)pstate->root;
+  const idl_case_t *c = u->cases;
+  CU_ASSERT_EQ (idl_case_label_intvalue (c->labels), 97);
+  c = idl_next (c);
+  CU_ASSERT_EQ (idl_case_label_intvalue (c->labels), 98);
+  CU_ASSERT_EQ (idl_case_label_intvalue (u->default_case), 0);
+  idl_delete_pstate (pstate);
+
+  static const char * const invalid[] = {
+    "union u switch(wchar) { case 'a': char x; case 'a': char y; };",
+    "union u switch(wchar) { case 98: char x; };",
+    "union u switch(wchar) { case \"a\": char x; };",
+    "union u switch(wchar) { case -1: char x; };",
+    "union u switch(wchar) { case 1+1: char x; };",
+    "enum e { RED }; union u switch(wchar) { case RED: char x; };",
+    "typedef wchar w; const w c = 'a'; union u switch(long) { case c: char x; };"
+  };
+  for (size_t i = 0; i < sizeof(invalid)/sizeof(invalid[0]); i++) {
+    pstate = NULL;
+    ret = parse_string(invalid[i], &pstate);
+    CU_ASSERT_NEQ (ret, IDL_RETCODE_OK);
+    idl_delete_pstate(pstate);
+  }
+}
+
 CU_Test(idl_union, default_discriminator_enum)
 {
   idl_retcode_t ret;

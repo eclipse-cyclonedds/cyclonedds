@@ -524,6 +524,11 @@ static bool dds_stream_write_union_discriminantBO (RESTRICT_OSTREAM_T *os, const
       *disc = *((const uint16_t *) addr);
       dds_os_put2BO (os, allocator, (uint16_t) *disc);
       break;
+    case DDS_SOP_VAL_WCHAR:
+      *disc = (uint64_t) *((const wchar_t *) addr);
+      if (!dds_stream_write_wcharBO (os, allocator, *((const wchar_t *) addr)))
+        return false;
+      break;
     case DDS_SOP_VAL_4BY:
       *disc = *((const uint32_t *) addr);
       dds_os_put4BO (os, allocator, (uint32_t) *disc);

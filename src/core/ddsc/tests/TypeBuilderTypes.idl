@@ -1200,6 +1200,20 @@ module TypeBuilderTypes {
     wstring other;
   };
 
+  @nested @final union t93_key switch (@key wchar) {
+    case 'a': long x;
+    default: double y;
+  };
+  @nested union t93_union switch (wchar) {
+    case 'a': long x;
+    case 'b': string y;
+  };
+  @final struct t93 {
+    @key t93_key k;
+    t93_union u;
+    sequence<t93_union> s;
+  };
+
   @nested @final struct EmptyPointee {};
   typedef EmptyPointee EmptyAlias;
   @nested @final struct EmptyRef { @key @external EmptyAlias value; };

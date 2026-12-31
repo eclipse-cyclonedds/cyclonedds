@@ -635,6 +635,8 @@ print_literal(
   switch ((type = idl_type(literal))) {
     case IDL_CHAR:
       return idl_fprintf(fp, "'%c'", literal->value.chr);
+    case IDL_WCHAR:
+      return idl_fprintf(fp, "((wchar_t) %" PRIu16 ")", literal->value.uint16);
     case IDL_BOOL:
       return idl_fprintf(fp, "%s", literal->value.bln ? "true" : "false");
     case IDL_INT8:

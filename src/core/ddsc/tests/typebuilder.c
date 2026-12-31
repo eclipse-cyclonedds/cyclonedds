@@ -149,7 +149,7 @@ CU_TheoryDataPoints (ddsc_typebuilder, topic_desc) = {
                  &D(t48), &D(t49), &D(t50), &D(t51), &D(t52), &D(t53), &D(t54), &D(t55),
                  &D(t56), &D(t57), &D(t58), &D(t59), &D(t60), &D(t61), &D(t62),
                  &D(t63), &D(t64), &D(t65), &D(t66), &D(t67), &D(t68), &D(t69),
-                 &D(t70), &D(t71), &D(t72), &D(t73), &D(t74), &D(t83), &D(t84), &D(t85_reader), &D(t86), &D(t88_enums), &D(t91), &D(t92),
+                 &D(t70), &D(t71), &D(t72), &D(t73), &D(t74), &D(t83), &D(t84), &D(t85_reader), &D(t86), &D(t88_enums), &D(t91), &D(t92), &D(t93),
                  &D(EmptyExternal), &SerdataKeyStringBounded_desc, &SerdataEmptyExternalFinal_desc, &SerdataOnlyEmptyExternal_desc,
                  &CdrStreamKeySize_shared_union_key_desc, &CdrStreamKeySize_shared_union_key_offsets_desc,
                  &CdrStreamMutable_newer_desc, &CdrStreamMutable_declared_desc,
@@ -1046,15 +1046,77 @@ CU_Test(ddsc_typebuilder, union_wchar_discriminator_key, .init = typebuilder_ini
   ret = dds_dynamic_type_register (&dtype, &type_info);
   CU_ASSERT_EQ_FATAL (ret, DDS_RETCODE_OK);
 
-  // The CDR stream functions don't handle wide characters as discriminator
   dds_topic_descriptor_t *desc;
   ret = dds_create_topic_descriptor (DDS_FIND_SCOPE_LOCAL_DOMAIN, g_participant, type_info, 0, &desc);
-  CU_ASSERT_EQ (ret, DDS_RETCODE_UNSUPPORTED);
-  if (ret == DDS_RETCODE_OK)
-    dds_delete_topic_descriptor (desc);
+  CU_ASSERT_EQ_FATAL (ret, DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (desc->m_nkeys, 1u);
+  CU_ASSERT_STREQ (desc->m_keys[0].m_name, "_d");
+  dds_delete_topic_descriptor (desc);
 
   dds_free_typeinfo (type_info);
   dds_dynamic_type_unref (&dtype);
+}
+
+CU_Test(ddsc_typebuilder, union_wchar_discriminator_data, .init = typebuilder_init, .fini = typebuilder_fini)
+{
+  char name[100];
+  create_unique_topic_name ("ddsc_typebuilder_wchar_disc", name, sizeof (name));
+  const dds_entity_t topic = dds_create_topic (g_participant, &TypeBuilderTypes_t93_desc, name, NULL, NULL);
+  CU_ASSERT_GT_FATAL (topic, 0);
+  dds_qos_t *qos = dds_create_qos ();
+  dds_qset_reliability (qos, DDS_RELIABILITY_RELIABLE, DDS_SECS (1));
+  dds_qset_history (qos, DDS_HISTORY_KEEP_ALL, 0);
+  const dds_entity_t reader = dds_create_reader (g_participant, topic, qos, NULL);
+  const dds_entity_t writer = dds_create_writer (g_participant, topic, qos, NULL);
+  CU_ASSERT_GT_FATAL (reader, 0);
+  CU_ASSERT_GT_FATAL (writer, 0);
+  dds_delete_qos (qos);
+
+  TypeBuilderTypes_t93_union elems[] = {
+    { ._d = L'a', ._u.x = 3 },
+    { ._d = L'b', ._u.y = "three" }
+  };
+  const TypeBuilderTypes_t93 samples[] = {
+    { .k = { ._d = L'a', ._u.x = 1 }, .u = { ._d = L'b', ._u.y = "one" }, .s = { ._length = 2, ._maximum = 2, ._buffer = elems } },
+    { .k = { ._d = L'z', ._u.y = 2.5 }, .u = { ._d = L'a', ._u.x = 2 } }
+  };
+  for (size_t i = 0; i < 2; i++)
+    CU_ASSERT_EQ_FATAL (dds_write (writer, &samples[i]), DDS_RETCODE_OK);
+
+  void *raw[2] = { NULL, NULL };
+  dds_sample_info_t si[2];
+  CU_ASSERT_EQ_FATAL (dds_take (reader, raw, si, 2, 2), 2);
+  for (size_t i = 0; i < 2; i++)
+  {
+    const TypeBuilderTypes_t93 *s = raw[i];
+    const TypeBuilderTypes_t93 *exp = &samples[s->k._d == L'a' ? 0 : 1];
+    CU_ASSERT_EQ (s->k._d, exp->k._d);
+    CU_ASSERT_EQ_FATAL (s->u._d, exp->u._d);
+    if (s->u._d == L'a')
+      CU_ASSERT_EQ (s->u._u.x, exp->u._u.x);
+    else
+      CU_ASSERT_STREQ (s->u._u.y, exp->u._u.y);
+    CU_ASSERT_EQ_FATAL (s->s._length, exp->s._length);
+    if (s->s._length == 2)
+    {
+      CU_ASSERT_EQ (s->s._buffer[0]._d, L'a');
+      CU_ASSERT_EQ (s->s._buffer[0]._u.x, 3);
+      CU_ASSERT_EQ (s->s._buffer[1]._d, L'b');
+      CU_ASSERT_STREQ (s->s._buffer[1]._u.y, "three");
+    }
+  }
+  CU_ASSERT_EQ (dds_return_loan (reader, raw, 2), DDS_RETCODE_OK);
+
+  // the key is the discriminator of 'k' only
+  const TypeBuilderTypes_t93 key = { .k = { ._d = L'z' } };
+  const dds_instance_handle_t ih = dds_lookup_instance (reader, &key);
+  CU_ASSERT_NEQ (ih, DDS_HANDLE_NIL);
+  TypeBuilderTypes_t93 found = { .k = { ._d = 0 } };
+  CU_ASSERT_EQ_FATAL (dds_instance_get_key (reader, ih, &found), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (found.k._d, L'z');
+  CU_ASSERT_EQ (dds_delete (writer), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (dds_delete (reader), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (dds_delete (topic), DDS_RETCODE_OK);
 }
 
 static void assert_mutable_union_case_member_ids (const dds_topic_descriptor_t *desc, uint32_t n_cases, const uint32_t *member_ids)
