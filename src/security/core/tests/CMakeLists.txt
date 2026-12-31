@@ -138,6 +138,10 @@ if(ENABLE_SSL AND OPENSSL_FOUND)
 endif()
 
 add_cunit_executable(cunit_security_core ${security_core_test_sources})
+
+# The parallel_timeout test checks timer expiry against tight bounds, which
+# it can't meet reliably while other tests are competing for the CPU
+set_tests_properties(ddssec_fsm_parallel_timeout PROPERTIES RUN_SERIAL TRUE)
 add_coverage(cunit_security_core)
 if(CMAKE_GENERATOR MATCHES "Visual Studio")
   set_target_properties(cunit_security_core PROPERTIES LINK_FLAGS "/ignore:4099")

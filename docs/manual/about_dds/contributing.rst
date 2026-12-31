@@ -19,7 +19,7 @@ etc.
     yours to give away, and that you allow others to use and distribute it. However, don't take legal advice
     from this getting started guide, read the terms linked above.
 
-To contribute code, it may be helpful to know that build configurations for Azure DevOps Pipelines 
+To contribute code, it may be helpful to know that build configurations for GitHub Actions
 are present in the repositories.
 There is a test suite using CTest that can be built locally.
 

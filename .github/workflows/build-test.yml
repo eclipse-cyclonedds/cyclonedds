@@ -1,0 +1,345 @@
+#
+# Copyright(c) 2021 to 2026 ZettaScale Technology and others
+#
+# This program and the accompanying materials are made available under the
+# terms of the Eclipse Public License v. 2.0 which is available at
+# http://www.eclipse.org/legal/epl-2.0, or the Eclipse Distribution License
+# v. 1.0 which is available at
+# http://www.eclipse.org/org/documents/edl-v10.php.
+#
+# SPDX-License-Identifier: EPL-2.0 OR BSD-3-Clause
+#
+
+name: Build and test
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A new push to a pull request cancels the previous run, builds of branches
+# always run to completion.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  build_and_test:
+    name: B&T ${{ matrix.name }}
+    runs-on: ${{ matrix.image }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: 'Ub 22.04 (Rel, x86_64)'
+            image: ubuntu-22.04
+            build_type: Release
+            sanitizer: undefined
+            cc: gcc
+          - name: 'Ub 24.04 (Deb, x86_64, Iceoryx)'
+            image: ubuntu-24.04
+            # No address sanitizer because of this in test run:
+            #  Shadow memory range interleaves with an existing memory mapping.
+            #  ASan cannot proceed correctly. ABORTING.
+            #  ASan shadow was supposed to be located in the [0x00007fff7000-0x10007fff7fff]
+            #  range.
+            sanitizer: undefined
+            iceoryx: 'on'
+            cc: gcc
+            coverage: 'on'
+          - name: 'Ub 24.04 (Deb, x86_64, Iceoryx2)'
+            image: ubuntu-24.04
+            # No address sanitizer, see above
+            sanitizer: undefined
+            iceoryx2: 'on'
+            cc: gcc
+            coverage: 'on'
+          - name: 'Ub 24.04 (Rel, x86_64)'
+            image: ubuntu-24.04
+            build_type: Release
+            sanitizer: undefined
+            cc: gcc-14
+            cxx: g++-14
+          - name: 'Ub 24.04 + GCC 12 (Deb, x86_64, security only)'
+            image: ubuntu-24.04
+            sanitizer: address,undefined
+            ssl: 'off'
+            lifespan: 'off'
+            deadline_missed: 'on'
+            type_discovery: 'off'
+            topic_discovery: 'off'
+            idlc_xtests: 'off' # temporary disabled because of passing -t option to idlc in this test for recursive types
+            cc: gcc-12
+          - name: 'Ub 24.04 + GCC 12 (Deb, x86_64, no tests)'
+            image: ubuntu-24.04
+            cc: gcc-12
+            testing: 'off'
+            idlc_xtests: 'off'
+          - name: 'Ub 24.04 + Clang (Deb, x86_64)'
+            image: ubuntu-24.04
+            analyzer: 'on'
+            sanitizer: address,undefined
+            cc: clang
+          - name: 'Ub 24.04 + Clang (Deb, x86_64, no security)'
+            image: ubuntu-24.04
+            sanitizer: address,undefined
+            security: 'off'
+            cc: clang
+          - name: 'Ub 24.04 + Clang (Rel, x86_64, no topic discovery)'
+            image: ubuntu-24.04
+            build_type: Release
+            sanitizer: undefined
+            topic_discovery: 'off'
+            idlc_xtests: 'off' # temporary disabled because of passing -t option to idlc in this test for recursive types
+            cc: clang
+          - name: 'macOS 15 + Clang (Deb, arm64)'
+            image: macos-15
+            sanitizer: address,undefined
+            cc: clang
+            coverage: 'on'
+          - name: 'macOS 15 + Clang (Rel, arm64)'
+            image: macos-15
+            build_type: Release
+            sanitizer: undefined
+            cc: clang
+          - name: 'macOS 15 + GCC 14 (Deb, analyzer, arm64)'
+            image: macos-15
+            cc: gcc-14
+            analyzer: 'on'
+          # The windows-2025 image comes with Visual Studio 2026, toolset v143
+          # is the compiler of Visual Studio 2022
+          - name: 'Win 2025 + VS 2022 toolset (Deb, x86_64, no security)'
+            image: windows-2025
+            ssl: 'off'
+            security: 'off'
+            idlc_xtests: 'off'
+            generator: 'Visual Studio 18 2026'
+            toolset: v143
+          - name: 'Win 2025 + VS 2022 toolset (Deb, x86_64)'
+            image: windows-2025
+            idlc_xtests: 'off'
+            generator: 'Visual Studio 18 2026'
+            toolset: v143
+          - name: 'Win 2025 + VS 2022 toolset (Rel, x86_64, no tests)'
+            image: windows-2025
+            build_type: Release
+            testing: 'off'
+            idlc_xtests: 'off'
+            generator: 'Visual Studio 18 2026'
+            toolset: v143
+          - name: 'Win 2022 + VS 2022 (RelWithDebInfo, x86_64)'
+            image: windows-2022
+            build_type: RelWithDebInfo
+            idlc_xtests: 'off'
+            generator: 'Visual Studio 17 2022'
+          - name: 'Ub 24.04 Static (Rel, Iceoryx, x86_64)'
+            image: ubuntu-24.04
+            idlc_xtests: 'off'
+            build_type: Release
+            sharedlibs: 'off'
+            iceoryx: 'on'
+    env:
+      JOB_NAME: ${{ matrix.name }}
+      BUILD_TYPE: ${{ matrix.build_type || 'Debug' }}
+      CC: ${{ matrix.cc }}
+      CXX: ${{ matrix.cxx }}
+      GENERATOR: ${{ matrix.generator }}
+      TOOLSET: ${{ matrix.toolset }}
+      SANITIZER: ${{ matrix.sanitizer }}
+      ANALYZER: ${{ matrix.analyzer }}
+      COVERAGE: ${{ matrix.coverage }}
+      SHAREDLIBS: ${{ matrix.sharedlibs }}
+      SSL: ${{ matrix.ssl }}
+      SECURITY: ${{ matrix.security }}
+      LIFESPAN: ${{ matrix.lifespan }}
+      DEADLINE_MISSED: ${{ matrix.deadline_missed }}
+      TYPE_DISCOVERY: ${{ matrix.type_discovery }}
+      TOPIC_DISCOVERY: ${{ matrix.topic_discovery }}
+      ICEORYX: ${{ matrix.iceoryx }}
+      ICEORYX2: ${{ matrix.iceoryx2 }}
+      TESTING: ${{ matrix.testing }}
+      IDLC_XTESTS: ${{ matrix.idlc_xtests }}
+      # Run the tests with the expensive internal checks enabled, except on
+      # macOS: Local Network Privacy in macOS 15 blocks the runner's processes
+      # from multicasting on the LAN interface, which breaks discovery in the
+      # tests; loopback is exempt, so run them over lo0
+      CYCLONEDDS_URI: ${{ startsWith(matrix.image, 'macos')
+        && '<General><Interfaces><NetworkInterface name="lo0" multicast="true"/></Interfaces></General>'
+        || '<CycloneDDS><Domain><Internal><EnableExpensiveChecks>rhc,whc</EnableExpensiveChecks><LivelinessMonitoring>true</LivelinessMonitoring></Internal><Tracing><Verbosity>config</Verbosity><OutputFile>stderr</OutputFile></Tracing></Domain></CycloneDDS>' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6.0.2
+      - name: Build and test
+        uses: ./.github/actions/cyclonedds-build-test
+
+  report:
+    name: Coverage report
+    needs: build_and_test
+    # Also report when tests failed, the coverage of the runs is still valid.
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6.0.2
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+
+      - name: Install gcovr
+        run: python -m pip install --upgrade gcovr
+
+      - name: Download coverage
+        uses: actions/download-artifact@v7
+        with:
+          pattern: coverage-*
+          path: coverage
+          merge-multiple: true
+
+      - name: Combine coverage reports
+        run: |
+          set -e -x
+          ls coverage
+          # Some functions have an implementation per platform in the same file, so
+          # they are on different lines in the macOS and Linux reports
+          gcovr --root "$PWD" --add-tracefile 'coverage/*.json' \
+            --merge-mode-functions=separate \
+            --cobertura-pretty --cobertura coverage.xml \
+            --print-summary | tee summary.txt
+          {
+            echo '### Code coverage'
+            echo '```'
+            cat summary.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Store coverage report
+        uses: actions/upload-artifact@v6
+        with:
+          name: coverage-report
+          path: coverage.xml
+          overwrite: true
+
+      # Pushes and pull requests from branches of this repository authenticate
+      # with OIDC; pull requests from forks upload without a token. Forks of
+      # this repository do not upload.
+      - name: Upload coverage to Codecov
+        if: github.repository == 'eclipse-cyclonedds/cyclonedds'
+        uses: codecov/codecov-action@fb8b3582c8e4def4969c97caa2f19720cb33a72f # v7.0.0
+        with:
+          use_oidc: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+          files: coverage.xml
+          disable_search: true
+          fail_ci_if_error: ${{ github.event_name != 'pull_request' }}
+
+  python_binding:
+    name: Python Binding Test and fuzzing (Ubuntu 24.04 LTS, Debug)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      BUILD_TYPE: Debug
+      CYCLONEDDS_URI: &cyclonedds_uri '<CycloneDDS><Domain><Internal><EnableExpensiveChecks>rhc,whc</EnableExpensiveChecks><LivelinessMonitoring>true</LivelinessMonitoring></Internal><Tracing><Verbosity>config</Verbosity><OutputFile>stderr</OutputFile></Tracing></Domain></CycloneDDS>'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6.0.2
+      - name: Build Cyclone C
+        run: &build_cyclonedds_c |
+          set -e -x
+          mkdir build
+          cd build
+          cmake -DCMAKE_BUILD_TYPE=$BUILD_TYPE \
+                -DCMAKE_INSTALL_PREFIX=install \
+                -DENABLE_SSL=off \
+                -DENABLE_SECURITY=off \
+                -DBUILD_TESTING=off \
+                -DBUILD_IDLC_XTESTS=off \
+                -DBUILD_EXAMPLES=off \
+                -DWERROR=on \
+                ..
+          cmake --build . --config $BUILD_TYPE --target install -- -j 4
+      - name: Clone the Python binding
+        run: git clone https://github.com/eclipse-cyclonedds/cyclonedds-python.git cyclonedds_python --branch master
+      - name: Install Python binding
+        run: |
+          set -e -x
+          export CYCLONEDDS_HOME=$GITHUB_WORKSPACE/build/install
+          export PATH=$PATH:$CYCLONEDDS_HOME/bin
+          python -m pip install --user --upgrade pip wheel setuptools
+          python -m pip install --user ./cyclonedds_python[dev]
+      - name: Run Python tests
+        run: |
+          cd cyclonedds_python/tests
+          python -m pytest .. -vv --color=yes
+      - name: Run Python fuzzing tests
+        run: |
+          set -e -x
+          export CYCLONEDDS_HOME=$GITHUB_WORKSPACE/build/install
+          export PATH=$PATH:$CYCLONEDDS_HOME/bin
+          export LD_LIBRARY_PATH=$LD_LIBRARY_PATH:$CYCLONEDDS_HOME/lib
+          export CYCLONEDDS_URI=
+          export RSEED=$(shuf -i 1-100000 -n 1)
+          cd cyclonedds_python/tests
+          echo "Random seed used: $RSEED"
+          python -m pytest .. -vv --color=yes -k fuzzy --fuzzing num_types=100 type_seed=$RSEED -s
+
+  cxx_binding:
+    name: C++ Binding Build and test (Ubuntu 22.04 LTS, Debug)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      BUILD_TYPE: Debug
+      CYCLONEDDS_URI: *cyclonedds_uri
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6.0.2
+      - name: Set up Linux
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libboost-dev
+      - name: Set up Google Test
+        run: |
+          git clone --depth 1 --branch release-1.12.1 https://github.com/google/googletest.git
+          mkdir googletest/build
+          cd googletest/build
+          cmake -DCMAKE_INSTALL_PREFIX=install -DBUILD_SHARED_LIBS=on ..
+          cmake --build . --config $BUILD_TYPE --target install -- -j 4
+      - name: Build Cyclone C
+        run: *build_cyclonedds_c
+      - name: Clone Cyclone C++
+        run: git clone https://github.com/eclipse-cyclonedds/cyclonedds-cxx.git cyclonedds_cxx --branch master
+      - name: Build Cyclone C++
+        run: |
+          set -e -x
+          mkdir cyclonedds_cxx/build
+          cd cyclonedds_cxx/build
+          cmake -DCMAKE_BUILD_TYPE=$BUILD_TYPE \
+                -DCMAKE_INSTALL_PREFIX=install \
+                -DCMAKE_PREFIX_PATH="$GITHUB_WORKSPACE/build/install;$GITHUB_WORKSPACE/googletest/build/install" \
+                -DBUILD_TESTING=on \
+                -DBUILD_EXAMPLES=on \
+                -DWERROR=on \
+                ..
+          cmake --build . --config $BUILD_TYPE --target install -- -j 4
+      - name: Run Cyclone C++ tests
+        run: |
+          cd cyclonedds_cxx/build
+          ctest -j 4 --output-on-failure --schedule-random

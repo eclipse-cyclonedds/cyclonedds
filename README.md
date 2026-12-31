@@ -1,7 +1,7 @@
 ![GitHub release](https://img.shields.io/github/v/release/eclipse-cyclonedds/cyclonedds?include_prereleases)
-[![Build Status](https://dev.azure.com/eclipse-cyclonedds/cyclonedds/_apis/build/status/Pull%20requests?branchName=master)](https://dev.azure.com/eclipse-cyclonedds/cyclonedds/_build/latest?definitionId=4&branchName=master)
+[![Build Status](https://github.com/eclipse-cyclonedds/cyclonedds/actions/workflows/build-test.yml/badge.svg?branch=master)](https://github.com/eclipse-cyclonedds/cyclonedds/actions/workflows/build-test.yml?query=branch%3Amaster)
 [![Coverity Status](https://scan.coverity.com/projects/19078/badge.svg)](https://scan.coverity.com/projects/eclipse-cyclonedds-cyclonedds)
-[![Coverage](https://img.shields.io/azure-devops/coverage/eclipse-cyclonedds/cyclonedds/4/master)](https://dev.azure.com/eclipse-cyclonedds/cyclonedds/_build/latest?definitionId=4&branchName=master)
+[![Code Coverage](https://codecov.io/gh/eclipse-cyclonedds/cyclonedds/graph/badge.svg)](https://codecov.io/github/eclipse-cyclonedds/cyclonedds)
 [![License](https://img.shields.io/badge/License-EPL%202.0-blue)](https://choosealicense.com/licenses/epl-2.0/)
 [![License](https://img.shields.io/badge/License-EDL%201.0-blue)](https://choosealicense.com/licenses/edl-1.0/)
 [![Website](https://img.shields.io/badge/web-cyclonedds.io-blue)](https://cyclonedds.io)
@@ -234,7 +234,7 @@ endif()
 
 We very much welcome all contributions to the project, whether that is questions, examples, bug
 fixes, enhancements or improvements to the documentation, or anything else really.
-When considering contributing code, it might be good to know that build configurations for Azure pipelines are present in the repository and that there is a test suite built using a simple testing framework and CTest that can be built locally if desired.
+When considering contributing code, it might be good to know that build configurations for GitHub Actions are present in the repository and that there is a test suite built using a simple testing framework and CTest that can be built locally if desired.
 To build it, set the cmake variable `BUILD_TESTING` to on when configuring, e.g.:
 
     $ cd build

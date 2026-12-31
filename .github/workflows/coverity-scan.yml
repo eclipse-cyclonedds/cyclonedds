@@ -1,0 +1,141 @@
+#
+# Copyright(c) 2021 to 2026 ZettaScale Technology and others
+#
+# This program and the accompanying materials are made available under the
+# terms of the Eclipse Public License v. 2.0 which is available at
+# http://www.eclipse.org/legal/epl-2.0, or the Eclipse Distribution License
+# v. 1.0 which is available at
+# http://www.eclipse.org/org/documents/edl-v10.php.
+#
+# SPDX-License-Identifier: EPL-2.0 OR BSD-3-Clause
+#
+
+#
+# Workflow specifically for building and submitting to Coverity Scan, needs
+# the secret COVERITY_SCAN_TOKEN
+#
+name: Coverity Scan
+
+on:
+  schedule:
+    - cron: '0 12 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # Coverity limits the number of submissions, so the scheduled scan is skipped
+  # if there are no new commits since the last successful run
+  check_changes:
+    name: Check for new commits
+    if: github.repository == 'eclipse-cyclonedds/cyclonedds'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      changed: ${{ steps.check.outputs.changed }}
+    steps:
+      - name: Compare with last successful run
+        id: check
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          last=$(gh run list --workflow coverity-scan.yml --branch "${GITHUB_REF_NAME}" \
+                             --status success --limit 1 --json headSha --jq '.[].headSha')
+          echo "Last successful run: ${last:-none}, current commit: ${GITHUB_SHA}"
+          if [[ "${last}" == "${GITHUB_SHA}" ]] ; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  coverity_scan:
+    name: Ubuntu 24.04 LTS with Clang (Debug, x86_64)
+    needs: check_changes
+    # Always scan when started manually
+    if: needs.check_changes.outputs.changed == 'true' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    env:
+      JOB_NAME: coverity
+      BUILD_TYPE: Debug
+      CC: clang
+      CXX: clang++
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6.0.2
+      ## Fetch version number to ensure up-to-date cache
+      - name: Set up Coverity
+        id: setup_coverity
+        env:
+          TOKEN: ${{ secrets.COVERITY_SCAN_TOKEN }}
+        run: |
+          set -e
+          headers="${RUNNER_TEMP}/coverity-headers"
+          code=$(curl -X HEAD -s -S --form-string project="${GITHUB_REPOSITORY}" \
+                                    --form-string token="${TOKEN}" \
+                                    -o /dev/null -D "${headers}" -w '%{http_code}' \
+                                    "https://scan.coverity.com/download/cxx/linux64")
+          [ "${code}" != "200" ] && echo "cURL exited with ${code}" 1>&2 && exit 1
+          file=$(sed -n -E 's/.*filename="([^"]+)".*/\1/p' "${headers}")
+          echo "archive=${file}" >> "$GITHUB_OUTPUT"
+          echo "$(pwd)/cov-analysis/bin" >> "$GITHUB_PATH"
+      - name: Cache Coverity
+        id: cache_coverity
+        uses: actions/cache@v5
+        with:
+          key: coverity-1-${{ steps.setup_coverity.outputs.archive }}
+          path: cov-analysis
+      ## Download Coverity on cache miss
+      - name: Install Coverity
+        if: steps.cache_coverity.outputs.cache-hit != 'true'
+        env:
+          TOKEN: ${{ secrets.COVERITY_SCAN_TOKEN }}
+        run: |
+          set -e
+          file="${RUNNER_TEMP}/cov-analysis.tgz"
+          code=$(curl -s -S --form-string project="${GITHUB_REPOSITORY}" \
+                            --form-string token="${TOKEN}" \
+                            -o "${file}" -w '%{http_code}' \
+                            "https://scan.coverity.com/download/cxx/linux64")
+          [ "${code}" != "200" ] && echo "cURL exited with ${code}" 1>&2 && exit 1
+          mkdir cov-analysis
+          tar -xzf "${file}" -C cov-analysis --strip-components=1
+          rm -f "${file}"
+      - name: Configure Coverity
+        run: |
+          set -e -x
+          echo "SCAN_BUILD=cov-build --dir $(pwd)/cov-int" >> "$GITHUB_ENV"
+          cov-configure --clang
+      - name: Build and test
+        uses: ./.github/actions/cyclonedds-build-test
+      ## Submit to Coverity Scan
+      - name: Submit to Coverity Scan
+        env:
+          TOKEN: ${{ secrets.COVERITY_SCAN_TOKEN }}
+        run: |
+          set -e
+          tar -czf analysis-results.tgz cov-int
+          response=$(curl -s -S --form-string project="${GITHUB_REPOSITORY}" \
+                                --form-string token="${TOKEN}" \
+                                -F file=@analysis-results.tgz \
+                                --form-string version="$(git rev-parse --short HEAD)" \
+                                --form-string description="GitHub Actions build" \
+                                --form-string email="cyclonedds-inbox@eclipse.org" \
+                                -w '%{http_code}' \
+                                "https://scan.coverity.com/builds")
+          [[ "${response}" =~ "success" ]] || { echo "Submission failed: ${response}" 1>&2 ; exit 1 ; }
+          rm -f analysis-results.tgz
+      ## Save Coverity build log for debugging
+      - name: Store Coverity build log
+        uses: actions/upload-artifact@v6
+        with:
+          name: coverity-build-log.txt
+          path: cov-int/build-log.txt
