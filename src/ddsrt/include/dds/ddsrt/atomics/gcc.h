@@ -855,7 +855,9 @@ typedef __int128_t ddsrt_atomic_int128_t;
 #endif
 typedef union { ddsrt_atomic_int128_t x; struct { uintptr_t a, b; } s; } ddsrt_atomic_uintptr2_t;
 #else
-typedef union { uint64_t x; struct { uintptr_t a, b; } s; } ddsrt_atomic_uintptr2_t;
+/* On some 32-bit platforms, e.g. x86, the alignment in a struct is only 4 */
+typedef uint64_t __attribute__((aligned(8))) ddsrt_atomic_aligned_uint64_t;
+typedef union { ddsrt_atomic_aligned_uint64_t x; struct { uintptr_t a, b; } s; } ddsrt_atomic_uintptr2_t;
 #endif
 
 /**
