@@ -218,6 +218,23 @@ CU_Test (ddsi_radmin, defrag_inconsistent_sample_size_shrink, .init = setup, .fi
   check_fragments_beyond_size_rejected (32, 1024, 1028, 0, 32, 40);
 }
 
+CU_Test (ddsi_radmin, defrag_fragment_spanning_interval, .init = setup, .fini = teardown)
+{
+  // 50-byte sample in fragments of 10 bytes; fragments 1, 3 and 5 arrive first,
+  // then a retransmission of fragments 1..4 in one submessage.  That last one
+  // covers [0,40), so it closes the gaps around the [20,30) interval and must
+  // leave a single interval [0,50): the sample is then complete.
+  struct ddsi_defrag *defrag = ddsi_defrag_new (&gv.logconfig, DDSI_DEFRAG_DROP_LATEST, 4);
+  CU_ASSERT_EQ_FATAL (insert_fragment (defrag, 1, 0, 10, 50), NULL);
+  CU_ASSERT_EQ_FATAL (insert_fragment (defrag, 1, 20, 30, 50), NULL);
+  CU_ASSERT_EQ_FATAL (insert_fragment (defrag, 1, 40, 50, 50), NULL);
+  struct ddsi_rsample *rsample = insert_fragment (defrag, 1, 0, 40, 50);
+  CU_ASSERT_NEQ_FATAL (rsample, NULL);
+  // no reorder admin here, so simply drop the completed sample again
+  ddsi_fragchain_adjust_refcount (ddsi_rsample_fragchain (rsample), 0);
+  ddsi_defrag_free (defrag);
+}
+
 CU_Test (ddsi_radmin, drop_gap_at_end, .init = setup, .fini = teardown)
 {
   // not doing fragmented samples in this test, so defragmenter mode & size limits are irrelevant
