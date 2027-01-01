@@ -1022,3 +1022,41 @@ CU_Test(ddssec_builtin_set_remote_datawriter_crypto_tokens, invalid_key_material
 
   DDS_Security_DataHolderSeq_deinit(&tokens);
 }
+
+CU_Test(ddssec_builtin_set_remote_datawriter_crypto_tokens, first_token_invalid_key_material, .init = suite_set_remote_datawriter_crypto_tokens_init, .fini = suite_set_remote_datawriter_crypto_tokens_fini)
+{
+  DDS_Security_boolean result;
+  DDS_Security_SecurityException exception = DDS_SECURITY_EXCEPTION_INIT;
+  DDS_Security_DatawriterCryptoTokenSeq tokens;
+  DDS_Security_KeyMaterial_AES_GCM_GMAC keymat;
+
+  CU_ASSERT_NEQ_FATAL (crypto, NULL);
+  CU_ASSERT_NEQ_FATAL (crypto->crypto_key_exchange, NULL);
+  CU_ASSERT_NEQ_FATAL (crypto->crypto_key_exchange->set_remote_datawriter_crypto_tokens, NULL);
+  memset(&tokens, 0, sizeof(tokens));
+  create_writer_tokens(&tokens, 2);
+
+  /* reject the first of the two tokens, so that the second key material entry is
+     never written by the loop */
+  init_key_material(&keymat, false);
+  keymat.transformation_kind[2] = 1;
+  DDS_Security_OctetSeq_deinit(&tokens._buffer[0].binary_properties._buffer[0].value);
+  serialize_key_material(&tokens._buffer[0].binary_properties._buffer[0].value, &keymat);
+
+  result = crypto->crypto_key_exchange->set_remote_datawriter_crypto_tokens(
+      crypto->crypto_key_exchange,
+      local_reader_crypto,
+      remote_writer_crypto,
+      &tokens,
+      &exception);
+
+  if (!result)
+    printf("set_remote_datawriter_crypto_tokens: %s\n", exception.message ? exception.message : "Error message missing");
+
+  CU_ASSERT (!result);
+  CU_ASSERT_NEQ (exception.code, 0);
+  CU_ASSERT_NEQ (exception.message, NULL);
+  reset_exception(&exception);
+  deinit_key_material(&keymat);
+  DDS_Security_DataHolderSeq_deinit(&tokens);
+}
