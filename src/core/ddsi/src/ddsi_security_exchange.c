@@ -21,6 +21,7 @@
 #include "dds/ddsi/ddsi_proxy_participant.h"
 #include "ddsi__entity_index.h"
 #include "ddsi__security_exchange.h"
+#include "ddsi__misc.h"
 #include "ddsi__security_omg.h"
 #include "ddsi__handshake.h"
 #include "ddsi__serdata_pserop.h"
@@ -233,8 +234,18 @@ void ddsi_handle_crypto_exchange_message(const struct ddsi_receiver_state *rst, 
     return;
   }
 
-  proxypp_guid.prefix = msg->message_identity.source_guid.prefix;
+  proxypp_guid.prefix = rst->src_guid_prefix;
   proxypp_guid.entityid.u = DDSI_ENTITYID_PARTICIPANT;
+
+  /* The message is protected with the keys of the participant that sent it, which is
+     the participant identified by the GUID prefix of the RTPS message. The source
+     identified inside the message must be that same participant, otherwise one
+     participant could install crypto tokens on behalf of another. */
+  if (!ddsi_guid_prefix_eq (&msg->message_identity.source_guid.prefix, &rst->src_guid_prefix))
+  {
+    GVWARNING("received a crypto exchange message from "PGUIDFMT" with a different source "PGUIDFMT"\n", PGUID(proxypp_guid), PGUID(msg->message_identity.source_guid));
+    return;
+  }
 
   if (strcmp(GMCLASSID_SECURITY_PARTICIPANT_CRYPTO_TOKENS, msg->message_class_id) == 0)
   {
@@ -251,6 +262,12 @@ void ddsi_handle_crypto_exchange_message(const struct ddsi_receiver_state *rst, 
       return;
     }
     ddsi_omg_security_set_participant_crypto_tokens (pp, proxypp, &msg->message_data);
+  }
+  else if ((strcmp(GMCLASSID_SECURITY_DATAWRITER_CRYPTO_TOKENS, msg->message_class_id) == 0 ||
+            strcmp(GMCLASSID_SECURITY_DATAREADER_CRYPTO_TOKENS, msg->message_class_id) == 0) &&
+           !ddsi_guid_prefix_eq (&msg->source_endpoint_guid.prefix, &rst->src_guid_prefix))
+  {
+    GVWARNING("received a crypto exchange message from "PGUIDFMT" for endpoint "PGUIDFMT" of another participant\n", PGUID(proxypp_guid), PGUID(msg->source_endpoint_guid));
   }
   else if (strcmp(GMCLASSID_SECURITY_DATAWRITER_CRYPTO_TOKENS, msg->message_class_id) == 0)
   {

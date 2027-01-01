@@ -90,6 +90,11 @@ void rd_wr_init_w_partitions_fail(
     bool exp_pubtp_fail, bool exp_wr_fail,
     bool exp_subtp_fail, bool exp_rd_fail);
 void write_read_for (dds_entity_t wr, dds_entity_t pp_rd, dds_entity_t rd, dds_duration_t dur, bool exp_write_fail, bool exp_read_fail);
+
+/* Sends an RTPS message from domain src_gv to the default unicast locator of domain
+   dst_gv, using the transport of src_gv (so that it also works with fakeudp) */
+struct ddsi_domaingv;
+void send_rtps_message (struct ddsi_domaingv *src_gv, const struct ddsi_domaingv *dst_gv, const unsigned char *buf, size_t len);
 const char * pk_to_str (DDS_Security_ProtectionKind pk);
 const char * bpk_to_str (DDS_Security_BasicProtectionKind bpk);
 DDS_Security_DatawriterCryptoHandle get_builtin_writer_crypto_handle(dds_entity_t participant, unsigned entityid);

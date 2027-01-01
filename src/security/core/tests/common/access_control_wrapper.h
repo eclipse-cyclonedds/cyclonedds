@@ -32,6 +32,15 @@ SECURITY_EXPORT int finalize_test_access_control_missing_func(void *context);
 SECURITY_EXPORT int init_test_access_control_wrapped(const char *argument, void **context, struct ddsi_domaingv *gv);
 SECURITY_EXPORT int finalize_test_access_control_wrapped(void *context);
 
+/* Wrapped mode, but without setting the listener so that expired permissions are not revoked
+   (use finalize_test_access_control_wrapped) */
+SECURITY_EXPORT int init_test_access_control_wrapped_no_listener(const char *argument, void **context, struct ddsi_domaingv *gv);
+
+/* In wrapped mode, delay returning from check_create_participant/check_remote_participant (the
+   last checks of the permissions) until the specified times, 0 for no delay. Applies to all
+   domains. */
+SECURITY_EXPORT void test_access_control_set_check_delay(dds_time_t local_until, dds_time_t remote_until);
+
 /* Init functions for not-allowed modes */
 #define INIT_NOT_ALLOWED_DECL(name_) \
   SECURITY_EXPORT int init_test_access_control_##name_ (const char *argument, void **context, struct ddsi_domaingv *gv);

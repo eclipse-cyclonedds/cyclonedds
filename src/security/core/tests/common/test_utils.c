@@ -24,6 +24,7 @@
 #include "dds/ddsi/ddsi_participant.h"
 #include "ddsi__security_omg.h"
 #include "ddsi__participant.h"
+#include "ddsi__tran.h"
 #include "dds__entity.h"
 #include "dds/security/dds_security_api.h"
 #include "authentication_wrapper.h"
@@ -690,4 +691,13 @@ DDS_Security_DatawriterCryptoHandle get_writer_crypto_handle(dds_entity_t writer
   ddsi_thread_state_asleep(ddsi_lookup_thread_state());
   dds_entity_unpin(wr_entity);
   return crypto_handle;
+}
+
+void send_rtps_message (struct ddsi_domaingv *src_gv, const struct ddsi_domaingv *dst_gv, const unsigned char *buf, size_t len)
+{
+  const ddsi_locator_t dst = dst_gv->loc_default_uc;
+  DDSI_DECL_CONST_TRAN_WRITE_MSGFRAGS_PTR (msgfrags, ((ddsrt_iovec_t){ .iov_base = (void *) buf, .iov_len = (ddsrt_iov_len_t) len }));
+  size_t written = 0;
+  CU_ASSERT_EQ_FATAL (ddsi_conn_write (src_gv->xmit_conns_data[0], &dst, msgfrags, 0, &written), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (written, len);
 }

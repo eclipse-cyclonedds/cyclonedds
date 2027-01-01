@@ -43,4 +43,12 @@ char * get_governance_config_ex (bool allow_unauth_pp, bool enable_join_ac, DDS_
     DDS_Security_ProtectionKind rtps_protection_kind, const char * topic_rules, smime_sign_function signer, void *signer_arg, bool add_prefix);
 char * get_permissions_config_ex(char * grants[], size_t ngrants, smime_sign_function signer, void *signer_arg, bool add_prefix);
 
+/* Signer for get_governance_config_ex/get_permissions_config_ex that signs with the
+   given CA certificate and private key (both PEM) */
+struct smime_signer_ca {
+  const char *ca_cert;
+  const char *ca_priv_key;
+};
+char *smime_sign_with_ca (const char *data, void *arg);
+
 #endif /* SECURITY_CORE_TEST_SECURITY_CONFIG_TEST_UTILS_H_ */

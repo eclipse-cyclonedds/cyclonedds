@@ -12,6 +12,7 @@
 
 #ifdef DDS_HAS_SECURITY
 
+#include <stddef.h>
 #include <string.h>
 #include <stdarg.h>
 
@@ -27,6 +28,7 @@
 #include "dds/ddsi/ddsi_log.h"
 #include "dds/ddsi/ddsi_endpoint.h"
 #include "ddsi__radmin.h"
+#include "ddsi__protocol.h"
 #include "ddsi__misc.h"
 #include "ddsi__entity_index.h"
 #include "ddsi__security_msg.h"
@@ -38,6 +40,7 @@
 #include "ddsi__participant.h"
 #include "ddsi__xevent.h"
 #include "ddsi__sysdeps.h"
+#include "ddsi__endpoint.h"
 #include "ddsi__endpoint_match.h"
 #include "ddsi__plist.h"
 #include "ddsi__proxy_endpoint.h"
@@ -193,6 +196,26 @@ struct pending_match_index {
   struct ddsi_xevent *evt;
 };
 
+enum revocation_kind {
+  REVOKE_PERMISSIONS,
+  REVOKE_IDENTITY
+};
+
+struct pending_revocation {
+  enum revocation_kind kind;
+  DDS_Security_Handle handle;
+};
+
+struct pending_revocations {
+  ddsrt_mutex_t lock;
+  /* Number of (proxy) participants for which the plugins are validating the identity or
+     permissions while these handles can't be found yet via the entity index */
+  uint32_t n_registering;
+  /* Handles revoked while n_registering > 0 */
+  size_t n;
+  struct pending_revocation *revs;
+};
+
 struct dds_security_context {
   dds_security_plugin auth_plugin;
   dds_security_plugin ac_plugin;
@@ -208,10 +231,12 @@ struct dds_security_context {
   struct participant_sec_index partiticpant_index;
   struct dds_security_access_control_listener ac_listener;
   struct dds_security_authentication_listener auth_listener;
+  struct pending_revocations pending_revocations;
 };
 
 typedef struct dds_security_context dds_security_context;
 
+static void forget_pending_revocation (struct dds_security_context *sc, enum revocation_kind kind, DDS_Security_Handle handle);
 static int compare_crypto_handle (const void *va, const void *vb);
 static int compare_guid_pair(const void *va, const void *vb);
 static int compare_pending_match_exptime (const void *va, const void *vb);
@@ -518,6 +543,7 @@ static void ddsi_proxypp_pp_match_free(struct ddsi_domaingv *gv, struct dds_secu
 
   if (pm->permissions_handle != DDS_SECURITY_HANDLE_NIL)
   {
+    forget_pending_revocation(sc, REVOKE_PERMISSIONS, pm->permissions_handle);
     if (!sc->access_control_context->return_permissions_handle(sc->access_control_context, pm->permissions_handle, &exception))
     {
       /* FIXME: enable exception warning when access control is updated to return a permission handle for each
@@ -725,6 +751,7 @@ void ddsi_omg_security_init (struct ddsi_domaingv *gv)
   ddsrt_avl_cinit(&participant_index_treedef, &sc->partiticpant_index.participants);
   pending_match_index_init(gv, &sc->security_matches);
 
+  ddsrt_mutex_init (&sc->pending_revocations.lock);
   ddsrt_mutex_init (&sc->omg_security_lock);
   gv->security_context = sc;
 
@@ -785,6 +812,8 @@ void ddsi_omg_security_free (struct ddsi_domaingv *gv)
     release_plugins (gv, sc);
 
   ddsi_handshake_admin_deinit(gv);
+  ddsrt_free (sc->pending_revocations.revs);
+  ddsrt_mutex_destroy (&sc->pending_revocations.lock);
   ddsrt_mutex_destroy (&sc->omg_security_lock);
   ddsrt_free(sc);
   gv->security_context = NULL;
@@ -914,28 +943,99 @@ static bool proxypp_expired_by_id (const struct ddsi_proxy_participant * proxypp
   is deleted, as the expired permission grant for a (remote) participant
   applies to the participant as a whole (bound to its subject of the
   identity certificate used by the participant) */
+static void revoke_handle (struct ddsi_domaingv *gv, enum revocation_kind kind, DDS_Security_Handle handle)
+{
+  const bool is_id = (kind == REVOKE_IDENTITY);
+  ddsi_thread_state_awake (ddsi_lookup_thread_state (), gv);
+  if (!delete_pp_by_handle (handle, is_id ? pp_expired_by_id : pp_expired_by_perm, gv))
+    delete_proxypp_by_handle (handle, is_id ? proxypp_expired_by_id : proxypp_expired_by_perm, gv);
+  ddsi_thread_state_asleep (ddsi_lookup_thread_state ());
+}
+
+/* A handle can expire after the plugin validated it, but before the (proxy) participant
+   using it can be found. Plugins notify DDSI only once, so while (proxy) participants are
+   being registered, also remember the handle to try again once the registration ended. */
+static void on_revoke (struct ddsi_domaingv *gv, enum revocation_kind kind, DDS_Security_Handle handle)
+{
+  struct pending_revocations * const pr = &gv->security_context->pending_revocations;
+  ddsrt_mutex_lock (&pr->lock);
+  if (pr->n_registering > 0)
+  {
+    pr->revs = ddsrt_realloc (pr->revs, (pr->n + 1) * sizeof (*pr->revs));
+    pr->revs[pr->n++] = (struct pending_revocation) { .kind = kind, .handle = handle };
+  }
+  ddsrt_mutex_unlock (&pr->lock);
+  revoke_handle (gv, kind, handle);
+}
+
+static void retry_pending_revocations (void *varg)
+{
+  struct ddsi_domaingv * const gv = varg;
+  struct pending_revocations * const pr = &gv->security_context->pending_revocations;
+  struct pending_revocation *revs = NULL;
+
+  /* The handle may be in use by any of the participants still being registered, so keep them
+     until there are none. What is validated after that is validated after the expiry. */
+  ddsrt_mutex_lock (&pr->lock);
+  const size_t n = pr->n;
+  if (n > 0)
+    revs = ddsrt_memdup (pr->revs, n * sizeof (*revs));
+  if (pr->n_registering == 0)
+    pr->n = 0;
+  ddsrt_mutex_unlock (&pr->lock);
+
+  for (size_t i = 0; i < n; i++)
+    revoke_handle (gv, revs[i].kind, revs[i].handle);
+  ddsrt_free (revs);
+}
+
+/* To be called before returning a handle to the plugin: it may use the same value for a new
+   handle, which must not be revoked because of the old one. */
+static void forget_pending_revocation (struct dds_security_context *sc, enum revocation_kind kind, DDS_Security_Handle handle)
+{
+  struct pending_revocations * const pr = &sc->pending_revocations;
+  ddsrt_mutex_lock (&pr->lock);
+  for (size_t i = 0; i < pr->n; )
+  {
+    if (pr->revs[i].kind == kind && pr->revs[i].handle == handle)
+      pr->revs[i] = pr->revs[--pr->n];
+    else
+      i++;
+  }
+  ddsrt_mutex_unlock (&pr->lock);
+}
+
+void ddsi_omg_security_registration_begin (struct ddsi_domaingv *gv)
+{
+  struct pending_revocations * const pr = &gv->security_context->pending_revocations;
+  ddsrt_mutex_lock (&pr->lock);
+  pr->n_registering++;
+  ddsrt_mutex_unlock (&pr->lock);
+}
+
+void ddsi_omg_security_registration_end (struct ddsi_domaingv *gv)
+{
+  struct pending_revocations * const pr = &gv->security_context->pending_revocations;
+  ddsrt_mutex_lock (&pr->lock);
+  assert (pr->n_registering > 0);
+  pr->n_registering--;
+  const bool retry = (pr->n > 0);
+  ddsrt_mutex_unlock (&pr->lock);
+  /* The caller may still be using the (proxy) participant, so don't delete it here */
+  if (retry)
+    ddsi_qxev_nt_callback (gv->xevents, retry_pending_revocations, gv);
+}
+
 static DDS_Security_boolean on_revoke_permissions_cb(const dds_security_access_control *plugin, const DDS_Security_PermissionsHandle handle)
 {
-  struct ddsi_domaingv *gv = plugin->gv;
-  ddsi_thread_state_awake (ddsi_lookup_thread_state (), gv);
-
-  if (!delete_pp_by_handle (handle, pp_expired_by_perm, gv))
-    delete_proxypp_by_handle (handle, proxypp_expired_by_perm, gv);
-
-  ddsi_thread_state_asleep (ddsi_lookup_thread_state ());
+  on_revoke (plugin->gv, REVOKE_PERMISSIONS, handle);
   return true;
 }
 
-/* See comment above on_revoke_permissions_cb */
+/* See comment above revoke_handle */
 static DDS_Security_boolean on_revoke_identity_cb(const dds_security_authentication *plugin, const DDS_Security_IdentityHandle handle)
 {
-  struct ddsi_domaingv *gv = plugin->gv;
-  ddsi_thread_state_awake (ddsi_lookup_thread_state (), gv);
-
-  if (!delete_pp_by_handle (handle, pp_expired_by_id, gv))
-    delete_proxypp_by_handle (handle, proxypp_expired_by_id, gv);
-
-  ddsi_thread_state_asleep (ddsi_lookup_thread_state ());
+  on_revoke (plugin->gv, REVOKE_IDENTITY, handle);
   return true;
 }
 
@@ -1221,11 +1321,14 @@ static void cleanup_participant_sec_attributes(void *arg)
 
   if (attr->permissions_handle != DDS_SECURITY_HANDLE_NIL)
   {
+    /* Plugins may share the permissions handle between local participants, and so it may also
+       be in use by one being registered: don't forget about a pending revocation */
     if (!sc->access_control_context->return_permissions_handle(sc->access_control_context, attr->permissions_handle, &exception))
       EXCEPTION_ERROR(gv, &exception, "Failed to return local permissions handle");
   }
   if (attr->local_identity_handle != DDS_SECURITY_HANDLE_NIL)
   {
+    forget_pending_revocation(sc, REVOKE_IDENTITY, attr->local_identity_handle);
     if (!sc->authentication_context->return_identity_handle(sc->authentication_context, attr->local_identity_handle, &exception))
       EXCEPTION_ERROR(gv, &exception, "Failed to return local identity handle");
   }
@@ -1788,6 +1891,7 @@ static int64_t check_remote_participant_permissions(uint32_t domain_id, struct d
     if (!sc->access_control_context->check_remote_participant(sc->access_control_context, permissions_hdl, (DDS_Security_DomainId)domain_id, &participant_data, &exception))
     {
       EXCEPTION_WARNING(gv, &exception, "Plugin does not allow remote participant "PGUIDFMT,  PGUID(proxypp->e.guid));
+      forget_pending_revocation(sc, REVOKE_PERMISSIONS, permissions_hdl);
       if (!sc->access_control_context->return_permissions_handle(sc->access_control_context, permissions_hdl, &exception))
         EXCEPTION_ERROR(gv, &exception, "Failed to return remote permissions handle");
       permissions_hdl = DDS_SECURITY_HANDLE_NIL;
@@ -1934,9 +2038,13 @@ bool ddsi_omg_security_register_remote_participant (struct ddsi_participant *pp,
   if (!sc)
     return false;
 
+  ddsi_omg_security_registration_begin (gv);
   permissions_handle = check_remote_participant_permissions(gv->config.domainId, pp, proxypp, proxypp->sec_attr->remote_identity_handle);
   if (permissions_handle == 0)
+  {
+    ddsi_omg_security_registration_end (gv);
     return false;
+  }
 
   GVTRACE("register remote participant "PGUIDFMT" with "PGUIDFMT"\n", PGUID(proxypp->e.guid), PGUID(pp->e.guid));
 
@@ -1979,6 +2087,7 @@ bool ddsi_omg_security_register_remote_participant (struct ddsi_participant *pp,
     notify_handshake_recv_token(pp, proxypp);
 
 register_failed:
+  ddsi_omg_security_registration_end (gv);
   return ret;
 }
 
@@ -2057,6 +2166,7 @@ void ddsi_omg_security_deregister_remote_participant (struct ddsi_proxy_particip
 
     if (proxypp->sec_attr->remote_identity_handle != DDS_SECURITY_HANDLE_NIL)
     {
+      forget_pending_revocation(sc, REVOKE_IDENTITY, proxypp->sec_attr->remote_identity_handle);
       if (!sc->authentication_context->return_identity_handle(sc->authentication_context, proxypp->sec_attr->remote_identity_handle, &exception))
         EXCEPTION_ERROR(gv, &exception, "Failed to return remote identity handle");
     }
@@ -3047,6 +3157,118 @@ end_enc_dwr_subm:
   return result;
 }
 
+/* Checks that the crypto handle the plugin used for decoding a protected submessage
+   belongs to a match with the remote endpoint the decoded submessage is from. The
+   plugin selects the keys based on the key id in the SEC_PREFIX, and those keys may
+   be known to others (e.g., all readers of a writer know the keys of the writer), so
+   without this check those keys could be used to protect submessages claiming to
+   come from another endpoint of the same participant. */
+static bool decoded_submsg_matches_crypto_handle (const struct ddsi_domaingv *gv, const ddsi_guid_prefix_t *src_prefix, DDS_Security_SecureSubmessageCategory_t cat, int64_t remote_crypto_hdl, const unsigned char *submsg, size_t submsg_len)
+{
+  /* offsets of readerId and writerId in the submessage, the first is the remote
+     entity for submessages sent by a reader, the second for those sent by a writer */
+  size_t rdid_offset, wrid_offset;
+  bool from_writer;
+  if (submsg_len < DDSI_RTPS_SUBMESSAGE_HEADER_SIZE)
+    return false;
+  switch (submsg[0])
+  {
+    case DDSI_RTPS_SMID_DATA:
+    case DDSI_RTPS_SMID_DATA_FRAG:
+      rdid_offset = offsetof (ddsi_rtps_data_datafrag_common_t, readerId);
+      wrid_offset = offsetof (ddsi_rtps_data_datafrag_common_t, writerId);
+      from_writer = true;
+      break;
+    case DDSI_RTPS_SMID_HEARTBEAT:
+      rdid_offset = offsetof (ddsi_rtps_heartbeat_t, readerId);
+      wrid_offset = offsetof (ddsi_rtps_heartbeat_t, writerId);
+      from_writer = true;
+      break;
+    case DDSI_RTPS_SMID_HEARTBEAT_FRAG:
+      rdid_offset = offsetof (ddsi_rtps_heartbeatfrag_t, readerId);
+      wrid_offset = offsetof (ddsi_rtps_heartbeatfrag_t, writerId);
+      from_writer = true;
+      break;
+    case DDSI_RTPS_SMID_GAP:
+      rdid_offset = offsetof (ddsi_rtps_gap_t, readerId);
+      wrid_offset = offsetof (ddsi_rtps_gap_t, writerId);
+      from_writer = true;
+      break;
+    case DDSI_RTPS_SMID_ACKNACK:
+      rdid_offset = offsetof (ddsi_rtps_acknack_t, readerId);
+      wrid_offset = offsetof (ddsi_rtps_acknack_t, writerId);
+      from_writer = false;
+      break;
+    case DDSI_RTPS_SMID_NACK_FRAG:
+      rdid_offset = offsetof (ddsi_rtps_nackfrag_t, readerId);
+      wrid_offset = offsetof (ddsi_rtps_nackfrag_t, writerId);
+      from_writer = false;
+      break;
+    default:
+      GVTRACE (" decoded submsg id 0x%x not an endpoint submessage\n", (unsigned) submsg[0]);
+      return false;
+  }
+  if (submsg_len < wrid_offset + sizeof (ddsi_entityid_t))
+    return false;
+
+  ddsi_guid_t guid;
+  guid.prefix = *src_prefix;
+  memcpy (&guid.entityid, submsg + (from_writer ? wrid_offset : rdid_offset), sizeof (guid.entityid));
+  guid.entityid = ddsi_ntoh_entityid (guid.entityid);
+
+  if (from_writer != (cat == DDS_SECURITY_DATAWRITER_SUBMESSAGE))
+  {
+    /* The volatile secure endpoints protect submessages in both directions with
+       the key derived from the shared secret of the two participants, which the
+       crypto plugin associates with the volatile secure writer. */
+    if (!from_writer && cat == DDS_SECURITY_DATAWRITER_SUBMESSAGE &&
+        guid.entityid.u == DDSI_ENTITYID_P2P_BUILTIN_PARTICIPANT_VOLATILE_SECURE_READER)
+    {
+      guid.entityid.u = DDSI_ENTITYID_P2P_BUILTIN_PARTICIPANT_VOLATILE_SECURE_WRITER;
+      from_writer = true;
+    }
+    else
+    {
+      GVTRACE (" decoded submsg id 0x%x not valid for category %d\n", (unsigned) submsg[0], (int) cat);
+      return false;
+    }
+  }
+  if (!(from_writer ? ddsi_is_writer_entityid (guid.entityid) : ddsi_is_reader_entityid (guid.entityid)))
+  {
+    GVTRACE (" decoded submsg id 0x%x from "PGUIDFMT" not from a %s\n", (unsigned) submsg[0], PGUID (guid), from_writer ? "writer" : "reader");
+    return false;
+  }
+
+  bool found = false;
+  if (from_writer)
+  {
+    struct ddsi_proxy_writer *pwr;
+    if ((pwr = ddsi_entidx_lookup_proxy_writer_guid (gv->entity_index, &guid)) != NULL)
+    {
+      ddsrt_avl_iter_t it;
+      ddsrt_mutex_lock (&pwr->e.lock);
+      for (struct ddsi_pwr_rd_match *m = ddsrt_avl_iter_first (&ddsi_pwr_readers_treedef, &pwr->readers, &it); m && !found; m = ddsrt_avl_iter_next (&it))
+        found = (m->crypto_handle == remote_crypto_hdl);
+      ddsrt_mutex_unlock (&pwr->e.lock);
+    }
+  }
+  else
+  {
+    struct ddsi_proxy_reader *prd;
+    if ((prd = ddsi_entidx_lookup_proxy_reader_guid (gv->entity_index, &guid)) != NULL)
+    {
+      ddsrt_avl_iter_t it;
+      ddsrt_mutex_lock (&prd->e.lock);
+      for (struct ddsi_prd_wr_match *m = ddsrt_avl_iter_first (&ddsi_prd_writers_treedef, &prd->writers, &it); m && !found; m = ddsrt_avl_iter_next (&it))
+        found = (m->crypto_handle == remote_crypto_hdl);
+      ddsrt_mutex_unlock (&prd->e.lock);
+    }
+  }
+  if (!found)
+    GVTRACE (" decoded submsg from "PGUIDFMT" not protected with its own keys\n", PGUID (guid));
+  return found;
+}
+
 static bool ddsi_omg_security_decode_submessage (const struct ddsi_domaingv *gv, const ddsi_guid_prefix_t * const src_prefix, const ddsi_guid_prefix_t * const dst_prefix, const unsigned char *src_buf, size_t src_len, unsigned char **dst_buf, size_t *dst_len)
 {
   DDS_Security_SecurityException ex = DDS_SECURITY_EXCEPTION_INIT;
@@ -3140,6 +3362,13 @@ static bool ddsi_omg_security_decode_submessage (const struct ddsi_domaingv *gv,
   default:
     result = false;
     break;
+  }
+
+  if (result && cat != DDS_SECURITY_INFO_SUBMESSAGE &&
+      !decoded_submsg_matches_crypto_handle (gv, src_prefix, cat, (cat == DDS_SECURITY_DATAWRITER_SUBMESSAGE) ? wr_crypto_hdl : rd_crypto_hdl, plain_buffer._buffer, plain_buffer._length))
+  {
+    ddsrt_free (plain_buffer._buffer);
+    result = false;
   }
 
   if (!result)
@@ -3398,6 +3627,7 @@ static bool ddsi_omg_security_decode_rtps_message (struct ddsi_proxy_participant
     }
     *dst_buf = plain_buffer._buffer;
     *dst_len = plain_buffer._length;
+    break;
   }
   ddsrt_mutex_unlock (&proxypp->sec_attr->lock);
   if (*dst_buf == NULL)
@@ -3822,8 +4052,9 @@ else
 
   ddsrt_free (dstbuf);
 
+  // The header is copied from the received message, in which the GUID prefix has
+  // already been converted to host byte order
   *hdr = (ddsi_rtps_header_t *) *buff;
-  (*hdr)->guid_prefix = ddsi_ntoh_guid_prefix ((*hdr)->guid_prefix);
   *sz = dstlen;
   return DDSI_RTPS_MSG_STATE_ENCODED;
 }

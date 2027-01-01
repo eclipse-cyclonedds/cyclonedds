@@ -31,6 +31,7 @@ function(add_wrapper libname linklibs)
         init_test_${libname}_init_error finalize_test_${libname}_init_error)
     elseif(libname STREQUAL access_control)
       set_property(GLOBAL APPEND PROPERTY dds_security_${libname}_wrapper_symbols
+        init_test_${libname}_wrapped_no_listener
         init_test_${libname}_local_participant_not_allowed
         init_test_${libname}_local_topic_not_allowed
         init_test_${libname}_local_writer_not_allowed
@@ -126,6 +127,9 @@ if(ENABLE_SSL AND OPENSSL_FOUND)
     "deserialize.c"
     "handshake.c"
     "spdp_dispose.c"
+    "rtps_info_src.c"
+    "crypto_token_sender.c"
+    "submsg_key_binding.c"
     "mixed_participant.c"
     "plugin_loading.c"
     "secure_communication.c"

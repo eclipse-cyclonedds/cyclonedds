@@ -855,6 +855,7 @@ dds_return_t ddsi_new_participant (ddsi_guid_t *ppguid, struct ddsi_domaingv *gv
 
 #ifdef DDS_HAS_SECURITY
   pp->sec_attr = NULL;
+  ddsi_omg_security_registration_begin (gv);
   if ((ret = check_and_load_security_config (gv, ppguid, &pp->plist->qos)) != DDS_RETCODE_OK)
     goto not_allowed;
   if ((ret = ddsi_omg_security_check_create_participant (pp, gv->config.domainId)) != DDS_RETCODE_OK)
@@ -963,10 +964,14 @@ dds_return_t ddsi_new_participant (ddsi_guid_t *ppguid, struct ddsi_domaingv *gv
 #ifdef DDS_HAS_SECURITY
   if (ddsi_omg_participant_is_secure (pp))
     connect_participant_secure (gv, pp);
+  ddsi_omg_security_registration_end (gv);
 #endif
   return ret;
 
 not_allowed:
+#ifdef DDS_HAS_SECURITY
+  ddsi_omg_security_registration_end (gv);
+#endif
   if (ppconn)
     ddsi_conn_free (ppconn);
   ddsi_plist_fini (pp->plist);

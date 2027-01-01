@@ -73,7 +73,7 @@ static remote_participant_access_rights *find_remote_rights_by_identity(dds_secu
 static DDS_Security_boolean domainid_within_sets(struct domain_id_set *domain, int domain_id);
 static DDS_Security_boolean is_topic_in_criteria(const struct criteria *criteria, const char *topic_name);
 static DDS_Security_boolean is_partition_qos_in_criteria(const struct criteria *criteria, const DDS_Security_PartitionQosPolicy *partitions, permission_rule_type rule_type) ddsrt_nonnull_all ddsrt_attribute_warn_unused_result;
-static DDS_Security_boolean is_partition_in_criteria(const struct criteria *criteria, const char *partition_name);
+static DDS_Security_boolean is_partition_in_criteria(const struct criteria *criteria, const char *partition_name, permission_rule_type rule_type);
 static struct domain_rule *find_domain_rule_in_governance(struct domain_rule *rule, int domain_id);
 static DDS_Security_boolean get_participant_sec_attributes(dds_security_access_control *instance, const DDS_Security_PermissionsHandle permissions_handle,
     DDS_Security_ParticipantSecurityAttributes *attributes, DDS_Security_SecurityException *ex);
@@ -91,6 +91,29 @@ static void sanity_check_local_access_rights(local_participant_access_rights *ri
 static void sanity_check_remote_access_rights(remote_participant_access_rights *rights);
 static TOPIC_TYPE get_topic_type(const char *topic_name);
 
+
+/* Adds the timer for the expiry of the permissions. It may expire immediately, so the
+   object must be one the callback can find, and ac->lock must be held because the callback
+   uses that to wait until the handle of the timer is stored in the object. */
+static void set_validity_end_trigger_locked(dds_security_access_control_impl *ac, AccessControlObject *object, dds_time_t end)
+{
+  assert (end != DDS_TIME_INVALID);
+  if (end != 0)
+    object->timer = add_validity_end_trigger(ac, object->handle, end);
+}
+
+#ifdef ACCESS_CONTROL_USE_ONE_PERMISSION
+/* Existing rights are reused for another participant, but only while they are valid:
+   the grant or the permissions CA may have expired since they were created */
+static bool local_rights_expired(const local_participant_access_rights *rights, DDS_Security_SecurityException *ex)
+{
+  if (rights->_parent.permissions_expiry == 0 || dds_time() < rights->_parent.permissions_expiry)
+    return false;
+  DDS_Security_Exception_set(ex, DDS_ACCESS_CONTROL_PLUGIN_CONTEXT, DDS_SECURITY_ERR_VALIDITY_PERIOD_EXPIRED_CODE, DDS_SECURITY_VALIDATION_FAILED,
+      "Permissions validity period expired");
+  return true;
+}
+#endif
 
 static DDS_Security_PermissionsHandle
 validate_local_permissions(
@@ -117,6 +140,13 @@ validate_local_permissions(
   {
     rights = check_and_create_local_participant_rights(identity_handle, domain_id, participant_qos, ex);
     ac->local_access_rights = rights;
+    /* all participants share the rights and therefore the timer for their expiry */
+    if (rights)
+      set_validity_end_trigger_locked(ac, &rights->_parent, rights->_parent.permissions_expiry);
+  }
+  else if (local_rights_expired(ac->local_access_rights, ex))
+  {
+    rights = NULL;
   }
   else
   {
@@ -135,17 +165,16 @@ validate_local_permissions(
 
     rights = check_and_create_local_participant_rights(identity_handle, domain_id, participant_qos, ex);
     if (rights)
+    {
       access_control_table_insert(ac->local_permissions, (AccessControlObject *)rights);
+      ddsrt_mutex_lock(&ac->lock);
+      set_validity_end_trigger_locked(ac, &rights->_parent, rights->_parent.permissions_expiry);
+      ddsrt_mutex_unlock(&ac->lock);
+    }
   }
 #endif
 
-  if ((permissions_handle = ACCESS_CONTROL_OBJECT_HANDLE(rights)) != DDS_SECURITY_HANDLE_NIL)
-  {
-    assert (rights->_parent.permissions_expiry != DDS_TIME_INVALID);
-    if (rights->_parent.permissions_expiry != 0)
-      rights->_parent.timer = add_validity_end_trigger(ac, permissions_handle, rights->_parent.permissions_expiry);
-  }
-
+  permissions_handle = ACCESS_CONTROL_OBJECT_HANDLE(rights);
   return permissions_handle;
 }
 
@@ -204,13 +233,11 @@ validate_remote_permissions(
 
   if ((permissions_handle = ACCESS_CONTROL_OBJECT_HANDLE(remote_rights)) != DDS_SECURITY_HANDLE_NIL)
   {
-    assert (remote_rights->_parent.permissions_expiry != DDS_TIME_INVALID);
-    if (remote_rights->_parent.permissions_expiry != 0)
-      remote_rights->_parent.timer = add_validity_end_trigger(ac, permissions_handle, remote_rights->_parent.permissions_expiry);
-  }
-
-  if (remote_rights)
     access_control_table_insert(ac->remote_permissions, (AccessControlObject *)remote_rights);
+    ddsrt_mutex_lock(&ac->lock);
+    set_validity_end_trigger_locked(ac, &remote_rights->_parent, remote_rights->_parent.permissions_expiry);
+    ddsrt_mutex_unlock(&ac->lock);
+  }
 
   ACCESS_CONTROL_OBJECT_RELEASE(existing);
   ACCESS_CONTROL_OBJECT_RELEASE(remote_rights);
@@ -1133,12 +1160,12 @@ is_partition_qos_in_criteria(
   {
     case ALLOW_RULE: // allow rules: all partitions must be allowed
       for (unsigned partition_index = 0; partition_index < partitionsToCheck->name._length; partition_index++)
-        if (!is_partition_in_criteria (criteria, partitionsToCheck->name._buffer[partition_index]))
+        if (!is_partition_in_criteria (criteria, partitionsToCheck->name._buffer[partition_index], rule_type))
           return false;
       return true;
     case DENY_RULE: // deny rules: some partitions disallowed
       for (unsigned partition_index = 0; partition_index < partitionsToCheck->name._length; partition_index++)
-        if (is_partition_in_criteria (criteria, partitionsToCheck->name._buffer[partition_index]))
+        if (is_partition_in_criteria (criteria, partitionsToCheck->name._buffer[partition_index], rule_type))
           return true;
       return false;
   }
@@ -1149,7 +1176,8 @@ is_partition_qos_in_criteria(
 static DDS_Security_boolean
 is_partition_in_criteria (
     const struct criteria *criteria,
-    const char *partition_name)
+    const char *partition_name,
+    permission_rule_type rule_type)
 {
   struct partitions *current_partitions;
   struct string_value *current_partition;
@@ -1157,34 +1185,44 @@ is_partition_in_criteria (
   if (criteria == NULL || partition_name == NULL)
     return false;
 
-  // FIXME: the spec is wrong in requiring "fnmatch" because of wildcards in partitions
+  // The spec requires "fnmatch", but that is wrong because partitions in the QoS may contain
+  // wildcards as well. With fnmatch, "allow ?" and "read/write *" would match (because "*" is a
+  // single character and hence matches the pattern "?"), even though "*" matches partition names
+  // that do not consist of a single character, and "deny x" and "read/write *" wouldn't match.
   //
-  // (naturally without specifying what options to use for "fnmatch" even though the spec it refers
-  // to for fnmatch has options ...)
-  //
-  // To match an allow rule, the set of partitions spanned by the partition set of the reader/writer
-  // should be fully contained in the set of partitions spanned by the set in the rule, but with
-  // fnmatch, "allow ?" and "read/write *" match (because "*" is a single character and hence matches
-  // the pattern "?", but it clearly can result in matching partition names that do not consist of a
-  // single character.
-  //
-  // Deny rules are similar: instead of "contained in" what matters is that the intersection of the
-  // two sets must be empty, or it must be denied.
+  // So instead: to match an allow rule, the set of partitions spanned by the partition of the
+  // reader/writer must be fully contained in the set of partitions spanned by the rule, and to match
+  // a deny rule, the intersection of the two sets must be non-empty. For partition names without
+  // wildcards, both are equivalent to fnmatch.
 
-  current_partitions = (struct partitions *) criteria->partitions;
-  while (current_partitions != NULL)
+  // The partitions in an allow rule are considered together, as the reader/writer may use the
+  // names covered by any of them. For a deny rule, one that intersects is sufficient.
+  size_t n = 0, max = 0;
+  const char **allowed = NULL;
+  bool result = false;
+  for (current_partitions = (struct partitions *) criteria->partitions; current_partitions != NULL && !result; current_partitions = (struct partitions *) current_partitions->node.next)
   {
-    current_partition = current_partitions->partition;
-    while (current_partition != NULL)
+    for (current_partition = current_partitions->partition; current_partition != NULL && !result; current_partition = (struct string_value *) current_partition->node.next)
     {
       // empty partition string in permission document comes out as a null pointer
-      if (ac_fnmatch (current_partition->value ? current_partition->value : "", partition_name))
-        return true;
-      current_partition = (struct string_value *)current_partition->node.next;
+      const char *rule_partition = current_partition->value ? current_partition->value : "";
+      if (rule_type == DENY_RULE)
+        result = ac_partition_pattern_intersects (rule_partition, partition_name);
+      else
+      {
+        if (n == max)
+        {
+          max = (max == 0) ? 8 : 2 * max;
+          allowed = ddsrt_realloc (allowed, max * sizeof (*allowed));
+        }
+        allowed[n++] = rule_partition;
+      }
     }
-    current_partitions = (struct partitions *)current_partitions->node.next;
   }
-  return false;
+  if (rule_type == ALLOW_RULE)
+    result = ac_partition_patterns_contain (n, allowed, partition_name);
+  ddsrt_free (allowed);
+  return result;
 }
 
 static DDS_Security_boolean
@@ -1450,8 +1488,12 @@ return_permissions_handle(
     return false;
   }
 
-  if (object->timer != 0)
-    dds_security_timed_dispatcher_remove(ac->dispatcher, object->timer);
+  ddsrt_mutex_lock(&ac->lock);
+  const dds_security_time_event_handle_t timer = object->timer;
+  object->timer = 0;
+  ddsrt_mutex_unlock(&ac->lock);
+  if (timer != 0)
+    dds_security_timed_dispatcher_remove(ac->dispatcher, timer);
 
   access_control_table_remove_object(ac->remote_permissions, object);
   access_control_object_release(object);
@@ -1846,24 +1888,17 @@ validity_callback(dds_security_time_event_handle_t timer, dds_time_t trigger_tim
 {
   validity_cb_info *info = arg;
 
-  DDSRT_UNUSED_ARG(timer);
   DDSRT_UNUSED_ARG(trigger_time);
 
   assert(info);
 
   if (kind == DDS_SECURITY_TIMED_CB_KIND_TIMEOUT)
   {
-    struct AccessControlObject *object = NULL;
+    struct AccessControlObject *object;
 
     assert(info->ac->listener);
 
-#ifdef ACCESS_CONTROL_USE_ONE_PERMISSION
-    if (info->hdl == info->ac->local_access_rights->_parent.handle)
-      object = access_control_object_keep((struct AccessControlObject *)info->ac->local_access_rights);
-#else
-      object = access_control_table_find(info->ac->local_permissions, info->hdl);
-#endif
-
+    object = (struct AccessControlObject *)find_local_access_rights(info->ac, info->hdl);
     if (!object)
       object = access_control_table_find(info->ac->remote_permissions, info->hdl);
 
@@ -1871,9 +1906,16 @@ validity_callback(dds_security_time_event_handle_t timer, dds_time_t trigger_tim
     {
       const dds_security_access_control_listener *ac_listener = info->ac->listener;
 
-      assert(object->timer == timer);
-      object->timer = 0;
-      if (ac_listener->on_revoke_permissions)
+      /* The timer may expire before the function adding it has stored its handle in the
+         object, but that happens with the lock held. If the handle is a different one, the
+         object is not the one this timer was added for. */
+      ddsrt_mutex_lock(&info->ac->lock);
+      const bool match = (object->timer == timer);
+      if (match)
+        object->timer = 0;
+      ddsrt_mutex_unlock(&info->ac->lock);
+
+      if (match && ac_listener->on_revoke_permissions)
         ac_listener->on_revoke_permissions((dds_security_access_control *)info->ac, info->hdl);
       access_control_object_release(object);
     }
@@ -2150,6 +2192,18 @@ read_document(
   return false;
 }
 
+/* The permissions can't remain valid beyond the end of the validity period of the
+   permissions CA that signed them */
+static dds_time_t limit_expiry_to_permissions_ca(dds_time_t expiry, const X509 *permissions_ca)
+{
+  if (permissions_ca == NULL)
+    return expiry;
+  const dds_time_t ca_expiry = ac_X509_certificate_expiry(permissions_ca);
+  if (ca_expiry == DDS_TIME_INVALID || ca_expiry == DDS_NEVER)
+    return expiry;
+  return (expiry == 0 || expiry == DDS_TIME_INVALID || ca_expiry < expiry) ? ca_expiry : expiry;
+}
+
 static bool
 validate_subject_name_in_permissions(struct permissions_parser *permissions_tree,
                                      const char *identity_subject_name,
@@ -2336,7 +2390,7 @@ check_and_create_local_participant_rights(
     }
 
     rights = ac_local_participant_access_rights_new(identity_handle, domain_id, permission_document, permission_ca, permission_subject, governance_tree, permissions_tree);
-    rights->_parent.permissions_expiry = permission_expiry;
+    rights->_parent.permissions_expiry = limit_expiry_to_permissions_ca(permission_expiry, permission_ca);
     sanity_check_local_access_rights(rights);
   }
   else
@@ -2460,6 +2514,7 @@ check_and_create_remote_participant_rights(
     ddsrt_free(permissions);
     goto err_inv_subject;
   }
+  permission_expiry = limit_expiry_to_permissions_ca(permission_expiry, local_rights->permissions_ca);
   rights = ac_remote_participant_access_rights_new(remote_identity_handle, local_rights, permissions, permission_expiry, remote_permissions_token, permission_subject);
   sanity_check_remote_access_rights(rights);
   ddsrt_free(permission_subject);

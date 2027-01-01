@@ -330,11 +330,12 @@ static void handle_spdp_dead (const struct ddsi_receiver_state *rst, const struc
 
   GVLOGDISC ("SPDP ST%x", statusinfo);
 
-  if (datap->present & PP_PARTICIPANT_GUID)
+  // The plist validation accepts GUID_UNKNOWN for PID_PARTICIPANT_GUID, but that is
+  // never a valid participant GUID
+  if ((datap->present & PP_PARTICIPANT_GUID) && datap->participant_guid.entityid.u == DDSI_ENTITYID_PARTICIPANT)
   {
     guid = datap->participant_guid;
     GVLOGDISC (" %"PRIx32":%"PRIx32":%"PRIx32":%"PRIx32, PGUID (guid));
-    assert (guid.entityid.u == DDSI_ENTITYID_PARTICIPANT);
     if (ddsi_is_proxy_participant_deletion_allowed (gv, &guid, &pwr_guid, pwr))
     {
       if (ddsi_delete_proxy_participant_by_guid (gv, &guid, timestamp, false) < 0)
@@ -588,7 +589,10 @@ static enum handle_spdp_result handle_spdp_alive (const struct ddsi_receiver_sta
     }
   }
 
-  if (!(datap->present & PP_PARTICIPANT_GUID) || !(datap->present & PP_BUILTIN_ENDPOINT_SET))
+  // The plist validation accepts GUID_UNKNOWN for PID_PARTICIPANT_GUID, but that is
+  // never a valid participant GUID
+  if (!(datap->present & PP_PARTICIPANT_GUID) || !(datap->present & PP_BUILTIN_ENDPOINT_SET) ||
+      datap->participant_guid.entityid.u != DDSI_ENTITYID_PARTICIPANT)
   {
     GVWARNING ("data (SPDP, vendor %u.%u): no/invalid payload\n", rst->vendor.id[0], rst->vendor.id[1]);
     return HSR_NOT_INTERESTING;

@@ -28,6 +28,7 @@
 #include "dds/ddsi/ddsi_participant.h"
 #include "dds/ddsi/ddsi_entity_index.h"
 #include "dds/ddsi/ddsi_proxy_participant.h"
+#include "ddsi__entity_index.h"
 #include "ddsi__misc.h"
 #include "ddsi__plist.h"
 #include "ddsi__security_omg.h"
@@ -260,11 +261,218 @@ CU_Theory(
 }
 
 
+CU_TheoryDataPoints(ddssec_access_control, permissions_ca_validity) = {
+    CU_DataPoints(const char *,
+    /*                      */"valid",
+    /*                       |     */"expired",
+    /*                       |      |     */"not yet valid",
+    /*                       |      |      |     */"expires while running"),
+    CU_DataPoints(int32_t,   0,     -7200, 3600,  0),     /* permissions CA not before (offset from local time) */
+    CU_DataPoints(int32_t,   3600,  -3600, 7200,  4),     /* permissions CA not after (offset from local time) */
+    CU_DataPoints(bool,      false, true,  true,  false), /* expect pp create failure */
+    CU_DataPoints(uint32_t,  1,     0,     0,     10000), /* write/read data during x ms */
+    CU_DataPoints(bool,      false, false, false, true),  /* expect read data failure */
+    CU_DataPoints(bool,      false, false, false, true),  /* expect failure creating another pp afterwards */
+};
+/* The validity period of the permissions CA must be respected, both when validating
+   the governance and permissions documents and for the expiry of the permissions */
+CU_Theory(
+  (const char * test_descr, int32_t ca_not_before, int32_t ca_not_after, bool exp_pp_fail, uint32_t write_read_dur, bool exp_read_fail, bool exp_late_pp_fail),
+  ddssec_access_control, permissions_ca_validity, .timeout=30)
+{
+  print_test_msg ("running test permissions_ca_validity: %s\n", test_descr);
+
+  char topic_name[100];
+  create_topic_name ("ddssec_access_control_", g_topic_nr++, topic_name, sizeof (topic_name));
+
+  char *ca, *id1, *id2, *id1_subj, *id2_subj;
+  ca = generate_ca ("ca1", TEST_IDENTITY_CA1_PRIVATE_KEY, 0, 3600);
+  id1 = generate_identity (ca, TEST_IDENTITY_CA1_PRIVATE_KEY, "id1", TEST_IDENTITY1_PRIVATE_KEY, 0, 3600, &id1_subj);
+  id2 = generate_identity (ca, TEST_IDENTITY_CA1_PRIVATE_KEY, "id2", TEST_IDENTITY1_PRIVATE_KEY, 0, 3600, &id2_subj);
+
+  char *perm_ca = generate_ca ("perm_ca", TEST_IDENTITY_CA2_PRIVATE_KEY, ca_not_before, ca_not_after);
+  struct smime_signer_ca signer = { .ca_cert = perm_ca, .ca_priv_key = TEST_IDENTITY_CA2_PRIVATE_KEY };
+  char *perm_ca_config;
+  ddsrt_asprintf (&perm_ca_config, "data:,%s", perm_ca);
+
+  dds_time_t now = dds_time ();
+  char * rules_xml = get_permissions_rules (NULL, topic_name, topic_name, NULL, NULL);
+  char * grants[] = {
+    get_permissions_grant ("id1", id1_subj, now, now + DDS_SECS(3600), rules_xml, NULL),
+    get_permissions_grant ("id2", id2_subj, now, now + DDS_SECS(3600), rules_xml, NULL) };
+  char * perm_config = get_permissions_config_ex (grants, 2, smime_sign_with_ca, &signer, true);
+  char * gov_topic_rule = get_governance_topic_rule (topic_name, false, false, true, true, PK_N, BPK_N);
+  char * gov_config = get_governance_config_ex (false, true, PK_N, PK_N, PK_N, gov_topic_rule, smime_sign_with_ca, &signer, true);
+
+  access_control_init (
+      2,
+      (const char *[]) { id1, id2 },
+      (const char *[]) { TEST_IDENTITY1_PRIVATE_KEY, TEST_IDENTITY1_PRIVATE_KEY },
+      (const char *[]) { ca, ca },
+      (bool []) { exp_pp_fail, exp_pp_fail }, NULL, NULL,
+      (bool []) { true, true }, (const char *[]) { gov_config, gov_config },
+      (bool []) { true, true }, (const char *[]) { perm_config, perm_config },
+      (bool []) { true, true }, (const char *[]) { perm_ca_config, perm_ca_config });
+
+  // A second participant in the same domain shares the permissions of the first
+  if (!exp_pp_fail)
+    CU_ASSERT_GT_FATAL (dds_create_participant (DDS_DOMAINID, NULL, NULL), 0);
+
+  if (write_read_dur > 0)
+  {
+    dds_entity_t wr = 0, rd = 0;
+    dds_entity_t pub, sub;
+    dds_entity_t topic0, topic1;
+    rd_wr_init (g_participant[0], &pub, &topic0, &wr, g_participant[1], &sub, &topic1, &rd, topic_name);
+    sync_writer_to_readers(g_participant[0], wr, 1, dds_time() + DDS_SECS(2));
+    write_read_for (wr, g_participant[1], rd, DDS_MSECS (write_read_dur), false, exp_read_fail);
+  }
+
+  // Once the permissions CA has expired, no new participant may use the permissions
+  if (!exp_pp_fail)
+  {
+    const dds_entity_t pp = dds_create_participant (DDS_DOMAINID, NULL, NULL);
+    CU_ASSERT_EQ (pp <= 0, exp_late_pp_fail);
+  }
+
+  access_control_fini (2, (void * []) { gov_topic_rule, gov_config, rules_xml, grants[0], grants[1], perm_config, perm_ca, perm_ca_config, ca, id1_subj, id2_subj, id1, id2 }, 13);
+}
+
 static dds_time_t ceiling_sec (dds_time_t t)
 {
   const dds_time_t s = DDS_SECS (1);
   const dds_time_t t1 = t + s-1;
   return t1 - (t1 % s);
+}
+
+static bool participant_exists (dds_entity_t pp, const ddsi_guid_t *guid)
+{
+  struct dds_entity *e;
+  CU_ASSERT_EQ_FATAL (dds_entity_pin (pp, &e), 0);
+  struct ddsi_domaingv * const gv = &e->m_domain->gv;
+  struct ddsi_thread_state * const thrst = ddsi_lookup_thread_state ();
+  ddsi_thread_state_awake (thrst, gv);
+  const bool exists = (ddsi_entidx_lookup_participant_guid (gv->entity_index, guid) != NULL);
+  ddsi_thread_state_asleep (thrst);
+  dds_entity_unpin (e);
+  return exists;
+}
+
+static bool has_authenticated_proxypp (dds_entity_t pp)
+{
+  struct dds_entity *e;
+  CU_ASSERT_EQ_FATAL (dds_entity_pin (pp, &e), 0);
+  struct ddsi_domaingv * const gv = &e->m_domain->gv;
+  struct ddsi_thread_state * const thrst = ddsi_lookup_thread_state ();
+  struct ddsi_entity_enum_proxy_participant eproxypp;
+  struct ddsi_proxy_participant *proxypp;
+  bool found = false;
+  ddsi_thread_state_awake (thrst, gv);
+  ddsi_entidx_enum_proxy_participant_init (&eproxypp, gv->entity_index);
+  while (!found && (proxypp = ddsi_entidx_enum_proxy_participant_next (&eproxypp)) != NULL)
+  {
+    if (proxypp->sec_attr)
+    {
+      ddsrt_mutex_lock (&proxypp->sec_attr->lock);
+      found = !ddsrt_avl_is_empty (&proxypp->sec_attr->participants);
+      ddsrt_mutex_unlock (&proxypp->sec_attr->lock);
+    }
+  }
+  ddsi_entidx_enum_proxy_participant_fini (&eproxypp);
+  ddsi_thread_state_asleep (thrst);
+  dds_entity_unpin (e);
+  return found;
+}
+
+/* Permissions expiring after they have been checked, but before the participant using them
+   is known to DDSI, must still be revoked */
+CU_Test(ddssec_access_control, permissions_expiry_during_create, .timeout=30)
+{
+  char *id_subj;
+  char *ca = generate_ca ("ca1", TEST_IDENTITY_CA1_PRIVATE_KEY, 0, 3600);
+  char *id = generate_identity (ca, TEST_IDENTITY_CA1_PRIVATE_KEY, "id1", TEST_IDENTITY1_PRIVATE_KEY, 0, 3600, &id_subj);
+  const dds_time_t now = dds_time ();
+  const dds_time_t t_exp = ceiling_sec (now) + DDS_SECS (2);
+  char *rules_xml = get_permissions_rules (NULL, "*", "*", NULL, NULL);
+  char *grant = get_permissions_grant ("id1", id_subj, now, t_exp, rules_xml, NULL);
+  char *perm_config = get_permissions_config (&grant, 1, true);
+
+  test_access_control_set_check_delay (t_exp + DDS_MSECS (300), 0);
+  access_control_init (
+      1, (const char *[]) { id }, (const char *[]) { TEST_IDENTITY1_PRIVATE_KEY }, (const char *[]) { ca },
+      (bool []) { false }, NULL, NULL,
+      (bool []) { true }, (const char *[]) { PF_F COMMON_ETC_PATH ("default_governance.p7s") },
+      (bool []) { true }, (const char *[]) { perm_config },
+      (bool []) { true }, (const char *[]) { PF_F COMMON_ETC_PATH ("default_permissions_ca.pem") });
+  test_access_control_set_check_delay (0, 0);
+  CU_ASSERT_GT (dds_time (), t_exp);
+
+  dds_guid_t g;
+  ddsi_guid_t guid;
+  CU_ASSERT_EQ_FATAL (dds_get_guid (g_participant[0], &g), 0);
+  memcpy (&guid, &g, sizeof (guid));
+  guid = ddsi_ntoh_guid (guid);
+  bool exists = true;
+  for (const dds_time_t tend = dds_time () + DDS_SECS (2); exists && dds_time () < tend; )
+  {
+    if ((exists = participant_exists (g_participant[0], &guid)) == true)
+      dds_sleepfor (DDS_MSECS (10));
+  }
+  CU_ASSERT (!exists);
+
+  access_control_fini (1, (void * []) { ca, id, id_subj, rules_xml, grant, perm_config }, 6);
+}
+
+/* Same for the permissions of a remote participant. That one doesn't revoke its own permissions,
+   or it would disappear because of that. The permissions of a participant that is already known
+   must be revoked without waiting for the handshake. */
+CU_TheoryDataPoints(ddssec_access_control, permissions_expiry_during_handshake) = {
+  CU_DataPoints(bool, false, true) /* local permissions expire instead of remote ones */
+};
+CU_Theory((bool local_expires), ddssec_access_control, permissions_expiry_during_handshake, .timeout=60)
+{
+  print_test_msg ("running test permissions_expiry_during_handshake: %s permissions expire\n", local_expires ? "local" : "remote");
+  char *id1_subj, *id2_subj;
+  char *ca = generate_ca ("ca1", TEST_IDENTITY_CA1_PRIVATE_KEY, 0, 3600);
+  char *id1 = generate_identity (ca, TEST_IDENTITY_CA1_PRIVATE_KEY, "id1", TEST_IDENTITY1_PRIVATE_KEY, 0, 3600, &id1_subj);
+  char *id2 = generate_identity (ca, TEST_IDENTITY_CA1_PRIVATE_KEY, "id2", TEST_IDENTITY1_PRIVATE_KEY, 0, 3600, &id2_subj);
+  const dds_time_t now = dds_time ();
+  const dds_time_t t_exp = ceiling_sec (now) + DDS_SECS (2);
+  char *rules_xml = get_permissions_rules (NULL, "*", "*", NULL, NULL);
+  char *grants[] = {
+    get_permissions_grant ("id1", id1_subj, now, local_expires ? t_exp : now + DDS_SECS (3600), rules_xml, NULL),
+    get_permissions_grant ("id2", id2_subj, now, local_expires ? now + DDS_SECS (3600) : t_exp, rules_xml, NULL) };
+  char *perm_config = get_permissions_config (grants, 2, true);
+  const char *gov = PF_F COMMON_ETC_PATH ("default_governance.p7s"), *perm_ca = PF_F COMMON_ETC_PATH ("default_permissions_ca.pem");
+
+  test_access_control_set_check_delay (0, t_exp + (local_expires ? DDS_SECS (1) : DDS_MSECS (300)));
+  access_control_init (
+      2, (const char *[]) { id1, id2 }, (const char *[]) { TEST_IDENTITY1_PRIVATE_KEY, TEST_IDENTITY1_PRIVATE_KEY }, (const char *[]) { ca, ca },
+      (bool []) { false, false }, (const char *[]) { NULL, "init_test_access_control_wrapped_no_listener" }, NULL,
+      (bool []) { true, true }, (const char *[]) { gov, gov },
+      (bool []) { true, true }, (const char *[]) { perm_config, perm_config },
+      (bool []) { true, true }, (const char *[]) { perm_ca, perm_ca });
+
+  CU_ASSERT_LT (dds_time (), t_exp);
+
+  if (local_expires)
+  {
+    dds_guid_t g;
+    ddsi_guid_t guid;
+    CU_ASSERT_EQ_FATAL (dds_get_guid (g_participant[0], &g), 0);
+    memcpy (&guid, &g, sizeof (guid));
+    guid = ddsi_ntoh_guid (guid);
+    dds_sleepfor (t_exp + DDS_MSECS (500) - dds_time ());
+    CU_ASSERT (!participant_exists (g_participant[0], &guid));
+  }
+
+  // If the revocation is lost, the handshake completes after the delay and the remote
+  // participant remains authenticated
+  dds_sleepfor (t_exp + DDS_SECS (2) - dds_time ());
+  CU_ASSERT (!has_authenticated_proxypp (g_participant[0]));
+
+  test_access_control_set_check_delay (0, 0);
+  access_control_fini (2, (void * []) { ca, id1, id2, id1_subj, id2_subj, rules_xml, grants[0], grants[1], perm_config }, 9);
 }
 
 #define N_WR 3
@@ -1151,6 +1359,19 @@ CU_Test(ddssec_access_control, partition)
     { PS("Q"), PS("", "x"), PS("", "x"), true },
     { PS("Q"), PS("", "x"), PS("x", "y"), true },
     { PS("Q"), PS("", "x"), PS("y"), false },
+
+    // wildcards in the partition QoS: denied if any matching partition is denied,
+    // allowed only if all matching partitions are allowed
+    { PS("Q"), PS("xy"), PS("x*"), true },
+    { PS("Q"), PS("xy"), PS("*"), true },
+    { PS("Q"), PS("xy"), PS("x?"), true },
+    { PS("Q"), PS("xy"), PS("y*"), false },
+    { PS("x?"), PS("*"), PS("x*"), true },
+    { PS("x?"), PS("*"), PS("x?"), false },
+    { PS("x*"), PS("*"), PS("xy*"), false },
+    { PS("??"), PS("*"), PS("*"), true },
+    { PS("?", "??*"), PS("*"), PS("?*"), false }, // allowed by the two together
+    { PS("?", "??*"), PS("*"), PS("*"), true }, // "*" includes the default partition
 #undef PS
   };
   // The generated configuration has the allow rule comes first,
