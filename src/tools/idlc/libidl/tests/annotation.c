@@ -1616,6 +1616,17 @@ CU_Test(idl_annotation, data_representation)
     //unsupported annotations
     {"@data_representation module m { struct s { char c; }; };", IDL_RETCODE_SEMANTIC_ERROR},
     {"@data_representation(1) enum e { e_0, e_1, e_2 };", IDL_RETCODE_SEMANTIC_ERROR},
+    {"struct s { @data_representation(0) long member; };", IDL_RETCODE_SEMANTIC_ERROR},
+    {"union u switch(long) { case 1: @data_representation(0) long c; };", IDL_RETCODE_SEMANTIC_ERROR},
+    {"union u switch(@data_representation(0) long) { case 1: long c; };", IDL_RETCODE_SEMANTIC_ERROR},
+    {"@data_representation(0) typedef long my_long;", IDL_RETCODE_SEMANTIC_ERROR},
+    {"typedef sequence<@data_representation(0) long> my_seq;", IDL_RETCODE_SEMANTIC_ERROR},
+    {"@data_representation(0) enum e { e_0, e_1, e_2 };", IDL_RETCODE_SEMANTIC_ERROR},
+    {"@data_representation(0) struct s; struct s { long l; };", IDL_RETCODE_SEMANTIC_ERROR},
+    //zero mask on valid target types
+    {S("s","0"), IDL_RETCODE_SEMANTIC_ERROR},
+    {U("u","0"), IDL_RETCODE_SEMANTIC_ERROR},
+    {M("m","0","struct s { char c; };"), IDL_RETCODE_SEMANTIC_ERROR},
     //on modules, should also propagate down
     {M("m","1","struct s {char c;};"), IDL_RETCODE_OK, {1, 1} },
     {M("m","XCDR1","struct s {char c;};"), IDL_RETCODE_OK, {XCDR1, XCDR1} },
@@ -1623,10 +1634,12 @@ CU_Test(idl_annotation, data_representation)
     {M("m","XML|XCDR2", S("s","XML") U("u","XCDR2")), IDL_RETCODE_OK, {XML | XCDR2, XML, XCDR2} },
     //on structs
     {S("s","2"), IDL_RETCODE_OK, {2} },
+    {S("s","XCDR1"), IDL_RETCODE_OK, {XCDR1} },
     {S("s","XCDR1|XCDR2"), IDL_RETCODE_OK, {XCDR1 | XCDR2} },
     //on unions
     {U("u","4"), IDL_RETCODE_OK, {4} },
     {U("u","XML"), IDL_RETCODE_OK, {XML} },
+    {U("u","XCDR2"), IDL_RETCODE_OK, {XCDR2} },
     //clashes with extensibility
     {"@data_representation(XCDR1) @mutable struct a { long f1; };", IDL_RETCODE_SEMANTIC_ERROR },
     {"@data_representation(XCDR1) @mutable union u switch (long) { case 1: long f1; };", IDL_RETCODE_SEMANTIC_ERROR },

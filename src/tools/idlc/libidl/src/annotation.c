@@ -825,9 +825,17 @@ annotate_datarepresentation(
   assert (literal->value.uint64 <= UINT32_MAX);
   allowable_data_representations_t val = (allowable_data_representations_t)literal->value.uint64;
 
-  if (0 == val) {
+  if (!idl_is_module(node) && !idl_is_struct(node) && !idl_is_union(node)) {
     idl_error(pstate, idl_location(annotation_appl),
-      "no viable datarepresentations for type %s", idl_name(node)->identifier);
+      "@data_representation can only be assigned to modules, structs and unions");
+    return IDL_RETCODE_SEMANTIC_ERROR;
+  }
+
+  if (0 == val) {
+    const char *identifier = idl_identifier(node);
+    idl_error(pstate, idl_location(annotation_appl),
+      "no viable datarepresentations for type %s",
+      identifier ? identifier : idl_construct(node));
     return IDL_RETCODE_SEMANTIC_ERROR;
   }
 
@@ -837,7 +845,8 @@ annotate_datarepresentation(
   } else if (idl_is_struct(node)) {
     ((idl_struct_t*)node)->data_representation.annotation = annotation_appl;
     ((idl_struct_t*)node)->data_representation.value = val;
-  } else if (idl_is_union(node)) {
+  } else {
+    assert(idl_is_union(node));
     if (((idl_union_t*)node)->extensibility.value == IDL_MUTABLE && !(val & IDL_DATAREPRESENTATION_FLAG_XCDR2)) {
       idl_error(pstate, idl_location(annotation_appl),
         "Datarepresentation does not support XCDR2, but mutable extensibility set.");
@@ -845,10 +854,6 @@ annotate_datarepresentation(
     }
     ((idl_union_t*)node)->data_representation.annotation = annotation_appl;
     ((idl_union_t*)node)->data_representation.value = val;
-  } else {
-    idl_error(pstate, idl_location(annotation_appl),
-      "@data_representation can only be assigned to modules, structs and unions");
-    return IDL_RETCODE_SEMANTIC_ERROR;
   }
 
   return IDL_RETCODE_OK;
