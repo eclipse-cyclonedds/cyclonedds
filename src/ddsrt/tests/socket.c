@@ -20,6 +20,10 @@
 #include <TargetConditionals.h>
 #endif
 
+#if !LWIP_SOCKET && !defined(_WIN32)
+#include <netdb.h>
+#endif
+
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -242,4 +246,34 @@ CU_Theory((char *name, int af, dds_return_t exp), ddsrt_gethostbyname, ipv6, .in
   (void)exp;
   CU_PASS("DNS and IPv6 are not supported");
 #endif /* DDSRT_HAVE_IPV6 */
+}
+
+CU_Test(ddsrt_gethostbyname, all_addresses, .init=setup, .fini=teardown)
+{
+#if DDSRT_HAVE_GETADDRINFO
+  /* Usually has an IPv4 and an IPv6 address */
+  const char *name = "localhost";
+  struct addrinfo hints, *res = NULL;
+  memset(&hints, 0, sizeof(hints));
+  hints.ai_family = AF_UNSPEC;
+  if (getaddrinfo(name, NULL, &hints, &res) != 0) {
+    CU_PASS("localhost is not known");
+    return;
+  }
+
+  ddsrt_hostent_t *hent = NULL;
+  dds_return_t rc = ddsrt_gethostbyname(name, AF_UNSPEC, &hent);
+  CU_ASSERT_EQ_FATAL (rc, DDS_RETCODE_OK);
+  size_t i = 0;
+  for (const struct addrinfo *ai = res; ai != NULL; ai = ai->ai_next, i++) {
+    CU_ASSERT_LT_FATAL (i, hent->naddrs);
+    CU_ASSERT_EQ (hent->addrs[i].ss_family, ai->ai_addr->sa_family);
+    CU_ASSERT_MEMEQ (&hent->addrs[i], (size_t) ai->ai_addrlen, ai->ai_addr, (size_t) ai->ai_addrlen);
+  }
+  CU_ASSERT_EQ (i, hent->naddrs);
+  ddsrt_free(hent);
+  freeaddrinfo(res);
+#else
+  CU_PASS("getaddrinfo is not supported");
+#endif
 }

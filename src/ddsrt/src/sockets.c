@@ -395,7 +395,7 @@ ddsrt_gethostbyname(const char *name, int af, ddsrt_hostent_t **hentp)
              addrno < naddrs && ai != NULL;
              addrno++, ai = ai->ai_next)
         {
-          memcpy(&hent->addrs[addrno], res->ai_addr, res->ai_addrlen);
+          memcpy(&hent->addrs[addrno], ai->ai_addr, ai->ai_addrlen);
         }
       } else {
         freeaddrinfo(res);
