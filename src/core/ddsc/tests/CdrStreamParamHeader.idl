@@ -150,6 +150,10 @@ module CdrStreamMutable {
     @id(2) @optional @must_understand uint32 f2;
   };
 
+  @mutable union reserved_choice switch (int32) {
+    case 1: string text;
+  };
+
   @nested @mutable struct single_field { @id(1) uint32 first; };
   @nested @mutable struct two_fields : single_field { @id(2) uint32 added; };
   @nested @mutable struct key_and_mu {
