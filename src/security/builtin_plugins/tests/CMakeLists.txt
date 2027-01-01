@@ -14,6 +14,7 @@ include(CUnit)
 set(security_auth_test_sources
     "common/src/loader.c"
     "common/src/handshake_helper.c"
+    "common/src/random_helper.c"
     "get_authenticated_peer_credential_token/src/get_authenticated_peer_credential_token_utests.c"
     "process_handshake/src/process_handshake_utests.c"
     "validate_begin_handshake_reply/src/validate_begin_handshake_reply_utests.c"
@@ -48,6 +49,7 @@ set(security_crypto_test_sources
     "encode_rtps_message/src/encode_rtps_message_utests.c"
     "encode_serialized_payload/src/encode_serialized_payload_utests.c"
     "preprocess_secure_submsg/src/preprocess_secure_submsg_utests.c"
+    "random_failure/src/random_failure_utests.c"
     "register_local_datareader/src/register_local_datareader_utests.c"
     "register_local_datawriter/src/register_local_datawriter_utests.c"
     "register_local_participant/src/register_local_participant_utests.c"

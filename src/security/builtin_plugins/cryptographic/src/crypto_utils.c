@@ -113,20 +113,21 @@ crypto_get_key_size(
   }
 }
 
-uint32_t
-crypto_get_random_uint32(void)
+bool
+crypto_get_random_bytes(
+    void *buffer,
+    size_t size,
+    DDS_Security_SecurityException *ex)
 {
-  uint32_t val;
-  RAND_bytes((unsigned char *)&val, sizeof(uint32_t));
-  return val;
-}
-
-uint64_t
-crypto_get_random_uint64(void)
-{
-  uint64_t val;
-  RAND_bytes((unsigned char *)&val, sizeof(uint64_t));
-  return val;
+  assert (size <= INT_MAX);
+  // RAND_bytes returns 0 or -1 on failure
+  if (RAND_bytes(buffer, (int)size) != 1)
+  {
+    DDS_Security_Exception_set(ex, DDS_CRYPTO_PLUGIN_CONTEXT, DDS_SECURITY_ERR_CANNOT_GENERATE_RANDOM_CODE, 0,
+        DDS_SECURITY_ERR_CANNOT_GENERATE_RANDOM_MESSAGE);
+    return false;
+  }
+  return true;
 }
 
 unsigned char *

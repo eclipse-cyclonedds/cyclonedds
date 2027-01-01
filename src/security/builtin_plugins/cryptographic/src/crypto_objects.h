@@ -215,7 +215,8 @@ void crypto_master_key_material_set(
 
 session_key_material *
 crypto_session_key_material_new(
-    master_key_material *master_key);
+    master_key_material *master_key,
+    DDS_Security_SecurityException *ex);
 
 bool crypto_session_key_material_update(
     session_key_material *session,

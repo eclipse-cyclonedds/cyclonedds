@@ -972,7 +972,7 @@ AuthenticationAlgoKind_t get_authentication_algo_kind(X509 *cert)
 AuthenticationChallenge * generate_challenge(DDS_Security_SecurityException *ex)
 {
   AuthenticationChallenge *result = ddsrt_malloc(sizeof(*result));
-  if (RAND_bytes(result->value, sizeof(result->value)) < 0)
+  if (RAND_bytes(result->value, sizeof(result->value)) != 1)
   {
     DDS_Security_Exception_set_with_openssl_error(ex, DDS_AUTH_PLUGIN_CONTEXT, DDS_SECURITY_ERR_UNDEFINED_CODE, DDS_SECURITY_VALIDATION_FAILED, "Failed to generate a 256 bit random number ");
     ddsrt_free(result);
