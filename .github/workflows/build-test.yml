@@ -290,6 +290,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - name: 'FreeRTOS 10.6 + lwIP (Deb, QEMU Cortex-M7)'
+            version: V10.6.2
           - name: 'FreeRTOS 11.3 LTS + lwIP (Deb, QEMU Cortex-M7)'
             version: V11.3.1
     env:
