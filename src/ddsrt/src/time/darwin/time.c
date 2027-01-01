@@ -61,7 +61,7 @@ ddsrt_mtime_t ddsrt_time_monotonic(void)
     (void)mach_timebase_info(&timeInfo);
   }
 
-  return (ddsrt_mtime_t) { mt * timeInfo.numer / timeInfo.denom };
+  return (ddsrt_mtime_t) { (int64_t) (mt * timeInfo.numer / timeInfo.denom) };
 #endif
 }
 
