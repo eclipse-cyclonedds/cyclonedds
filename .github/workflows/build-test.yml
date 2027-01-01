@@ -254,6 +254,34 @@ jobs:
           cmake -B build -DCMAKE_BUILD_TYPE=Release -DENABLE_SSL=off -DWERROR=on ${{ matrix.cmake_args }}
           cmake --build build --parallel 4
 
+  freebsd:
+    name: B&T ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: 'FreeBSD 15.2 + Clang (Deb, x86_64)'
+            release: '15.2'
+          - name: 'FreeBSD 14.5 + Clang (Deb, x86_64)'
+            release: '14.5'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6.0.2
+      - name: Build and test in a virtual machine
+        uses: vmactions/freebsd-vm@v1.6.2
+        with:
+          release: ${{ matrix.release }}
+          usesh: true
+          prepare: pkg install -y cmake-core
+          run: |
+            set -e
+            cmake -B build -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=on -DBUILD_EXAMPLES=on -DWERROR=on
+            cmake --build build --parallel 4 -- -k
+            cd build
+            ctest --repeat after-timeout:3 -j 4 --output-on-failure
+
   freertos:
     name: B&T ${{ matrix.name }}
     runs-on: ubuntu-24.04

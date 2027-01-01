@@ -32,6 +32,7 @@ Code examples are provided for each of these platforms throughout the
 
 Other platforms where |var-project-short| is supported (with some caveats):
 
+- FreeBSD
 - FreeRTOS
 - QNX
 - Zephyr
