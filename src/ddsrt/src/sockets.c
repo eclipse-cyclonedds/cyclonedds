@@ -239,6 +239,8 @@ dds_return_t ddsrt_sockaddrtostr(const void *sa, char *buf, size_t size)
 #if LWIP_SOCKET
 DDSRT_WARNING_GNUC_OFF(sign-conversion)
 #endif
+/* socklen_t is a signed type on 32-bit Android */
+DDSRT_WARNING_CLANG_OFF(sign-conversion)
   switch (((struct sockaddr *)sa)->sa_family) {
     case AF_INET:
 #if DDSRT_HAVE_INET_NTOP
@@ -261,6 +263,7 @@ DDSRT_WARNING_GNUC_OFF(sign-conversion)
     default:
       return DDS_RETCODE_BAD_PARAMETER;
   }
+DDSRT_WARNING_CLANG_ON(sign-conversion)
 #if LWIP_SOCKET
 DDSRT_WARNING_GNUC_ON(sign-conversion)
 #endif
@@ -395,7 +398,7 @@ ddsrt_gethostbyname(const char *name, int af, ddsrt_hostent_t **hentp)
              addrno < naddrs && ai != NULL;
              addrno++, ai = ai->ai_next)
         {
-          memcpy(&hent->addrs[addrno], ai->ai_addr, ai->ai_addrlen);
+          memcpy(&hent->addrs[addrno], ai->ai_addr, (size_t) ai->ai_addrlen);
         }
       } else {
         freeaddrinfo(res);

@@ -265,7 +265,7 @@ copyaddr(ddsrt_ifaddrs_t **ifap, const struct ifaddrs *sys_ifa, enum ddsrt_iftyp
   assert(ifap != NULL);
   assert(sys_ifa != NULL);
 
-  sz = ddsrt_sockaddr_get_size(sys_ifa->ifa_addr);
+  sz = (size_t) ddsrt_sockaddr_get_size(sys_ifa->ifa_addr);
   ifa = ddsrt_calloc_s(1, sizeof(*ifa));
   if (ifa == NULL) {
     err = DDS_RETCODE_OUT_OF_RESOURCES;
