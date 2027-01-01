@@ -65,9 +65,6 @@ typedef struct {
 #define DDSI_DURATION_INVALID ((ddsi_duration_t) { DDSI_DURATION_INVALID_SECONDS, DDSI_DURATION_INVALID_FRACTION })
 
 /** @component time_utils */
-bool ddsi_is_valid_timestamp (ddsi_time_t t);
-
-/** @component time_utils */
 ddsi_time_t ddsi_wctime_to_ddsi_time (ddsrt_wctime_t t);
 
 /** @component time_utils */
@@ -75,9 +72,6 @@ ddsi_time22_t ddsi_wctime_to_ddsi_time22 (ddsrt_wctime_t t);
 
 /** @component time_utils */
 ddsrt_wctime_t ddsi_wctime_from_ddsi_time (ddsi_time_t x);
-
-/** @component time_utils */
-bool ddsi_is_valid_timestamp22 (ddsi_time22_t t);
 
 /** @component time_utils */
 ddsrt_wctime_t ddsi_wctime_from_ddsi_time22 (ddsi_time22_t x);

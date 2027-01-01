@@ -14,20 +14,6 @@
 #include "dds/ddsrt/static_assert.h"
 #include "ddsi__time.h"
 
-bool ddsi_is_valid_timestamp (ddsi_time_t t)
-{
-  // all bit patterns are valid DDSI Timestamps (including "invalid"!), but we reject infinity
-  // because it is not a point in time
-  return !(t.seconds == DDSI_TIME_INFINITE_SECONDS && t.fraction == DDSI_TIME_INFINITE_FRACTION);
-}
-
-bool ddsi_is_valid_timestamp22 (ddsi_time22_t t)
-{
-  // all bit patterns are valid DDSI Timestamps (including "invalid"!), but we reject infinity
-  // because it is not a point in time
-  return !(t.seconds == DDSI_TIME22_INFINITE_SECONDS && t.fraction == DDSI_TIME22_INFINITE_FRACTION);
-}
-
 static ddsi_time_t to_ddsi_time (int64_t t)
 {
   assert (t >= 0 || t == DDS_TIME_INVALID);
