@@ -352,8 +352,9 @@ DDS_Security_Serialize_UserDataQosPolicy(
     if (seq->_length > 0) {
         serbuffer_align(ser, sizeof(uint32_t));
         DDS_Security_Serialize_uint16(ser, PID_USER_DATA);
-        DDS_Security_Serialize_uint16(ser, (unsigned short)seq->_length);
+        DDS_Security_Serialize_mark_len(ser);
         DDS_Security_Serialize_OctetSeq(ser, seq);
+        DDS_Security_Serialize_update_len(ser);
     }
 }
 
@@ -696,20 +697,15 @@ DDS_Security_Deserialize_DataHolder(
 static int
 DDS_Security_Deserialize_PropertyQosPolicy(
      DDS_Security_Deserializer dser,
-     DDS_Security_PropertyQosPolicy *policy,
-     size_t len)
+     DDS_Security_PropertyQosPolicy *policy)
 {
-    size_t sl = dser->remain;
-
     if (!DDS_Security_Deserialize_PropertySeq(dser, &policy->value))
         return 0;
 
+    /* The binary properties are optional */
     DDS_Security_Deserialize_align(dser, 4);
-    size_t consumed = sl - dser->remain;
-    if (consumed > len) {
-        return 0;
-    } else if (len - consumed >= 4) {
-         return DDS_Security_Deserialize_BinaryPropertySeq(dser, &policy->binary_value);
+    if (dser->remain >= 4) {
+        return DDS_Security_Deserialize_BinaryPropertySeq(dser, &policy->binary_value);
     }
     return 1;
 }
@@ -759,31 +755,39 @@ DDS_Security_Deserialize_ParticipantBuiltinTopicData(
                   "Deserialize parameter failed: payload too long for buffer");
             r = 0;
         } else {
+            /* Parse the value using a deserializer limited to this parameter, so that the lengths
+               embedded in the value can't make it run into the parameters that follow. */
+            struct DDS_Security_Deserializer param = {
+                .buffer = dser->cursor,
+                .cursor = dser->cursor,
+                .size = len,
+                .remain = len
+            };
+            dser->cursor += len;
+            dser->remain -= len;
             switch (pid) {
             case PID_PARTICIPANT_GUID:
-                r = DDS_Security_Deserialize_BuiltinTopicKey(dser, pdata->key);
+                r = DDS_Security_Deserialize_BuiltinTopicKey(&param, pdata->key);
                 break;
             case PID_USER_DATA:
-                r = DDS_Security_Deserialize_OctetSeq(dser, &pdata->user_data.value);
+                r = DDS_Security_Deserialize_OctetSeq(&param, &pdata->user_data.value);
                 break;
             case PID_IDENTITY_TOKEN:
-                r = DDS_Security_Deserialize_DataHolder(dser, &pdata->identity_token);
+                r = DDS_Security_Deserialize_DataHolder(&param, &pdata->identity_token);
                 break;
             case PID_PERMISSIONS_TOKEN:
-                r = DDS_Security_Deserialize_DataHolder(dser, &pdata->permissions_token);
+                r = DDS_Security_Deserialize_DataHolder(&param, &pdata->permissions_token);
                 break;
             case PID_PROPERTY_LIST:
-                r = DDS_Security_Deserialize_PropertyQosPolicy(dser, &pdata->property, len);
+                r = DDS_Security_Deserialize_PropertyQosPolicy(&param, &pdata->property);
                 break;
             case PID_PARTICIPANT_SECURITY_INFO:
-                r = DDS_Security_Deserialize_ParticipantSecurityInfo(dser, &pdata->security_info);
+                r = DDS_Security_Deserialize_ParticipantSecurityInfo(&param, &pdata->security_info);
                 break;
             case PID_SENTINEL:
                 ready = 1;
                 break;
             default:
-                dser->cursor += len;
-                dser->remain -= len;
                 break;
             }
             if (!r) {
