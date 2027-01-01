@@ -71,7 +71,7 @@ dds_return_t ddsrt_stat(const char *path, struct ddsrt_stat *buf)
 
     r = stat(path, &_buf);
     if (r == 0) {
-        buf->stat_mode = _buf.st_mode;
+        buf->stat_mode = (ddsrt_mode_t) _buf.st_mode;
         buf->stat_size = (size_t) _buf.st_size;
         buf->stat_mtime = DDS_SECS(_buf.st_mtime);
         result = DDS_RETCODE_OK;
