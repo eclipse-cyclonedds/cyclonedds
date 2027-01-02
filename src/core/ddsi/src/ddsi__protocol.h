@@ -325,6 +325,10 @@ typedef union ddsi_rtps_submessage {
 
 #define DDSI_PID_ADLINK_BUILTIN_ENDPOINT_SET         (DDSI_PID_VENDORSPECIFIC_FLAG | 0x0u)
 
+/* Product version sent by RTI Connext (incl. Micro), eProsima Fast DDS and
+   Twin Oaks CoreDX, each with its own vendor id: 4 octets */
+#define DDSI_PID_PRODUCT_VERSION                     (DDSI_PID_VENDORSPECIFIC_FLAG | 0x0u)
+
 /* parameter ids for READER_DATA_LIFECYCLE & WRITER_DATA_LIFECYCLE are
    undefined, but let's publish them anyway */
 #define DDSI_PID_ADLINK_READER_DATA_LIFECYCLE        (DDSI_PID_VENDORSPECIFIC_FLAG | 0x2u)

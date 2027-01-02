@@ -13,6 +13,8 @@
 
 #include "dds/ddsrt/cdtors.h"
 #include "dds/ddsrt/environ.h"
+#include "dds/ddsrt/heap.h"
+#include "dds/ddsrt/static_assert.h"
 #include "dds/ddsi/ddsi_entity.h"
 #include "dds/ddsi/ddsi_participant.h"
 #include "dds/ddsi/ddsi_proxy_endpoint.h"
@@ -227,4 +229,41 @@ dds_return_t dds_lookup_participant (dds_domainid_t domain_id, dds_entity_t *par
   ddsrt_mutex_unlock (&dds_global.m_mutex);
   dds_entity_unpin_and_drop_ref (&dds_global.m_entity);
   return ret;
+}
+
+dds_return_t dds_get_participant_version_info (dds_entity_t entity, const dds_guid_t *guid, dds_participant_version_info_t *info)
+{
+  dds_entity *e;
+  dds_return_t ret;
+  if (guid == NULL || info == NULL)
+    return DDS_RETCODE_BAD_PARAMETER;
+  if ((ret = dds_entity_pin (entity, &e)) != DDS_RETCODE_OK)
+    return ret;
+  if (e->m_domain == NULL)
+    ret = DDS_RETCODE_ILLEGAL_OPERATION;
+  else
+  {
+    struct ddsi_domaingv * const gv = &e->m_domain->gv;
+    const ddsi_guid_t ppguid = dds_guid_to_ddsi_guid (*guid);
+    ddsi_vendorid_t vendor = { { 0, 0 } };
+    ddsi_protocol_version_t protover = { 0, 0 };
+    memset (info, 0, sizeof (*info));
+    ddsi_thread_state_awake (ddsi_lookup_thread_state (), gv);
+    ret = ddsi_participant_version_info (gv, &ppguid, &vendor, &protover, &info->version);
+    ddsi_thread_state_asleep (ddsi_lookup_thread_state ());
+    DDSRT_STATIC_ASSERT (sizeof (info->vendor_id.id) == sizeof (vendor.id));
+    memcpy (info->vendor_id.id, vendor.id, sizeof (info->vendor_id.id));
+    info->protocol_version.major = protover.major;
+    info->protocol_version.minor = protover.minor;
+  }
+  dds_entity_unpin (e);
+  return ret;
+}
+
+void dds_free_participant_version_info (dds_participant_version_info_t *info)
+{
+  if (info == NULL)
+    return;
+  ddsrt_free (info->version);
+  info->version = NULL;
 }

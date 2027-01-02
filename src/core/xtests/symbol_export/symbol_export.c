@@ -172,6 +172,8 @@ int main (int argc, char **argv)
   dds_get_children (1, ptr, 0);
   dds_get_domainid (1, ptr);
   dds_lookup_participant (0, ptr, 0);
+  dds_get_participant_version_info (1, ptr, ptr2);
+  dds_free_participant_version_info (ptr);
   dds_create_topic (1, ptr, ptr, ptr, ptr);
   dds_create_topic_sertype (1, ptr, ptr, ptr, ptr, ptr);
   dds_find_topic (0, 1, ptr, ptr, 0);

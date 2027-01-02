@@ -10,6 +10,8 @@
 
 #include <stdint.h>
 #include <stdlib.h>
+#include <stdio.h>
+#include <string.h>
 
 #include "dds/dds.h"
 #include "CUnit/Test.h"
@@ -472,4 +474,111 @@ CU_Test(ddsc_participant_lookup, deleted) {
   CU_ASSERT_EQ_FATAL (participants[0], participant);
 
   dds_delete (participant);
+}
+
+static void check_own_version (const dds_participant_version_info_t *info)
+{
+  // what is sent in SPDP: node/version/host/target
+  CU_ASSERT_EQ (info->vendor_id.id[0], 1);
+  CU_ASSERT_EQ (info->vendor_id.id[1], 0x10);
+  CU_ASSERT_FATAL (info->version != NULL);
+  const char *suffix = "/" DDS_VERSION "/" DDS_HOST_NAME "/" DDS_TARGET_NAME;
+  const size_t len = strlen (info->version);
+  CU_ASSERT_FATAL (len > strlen (suffix));
+  CU_ASSERT_STREQ (info->version + len - strlen (suffix), suffix);
+}
+
+CU_Test(ddsc_participant_version_info, local)
+{
+  const dds_entity_t pp = dds_create_participant (DDS_DOMAIN_DEFAULT, NULL, NULL);
+  CU_ASSERT_GT_FATAL (pp, 0);
+  dds_guid_t guid;
+  dds_return_t rc = dds_get_guid (pp, &guid);
+  CU_ASSERT_EQ_FATAL (rc, DDS_RETCODE_OK);
+  dds_participant_version_info_t info;
+  rc = dds_get_participant_version_info (pp, &guid, &info);
+  CU_ASSERT_EQ_FATAL (rc, DDS_RETCODE_OK);
+  check_own_version (&info);
+  CU_ASSERT_EQ (info.protocol_version.major, 2);
+  CU_ASSERT_EQ (info.protocol_version.minor, 5);
+  dds_free_participant_version_info (&info);
+  CU_ASSERT (info.version == NULL);
+  dds_free_participant_version_info (&info);
+  dds_free_participant_version_info (NULL);
+  dds_delete (pp);
+}
+
+CU_Test(ddsc_participant_version_info, remote)
+{
+  // Two domains with the same external domain id discover each other,
+  // domain 1 advertises a different protocol version
+  const char *config = "${CYCLONEDDS_URI}${CYCLONEDDS_URI:+,}<Discovery><ExternalDomainId>0</ExternalDomainId></Discovery>";
+  const char *config1 = "${CYCLONEDDS_URI}${CYCLONEDDS_URI:+,}<Discovery><ExternalDomainId>0</ExternalDomainId></Discovery><Compatibility><ProtocolVersion>2.1</ProtocolVersion></Compatibility>";
+  char *conf0 = ddsrt_expand_envvars (config, 0);
+  char *conf1 = ddsrt_expand_envvars (config1, 1);
+  const dds_entity_t dom0 = dds_create_domain (0, conf0);
+  CU_ASSERT_GT_FATAL (dom0, 0);
+  const dds_entity_t dom1 = dds_create_domain (1, conf1);
+  CU_ASSERT_GT_FATAL (dom1, 0);
+  ddsrt_free (conf0);
+  ddsrt_free (conf1);
+  const dds_entity_t pp0 = dds_create_participant (0, NULL, NULL);
+  CU_ASSERT_GT_FATAL (pp0, 0);
+  const dds_entity_t pp1 = dds_create_participant (1, NULL, NULL);
+  CU_ASSERT_GT_FATAL (pp1, 0);
+  dds_guid_t guid1;
+  dds_return_t rc = dds_get_guid (pp1, &guid1);
+  CU_ASSERT_EQ_FATAL (rc, DDS_RETCODE_OK);
+
+  // Look up pp1 from domain 0 until it has been discovered
+  dds_participant_version_info_t info;
+  const dds_time_t tend = dds_time () + DDS_SECS (5);
+  while ((rc = dds_get_participant_version_info (pp0, &guid1, &info)) == DDS_RETCODE_NOT_FOUND && dds_time () < tend)
+    dds_sleepfor (DDS_MSECS (10));
+  CU_ASSERT_EQ_FATAL (rc, DDS_RETCODE_OK);
+  check_own_version (&info);
+  CU_ASSERT_EQ (info.protocol_version.major, 2);
+  CU_ASSERT_EQ (info.protocol_version.minor, 1);
+  dds_free_participant_version_info (&info);
+
+  // Any entity in the domain will do
+  const dds_entity_t sub = dds_create_subscriber (pp0, NULL, NULL);
+  CU_ASSERT_GT_FATAL (sub, 0);
+  rc = dds_get_participant_version_info (sub, &guid1, &info);
+  CU_ASSERT_EQ (rc, DDS_RETCODE_OK);
+  dds_free_participant_version_info (&info);
+  rc = dds_get_participant_version_info (dom0, &guid1, &info);
+  CU_ASSERT_EQ (rc, DDS_RETCODE_OK);
+  dds_free_participant_version_info (&info);
+
+  // Gone once deleted
+  dds_delete (pp1);
+  while ((rc = dds_get_participant_version_info (pp0, &guid1, &info)) == DDS_RETCODE_OK && dds_time () < tend + DDS_SECS (5))
+  {
+    dds_free_participant_version_info (&info);
+    dds_sleepfor (DDS_MSECS (10));
+  }
+  CU_ASSERT_EQ (rc, DDS_RETCODE_NOT_FOUND);
+  CU_ASSERT (info.version == NULL);
+
+  dds_delete (dom0);
+  dds_delete (dom1);
+}
+
+CU_Test(ddsc_participant_version_info, errors)
+{
+  const dds_entity_t pp = dds_create_participant (DDS_DOMAIN_DEFAULT, NULL, NULL);
+  CU_ASSERT_GT_FATAL (pp, 0);
+  dds_guid_t guid;
+  dds_return_t rc = dds_get_guid (pp, &guid);
+  CU_ASSERT_EQ_FATAL (rc, DDS_RETCODE_OK);
+  dds_participant_version_info_t info;
+  CU_ASSERT_EQ (dds_get_participant_version_info (pp, NULL, &info), DDS_RETCODE_BAD_PARAMETER);
+  CU_ASSERT_EQ (dds_get_participant_version_info (pp, &guid, NULL), DDS_RETCODE_BAD_PARAMETER);
+  CU_ASSERT_LT (dds_get_participant_version_info (0, &guid, &info), 0);
+  CU_ASSERT_EQ (dds_get_participant_version_info (DDS_CYCLONEDDS_HANDLE, &guid, &info), DDS_RETCODE_ILLEGAL_OPERATION);
+  dds_guid_t unknown = guid;
+  unknown.v[11] ^= 0xff;
+  CU_ASSERT_EQ (dds_get_participant_version_info (pp, &unknown, &info), DDS_RETCODE_NOT_FOUND);
+  dds_delete (pp);
 }
