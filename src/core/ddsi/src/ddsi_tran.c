@@ -160,11 +160,14 @@ void ddsi_conn_free (struct ddsi_tran_conn * conn)
         (conn->m_factory->m_close_conn_fn) (conn);
       }
     }
-    if (ddsrt_atomic_dec32_ov (&conn->m_count) == 1)
-    {
-      (conn->m_factory->m_release_conn_fn) (conn);
-    }
+    ddsi_conn_unref (conn);
   }
+}
+
+void ddsi_conn_unref (struct ddsi_tran_conn * conn)
+{
+  if (ddsrt_atomic_dec32_ov (&conn->m_count) == 1)
+    (conn->m_factory->m_release_conn_fn) (conn);
 }
 
 void ddsi_conn_add_ref (struct ddsi_tran_conn * conn)
